@@ -3766,6 +3766,18 @@ pub fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<(), String>
     run_git(repo, &["branch", if force { "-D" } else { "-d" }, name]).map(|_| ())
 }
 
+/// Deletes a remote branch via `git push <remote> --delete <branch>`.
+pub fn delete_remote_branch_git(repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
+    let rem = if remote.trim().is_empty() { "origin" } else { remote.trim() };
+    let br = branch.trim().strip_prefix(&format!("{rem}/")).unwrap_or(branch.trim());
+    run_git(repo, &["push", rem, "--delete", br]).map(|_| ())
+}
+
+/// Returns true if local branch `refs/heads/<name>` exists.
+pub fn local_branch_exists(repo: &Path, name: &str) -> bool {
+    run_git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{}", name.trim())]).is_ok()
+}
+
 pub fn rev_parse_branch_sha(repo: &Path, name: &str) -> Option<String> {
     run_git(repo, &["rev-parse", "--verify", &format!("refs/heads/{name}")])
         .ok()

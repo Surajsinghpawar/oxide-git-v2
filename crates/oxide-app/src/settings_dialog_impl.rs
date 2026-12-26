@@ -1042,6 +1042,24 @@ impl OxideGitApp {
 
                         let redact = self.config.ai.redact_secrets;
                         content = content.child(settings_row(
+                            "Team style instructions",
+                            "Optional rules appended to Commit and PR drafts (e.g. Jira prefix or no emojis).",
+                            false,
+                            None,
+                            div()
+                                .flex().items_center().gap(px(5.0)).w(px(330.0))
+                                .child(div().flex_1().min_w_0().child(self.settings_ai_style_input.clone()))
+                                .child(secondary_btn("s_ai_save_style", "Apply", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.custom_style_prompt = this.settings_ai_style_input.read(cx).value().trim().to_string();
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                            None,
+                            p,
+                        ));
+                        content = content.child(settings_row(
                             "Redact secrets before sending",
                             "Strips API keys, GitHub tokens, private keys, and .env secrets before calling cloud AI.",
                             false,
@@ -1105,7 +1123,28 @@ impl OxideGitApp {
                                 cx.notify();
                             })))
                             .when(prov != AiProviderKind::Off, |d| {
-                                d.child(secondary_btn("s_ai_test", "Test connection", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                d.child(secondary_btn("s_ai_scan_cli", "Scan CLIs", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    let tx = this.tx.clone();
+                                    std::thread::spawn(move || {
+                                        let found = ai::detect_cli_tools();
+                                        let _ = tx.send(WorkerEvent::AiClisScanned(found));
+                                    });
+                                    cx.notify();
+                                })))
+                                .child(secondary_btn("s_ai_fetch_models", "Fetch models", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    let mut cfg = this.config.ai.clone();
+                                    let bu = this.settings_ai_base_url_input.read(cx).value().trim().to_string();
+                                    if !bu.is_empty() { cfg.base_url = bu; }
+                                    let tok = this.active_ai_auth_token();
+                                    let tx = this.tx.clone();
+                                    this.settings_ai_status_msg = Some((true, format!("Fetching models from {}…", cfg.provider.label())));
+                                    std::thread::spawn(move || {
+                                        let res = ai::fetch_available_models(&cfg, tok.as_deref());
+                                        let _ = tx.send(WorkerEvent::AiModelsFetched(res));
+                                    });
+                                    cx.notify();
+                                })))
+                                .child(secondary_btn("s_ai_test", "Test connection", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
                                     let mut cfg = this.config.ai.clone();
                                     let bu = this.settings_ai_base_url_input.read(cx).value().trim().to_string();
                                     let fm = this.settings_ai_fast_model_input.read(cx).value().trim().to_string();
@@ -1134,6 +1173,55 @@ impl OxideGitApp {
                                 .text_color(rgb(if ok { p.add_fg } else { p.del_fg }))
                                 .child(icon(if ok { "icons/check-circle.svg" } else { "icons/alert.svg" }, 12.0, if ok { p.add_fg } else { p.del_fg }))
                                 .child(msg),
+                        );
+                    }
+                    if !self.ai_detected_clis.is_empty() {
+                        content = content.child(settings_section_header("CLI availability", p));
+                        content = content.child(
+                            div().flex().flex_wrap().gap(px(6.0))
+                                .children(["claude", "codex", "gemini", "gh"].into_iter().map(|tool| {
+                                    let ok = self.ai_detected_clis.iter().any(|t| t == tool);
+                                    pill_badge(
+                                        if ok { format!("{tool}: Found") } else { format!("{tool}: Not found") },
+                                        if ok { p.add_fg } else { p.text_muted },
+                                        if ok { p.add_bg } else { p.bg_elevated },
+                                    )
+                                })),
+                        );
+                    }
+                    if !self.ai_available_models.is_empty() {
+                        content = content.child(settings_section_header("Available models (click to set Fast / Smart)", p));
+                        content = content.child(
+                            div().flex().flex_wrap().gap(px(5.0))
+                                .children(self.ai_available_models.iter().take(18).cloned().enumerate().map(|(ix, m)| {
+                                    let m_fast = m.clone();
+                                    let m_smart = m.clone();
+                                    div().id(("s_ai_mdl", ix)).px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
+                                        .bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                        .flex().items_center().gap(px(5.0))
+                                        .text_size(px(10.5)).font_family("Cascadia Mono").text_color(rgb(p.text_pri))
+                                        .child(m)
+                                        .child(div().id(("s_ai_mf", ix)).px(px(4.0)).rounded(px(2.0)).bg(rgb(p.accent_bg)).text_size(px(9.5)).text_color(rgb(p.accent)).cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let v = m_fast.clone();
+                                                this.config.ai.fast_model = v.clone();
+                                                this.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value(v, cx));
+                                                this.config.save();
+                                                this.settings_saved_at = Some(Instant::now());
+                                                cx.notify();
+                                            }))
+                                            .child("Fast"))
+                                        .child(div().id(("s_ai_ms", ix)).px(px(4.0)).rounded(px(2.0)).bg(rgb(p.mod_bg)).text_size(px(9.5)).text_color(rgb(p.mod_fg)).cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let v = m_smart.clone();
+                                                this.config.ai.smart_model = v.clone();
+                                                this.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value(v, cx));
+                                                this.config.save();
+                                                this.settings_saved_at = Some(Instant::now());
+                                                cx.notify();
+                                            }))
+                                            .child("Smart"))
+                                })),
                         );
                     }
                     if !local_probes.is_empty() {

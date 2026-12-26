@@ -281,6 +281,15 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         restart_required: false,
     },
     SettingMeta {
+        id: "ai_custom_style_prompt",
+        category: SettingsCategory::Ai,
+        label: "Team style instructions",
+        description: "Optional rules appended to Commit and PR drafts (e.g. Jira ticket prefix or tone).",
+        keywords: &["ai", "style", "prompt", "jira", "template", "commit", "tone"],
+        config_key: None,
+        restart_required: false,
+    },
+    SettingMeta {
         id: "ai_redact_secrets",
         category: SettingsCategory::Ai,
         label: "Redact secrets before sending",
