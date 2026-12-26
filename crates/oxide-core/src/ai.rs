@@ -1202,6 +1202,21 @@ fn invoke_cli_bridge(
     })
 }
 
+/// Extracts the first fenced code block (` ```lang ... ``` `) from an AI reply for one-click Copy Fix.
+pub fn extract_first_code_block(raw: &str) -> Option<String> {
+    let start = raw.find("```")?;
+    let after_open = &raw[start + 3..];
+    let body_start = after_open.find('\n')?;
+    let body = &after_open[body_start + 1..];
+    let end = body.find("```")?;
+    let snippet = body[..end].trim_end_matches(['\r', '\n']);
+    if snippet.trim().is_empty() {
+        None
+    } else {
+        Some(snippet.to_string())
+    }
+}
+
 /// Removes outer ```lang ... ``` markdown fences if a model wraps its output.
 pub fn strip_code_fences(raw: &str) -> String {
     let t = raw.trim();
@@ -1717,5 +1732,9 @@ mod tests {
         assert!(estimate_input_cost_usd(AiProviderKind::Ollama, "llama3.2", 1000).is_none());
         assert!(estimate_input_cost_usd(AiProviderKind::OpenAi, "gpt-4o-mini", 1000).unwrap() > 0.0);
         assert!(format_token_cost_badge(AiProviderKind::Ollama, "llama3.2", "abcd").contains("local/sub"));
+
+        let fix = "Try this:\n```rust\nlet x = value.unwrap_or_default();\n```\nDone.";
+        assert_eq!(extract_first_code_block(fix).as_deref(), Some("let x = value.unwrap_or_default();"));
+        assert_eq!(extract_first_code_block("no code here"), None);
     }
 }

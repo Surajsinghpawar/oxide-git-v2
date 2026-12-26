@@ -295,6 +295,107 @@ fn curl_json(
     run_res
 }
 
+/// Fetches workflow run jobs & step statuses as a readable plain-text summary for inspection or AI explanation.
+pub fn fetch_workflow_run_jobs_summary(
+    remote: &GitHubRemote,
+    token: Option<&str>,
+    run_id: u64,
+) -> Result<(String, bool), String> {
+    let url = format!(
+        "{}/repos/{}/{}/actions/runs/{run_id}/jobs?per_page=30",
+        remote.api_base(),
+        remote.owner,
+        remote.repo
+    );
+    let raw = curl_json("GET", &url, token, None)?;
+    let v: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid Actions jobs response: {e}"))?;
+    let mut lines = Vec::new();
+    let mut has_failure = false;
+    if let Some(jobs) = v.get("jobs").and_then(|j| j.as_array()) {
+        for job in jobs {
+            let name = job.get("name").and_then(|n| n.as_str()).unwrap_or("job");
+            let conc = job
+                .get("conclusion")
+                .and_then(|c| c.as_str())
+                .or_else(|| job.get("status").and_then(|s| s.as_str()))
+                .unwrap_or("unknown");
+            if matches!(conc, "failure" | "cancelled" | "timed_out") {
+                has_failure = true;
+            }
+            lines.push(format!("[{conc}] {name}"));
+            if let Some(steps) = job.get("steps").and_then(|s| s.as_array()) {
+                for st in steps {
+                    let sname = st.get("name").and_then(|n| n.as_str()).unwrap_or("step");
+                    let sconc = st
+                        .get("conclusion")
+                        .and_then(|c| c.as_str())
+                        .or_else(|| st.get("status").and_then(|s| s.as_str()))
+                        .unwrap_or("pending");
+                    if sconc != "success" && sconc != "skipped" {
+                        lines.push(format!("    - [{sconc}] {sname}"));
+                    }
+                }
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push("No job details returned for this workflow run.".to_string());
+    }
+    Ok((lines.join("\n"), has_failure))
+}
+
+/// Checks GitHub Releases for a newer release than `current_tag` (including beta pre-releases when requested).
+pub fn check_oxide_update(
+    repo_slug: &str,
+    current_tag: &str,
+    include_prerelease: bool,
+) -> Result<Option<(String, String, bool)>, String> {
+    let url = format!("https://api.github.com/repos/{repo_slug}/releases?per_page=10");
+    let raw = curl_json("GET", &url, None, None)?;
+    let arr: Vec<serde_json::Value> =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid releases response: {e}"))?;
+    let cur = parse_semver_key(current_tag);
+    for rel in arr {
+        let is_pre = rel.get("prerelease").and_then(|b| b.as_bool()).unwrap_or(false);
+        let is_draft = rel.get("draft").and_then(|b| b.as_bool()).unwrap_or(false);
+        if is_draft || (is_pre && !include_prerelease) {
+            continue;
+        }
+        let tag = rel.get("tag_name").and_then(|t| t.as_str()).unwrap_or("");
+        let html = rel.get("html_url").and_then(|u| u.as_str()).unwrap_or("");
+        if !tag.is_empty() && parse_semver_key(tag) > cur {
+            return Ok(Some((tag.to_string(), html.to_string(), is_pre)));
+        }
+    }
+    Ok(None)
+}
+
+/// Parses `v1.0.0-beta.3` -> `(1, 0, 0, 0, 3)` and `v1.0.0` -> `(1, 0, 0, 1, 0)` so
+/// final releases always sort higher than pre-releases of the same version.
+pub fn parse_semver_key(tag: &str) -> (u64, u64, u64, u8, u64) {
+    let t = tag.trim().trim_start_matches('v').trim_start_matches('V');
+    let (core, pre) = match t.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (t, None),
+    };
+    let mut parts = core.split('.');
+    let maj = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let min = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let pat = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    match pre {
+        None => (maj, min, pat, 1, 0),
+        Some(p) => {
+            let num = p
+                .rsplit('.')
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            (maj, min, pat, 0, num)
+        }
+    }
+}
+
 pub fn verify_user(account: &GitAccount, token: &str) -> Result<GitHubUser, String> {
     let url = format!("{}/user", account.api_base());
     let body = curl_json("GET", &url, Some(token), None)?;
@@ -1541,5 +1642,12 @@ mod tests {
         let s2 = r#"{"message":"Validation Failed","errors":[{"resource":"PullRequestReview","field":"body","code":"missing_field"}]}"#;
         let parsed2 = super::parse_github_error_body(s2);
         assert!(parsed2.contains("body: missing_field"), "got: {parsed2}");
+    }
+
+    #[test]
+    fn compares_prerelease_and_stable_semver_tags() {
+        assert!(super::parse_semver_key("v1.0.0-beta.3") > super::parse_semver_key("v1.0.0-beta.2"));
+        assert!(super::parse_semver_key("v1.0.0") > super::parse_semver_key("v1.0.0-beta.9"));
+        assert!(super::parse_semver_key("v1.0.1-beta.1") > super::parse_semver_key("v1.0.0"));
     }
 }
