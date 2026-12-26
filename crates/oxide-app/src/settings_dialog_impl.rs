@@ -1082,6 +1082,7 @@ impl OxideGitApp {
                 safe_label: "Close".into(),
                 primary_label: Some("Save changes".into()),
                 primary_enabled: true,
+                extra_footer_left: None,
             },
             vec![body_split],
             &p_copy,

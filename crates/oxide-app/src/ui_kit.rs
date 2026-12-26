@@ -1,4 +1,4 @@
-use crate::theme::{Palette, FONT_XS, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_5};
+use crate::theme::{Palette, FONT_XS, R_MD, R_SM, SPACE_2, SPACE_3};
 use gpui::{div, prelude::*, px, rgb, rgba, Div, FontWeight, SharedString, Stateful};
 
 pub fn pill_badge(label: impl Into<SharedString>, fg: u32, bg: u32) -> Div {
@@ -134,33 +134,4 @@ pub fn secondary_btn(
         .text_color(rgb(p.text_pri))
         .cursor_pointer()
         .child(label.into())
-}
-
-pub fn modal_scrim(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .absolute()
-        .inset_0()
-        .bg(rgba(0x090b0eb0))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.0))
-}
-
-pub fn modal_card(width: f32, p: &Palette) -> Div {
-    div()
-        .w(px(width))
-        .max_w_full()
-        .max_h(px(640.0))
-        .rounded(px(R_LG))
-        .bg(rgb(p.bg_overlay))
-        .border_1()
-        .border_color(rgb(p.border))
-        .p(px(SPACE_5))
-        .flex()
-        .flex_col()
-        .gap(px(SPACE_3))
-        .overflow_hidden()
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
