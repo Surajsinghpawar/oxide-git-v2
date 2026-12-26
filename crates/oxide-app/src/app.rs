@@ -1,3 +1,7 @@
+use crate::dialog::{
+    dialog_affected_items_box, dialog_card, dialog_card_w, dialog_scrim, palette_scrim,
+    render_dialog_shell, size_for_width, DialogKind, DialogShellProps, DialogSize, DialogTone,
+};
 use crate::diff_view::{
     build_diff_rows, diff_row_height, render_diff_empty_state, render_diff_hscroll_bar,
     render_diff_mode_toggle, render_diff_row_element_hscroll,
@@ -22,7 +26,7 @@ use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{Palette, FONT_LG, FONT_MD, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_1, SPACE_2, SPACE_3};
 use crate::tooltips::{self, TooltipContext, TooltipId};
 use crate::ui_kit::{
-    danger_btn, icon_btn, modal_card, modal_scrim, pill_badge, primary_btn, secondary_btn,
+    danger_btn, icon_btn, pill_badge, primary_btn, secondary_btn,
 };
 use gpui::{
     div, img, prelude::*, px, rgb, rgba, uniform_list, Context, Entity, FontWeight, KeyDownEvent,
@@ -17579,130 +17583,223 @@ impl OxideGitApp {
         div().flex_1().min_h_0().flex().child(left).child(right)
     }
 
-    fn render_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Exhaustive DialogKind classification for every `Modal` variant (Phase 12 #14).
+    /// Forms and active Progress dialogs block outside scrim clicks.
+    fn modal_dialog_kind(&self, modal: &Modal) -> DialogKind {
+        match modal {
+            Modal::Clone if self.busy => DialogKind::Progress,
+            Modal::Clone
+            | Modal::NewRepo
+            | Modal::NewBranch
+            | Modal::RenameBranch { .. }
+            | Modal::CreateTag { .. }
+            | Modal::CreateBranchAt { .. }
+            | Modal::StashRename { .. }
+            | Modal::StashBranch { .. }
+            | Modal::SquashLastN { .. }
+            | Modal::ReportProblem
+            | Modal::MergePr { .. }
+            | Modal::CreatePr { .. }
+            | Modal::ReviewPr { .. }
+            | Modal::EditPr { .. }
+            | Modal::Backport
+            | Modal::FinishFeature
+            | Modal::InteractiveRebase { .. }
+            | Modal::Bisect { .. }
+            | Modal::GitConfig { .. }
+            | Modal::SshSigning { .. }
+            | Modal::Settings
+            | Modal::Accounts => DialogKind::Form,
+
+            Modal::ConfirmDiscard(_)
+            | Modal::ConfirmDiscardBulk { .. }
+            | Modal::ConfirmDiscardHunk { .. }
+            | Modal::ConfirmForcePush
+            | Modal::ConfirmDeleteBranch(_)
+            | Modal::ConfirmRemoveAccount { .. }
+            | Modal::ConfirmUndoCommit
+            | Modal::ConfirmSwitchDirty { .. }
+            | Modal::ConfirmCheckoutCommit { .. }
+            | Modal::ConfirmCherryPick { .. }
+            | Modal::ConfirmRevert { .. }
+            | Modal::ConfirmReset { .. }
+            | Modal::ConfirmStashDrop { .. }
+            | Modal::ConfirmStashClearAll
+            | Modal::ConfirmDeleteTag { .. }
+            | Modal::ConfirmRemoveWorktree { .. }
+            | Modal::ConfirmAbortOp(_)
+            | Modal::ConfirmAcceptAllConflicts { .. }
+            | Modal::ConfirmContinueOp { .. }
+            | Modal::ConfirmRemoveIndexLock { .. }
+            | Modal::ConfirmRemoveRemote { .. }
+            | Modal::ConfirmBranchCleanup { .. }
+            | Modal::ConfirmInteractiveRebase { .. }
+            | Modal::ConfirmClosePr { .. }
+            | Modal::ConfirmRestoreFile { .. }
+            | Modal::AfterMergeCleanup { .. }
+            | Modal::AuthError { .. }
+            | Modal::CommitHookFailed { .. } => DialogKind::Confirm,
+
+            Modal::CommandPalette
+            | Modal::MergeBranch { .. }
+            | Modal::RebaseBranch
+            | Modal::Blame { .. }
+            | Modal::FileHistory { .. }
+            | Modal::Tags { .. }
+            | Modal::Worktrees { .. }
+            | Modal::Reflog { .. }
+            | Modal::CompareBranches { .. }
+            | Modal::Workspaces
+            | Modal::FixMistake
+            | Modal::ShortcutCheatSheet
+            | Modal::BranchCleanup { .. }
+            | Modal::CleanFiles { .. }
+            | Modal::Insights { .. }
+            | Modal::CodeSearch { .. }
+            | Modal::Releases { .. }
+            | Modal::Issues { .. }
+            | Modal::Notifications
+            | Modal::About
+            | Modal::WhatsNew
+            | Modal::FirstRunTour { .. }
+            | Modal::UndoTimeline
+            | Modal::BranchDiff { .. }
+            | Modal::FilePreview { .. }
+            | Modal::SecurityAlerts { .. }
+            | Modal::Actions { .. }
+            | Modal::SubmodulesLfs { .. }
+            | Modal::CherryPickSideBySide => DialogKind::Picker,
+        }
+    }
+
+    fn render_modal(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let Some(modal) = self.modal.clone() else {
             return div().into_any_element();
         };
+        let vh: f32 = window.bounds().size.height.into();
+        let max_h = (vh - 48.0).clamp(280.0, 760.0);
+        let dlg_kind = self.modal_dialog_kind(&modal);
 
         if matches!(modal, Modal::CommandPalette) {
             let items = self.build_palette_items(cx);
-            return div()
-                .id("palette_scrim")
-                .absolute()
-                .inset_0()
-                .bg(rgba(0x090b0e90))
+            let ent_pal = cx.entity().clone();
+            let pal_card = div()
+                .w(px(540.0))
+                .max_h(px(crate::popup_list::max_popup_height(self.config.window_height, 140.0, 500.0)))
+                .rounded(px(R_LG))
+                .bg(rgb(p.bg_overlay))
+                .border_1()
+                .border_color(rgb(p.border))
+                .p(px(SPACE_3))
                 .flex()
-                .justify_center()
-                .pt(px(72.0))
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.modal = None;
-                    cx.notify();
-                }))
+                .flex_col()
+                .gap(px(SPACE_2))
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
-                        .w(px(540.0))
-                        .max_h(px(crate::popup_list::max_popup_height(self.config.window_height, 140.0, 500.0)))
-                        .rounded(px(R_LG))
-                        .bg(rgb(p.bg_overlay))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .p(px(SPACE_3))
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .gap(px(SPACE_2))
-                        .overflow_hidden()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(icon("icons/search.svg", 14.0, p.text_muted))
+                        .child(div().flex_1().child(self.palette_input.clone())),
+                )
+                .child(div().h(px(1.0)).bg(rgb(p.border_subtle)))
+                .child({
+                    let total = items.len();
+                    let list_h = crate::popup_list::max_popup_height(self.config.window_height, 260.0, 340.0);
+                    let row_h = 32.0_f32;
+                    let vis_rows = ((list_h / row_h).floor() as usize).max(1);
+                    let sel_ix = self.palette_selected_ix.min(total.saturating_sub(1));
+                    let sb = crate::popup_list::render_popup_scrollbar_live(&self.palette_scroll, total, vis_rows, list_h, &p);
+                    div()
+                        .flex()
+                        .items_stretch()
+                        .gap(px(4.0))
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(SPACE_2))
-                                .child(icon("icons/search.svg", 14.0, p.text_muted))
-                                .child(div().flex_1().child(self.palette_input.clone())),
+                            uniform_list(
+                                "palette_items_list",
+                                total,
+                                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                                    let p = this.palette;
+                                    range.map(|i| {
+                                        let (lbl, tag, act) = items[i].clone();
+                                        let rec_lbl = lbl.clone();
+                                        let ic_path = crate::action_registry::icon_for_palette_label(&lbl, tag);
+                                        let is_sel = i == sel_ix;
+                                        div()
+                                            .id(("pcmd", i))
+                                            .h(px(row_h))
+                                            .w_full()
+                                            .px(px(10.0))
+                                            .rounded(px(R_MD))
+                                            .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.record_recent_palette(&rec_lbl);
+                                                this.modal = None;
+                                                this.run_palette_action(act.clone(), cx);
+                                            }))
+                                            .child(
+                                                div().flex().items_center().gap(px(8.0)).flex_1().min_w_0()
+                                                    .child(icon(ic_path, 13.0, if is_sel { p.accent } else { p.text_muted }))
+                                                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(FONT_SM)).text_color(rgb(p.text_pri)).child(lbl)),
+                                            )
+                                            .child(div().flex_shrink_0().ml(px(8.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(tag))
+                                    }).collect()
+                                }),
+                            )
+                            .track_scroll(&self.palette_scroll)
+                            .h(px(list_h))
+                            .flex_1(),
                         )
-                        .child(div().h(px(1.0)).bg(rgb(p.border_subtle)))
-                        .child({
-                            let total = items.len();
-                            let list_h = crate::popup_list::max_popup_height(self.config.window_height, 260.0, 340.0);
-                            let row_h = 32.0_f32;
-                            let vis_rows = ((list_h / row_h).floor() as usize).max(1);
-                            let sel_ix = self.palette_selected_ix.min(total.saturating_sub(1));
-                            let sb = crate::popup_list::render_popup_scrollbar_live(&self.palette_scroll, total, vis_rows, list_h, &p);
-                            div()
-                                .flex()
-                                .items_stretch()
-                                .gap(px(4.0))
-                                .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
-                                .child(
-                                    uniform_list(
-                                        "palette_items_list",
-                                        total,
-                                        cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                                            let p = this.palette;
-                                            range.map(|i| {
-                                                let (lbl, tag, act) = items[i].clone();
-                                                let rec_lbl = lbl.clone();
-                                                let ic_path = crate::action_registry::icon_for_palette_label(&lbl, tag);
-                                                let is_sel = i == sel_ix;
-                                                div()
-                                                    .id(("pcmd", i))
-                                                    .h(px(row_h))
-                                                    .w_full()
-                                                    .px(px(10.0))
-                                                    .rounded(px(R_MD))
-                                                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
-                                                    .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(px(8.0))
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.record_recent_palette(&rec_lbl);
-                                                        this.modal = None;
-                                                        this.run_palette_action(act.clone(), cx);
-                                                    }))
-                                                    .child(
-                                                        div().flex().items_center().gap(px(8.0)).flex_1().min_w_0()
-                                                            .child(icon(ic_path, 13.0, if is_sel { p.accent } else { p.text_muted }))
-                                                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(FONT_SM)).text_color(rgb(p.text_pri)).child(lbl)),
-                                                    )
-                                                    .child(div().flex_shrink_0().ml(px(8.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(tag))
-                                            }).collect()
-                                        }),
-                                    )
-                                    .track_scroll(&self.palette_scroll)
-                                    .h(px(list_h))
-                                    .flex_1(),
-                                )
-                                .when_some(sb, |d, bar| d.child(bar))
-                        })
-                        .child(div().h(px(1.0)).bg(rgb(p.border_subtle)))
-                        .child(
-                            div().px(px(4.0)).flex().items_center().justify_between().text_size(px(10.0)).text_color(rgb(p.text_muted))
-                                .child("Prefixes:  > actions   @ branches   # commits & PRs   / files")
-                                .child("Esc to close"),
-                        ),
+                        .when_some(sb, |d, bar| d.child(bar))
+                })
+                .child(div().h(px(1.0)).bg(rgb(p.border_subtle)))
+                .child(
+                    div().px(px(4.0)).flex().items_center().justify_between().text_size(px(10.0)).text_color(rgb(p.text_muted))
+                        .child("Prefixes:  > actions   @ branches   # commits & PRs   / files")
+                        .child("Esc to close"),
                 )
                 .into_any_element();
+            return palette_scrim(
+                "palette_scrim",
+                move |_, cx| {
+                    let _ = ent_pal.update(cx, |this, cx| {
+                        this.modal = None;
+                        cx.notify();
+                    });
+                },
+                pal_card,
+            );
         }
 
         let card = match modal {
             Modal::CommandPalette => div().into_any_element(),
-            Modal::Accounts => self.render_accounts_card(cx).into_any_element(),
-            Modal::Clone => self.render_clone_card(cx).into_any_element(),
-            Modal::NewRepo => modal_card(500.0, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create New Repository"))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Folder path:"))
-                .child(
-                    div().flex().gap(px(8.0))
-                        .child(div().flex_1().child(self.new_repo_dir_input.clone()))
-                        .child(secondary_btn("init_browse", "Browse...", &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder_for("new_repo", cx)))),
-                )
-                .child(
+            Modal::Accounts => self.render_accounts_card(max_h, cx).into_any_element(),
+            Modal::Clone => return self.render_clone_dialog(max_h, cx),
+            Modal::NewRepo => {
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                let body = vec![
+                    div().flex().flex_col().gap(px(5.0))
+                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child("Folder path"))
+                        .child(
+                            div().flex().gap(px(8.0))
+                                .child(div().flex_1().child(self.new_repo_dir_input.clone()))
+                                .child(secondary_btn("init_browse", "Browse…", &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder_for("new_repo", cx)))),
+                        )
+                        .into_any_element(),
                     div().flex().flex_col().gap(px(6.0))
-                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(".gitignore template"))
+                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(".gitignore template"))
                         .child(
                             div().flex().items_center().gap(px(6.0)).flex_wrap().children([
                                 (None, "None"),
@@ -17724,9 +17821,8 @@ impl OxideGitApp {
                                     }))
                                     .child(lbl)
                             })),
-                        ),
-                )
-                .child(
+                        )
+                        .into_any_element(),
                     div().id("nr_readme").flex().items_center().gap(px(8.0)).cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_repo_readme = !this.new_repo_readme;
@@ -17739,239 +17835,451 @@ impl OxideGitApp {
                                 .flex().items_center().justify_center()
                                 .when(self.new_repo_readme, |d| d.child(icon("icons/check.svg", 11.0, 0xffffff))),
                         )
-                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Create README.md")),
-                )
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("init_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("init_ok", "Initialize", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_init_repo(cx)))),
-                )
-                .into_any_element(),
-            Modal::NewBranch => modal_card(420.0, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create New Branch"))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Branch off '{}':", self.status.branch)))
-                .child(self.new_branch_input.clone())
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("nb_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("nb_ok", "Create & Switch", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_create_branch(cx)))),
-                )
-                .into_any_element(),
+                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Create README.md"))
+                        .into_any_element(),
+                ];
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/folder.svg",
+                        icon_color: p.accent,
+                        title: "Create new repository".into(),
+                        description: Some("Initializes a new local Git repository in the selected folder.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Create repository".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_init_repo(cx)); },
+                    None,
+                );
+            }
+            Modal::NewBranch => {
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                let base_name = self.status.branch.clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "Create branch".into(),
+                        description: Some(format!("Creates a new local branch off '{base_name}' and switches to it.").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Create & switch".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![self.new_branch_input.clone().into_any_element()],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_create_branch(cx)); },
+                    None,
+                );
+            }
             Modal::AuthError { raw_error, host, remote_url, auth_used } => {
                 let h_login = host.clone();
-                modal_card(540.0, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Authentication Required")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(raw_error))
-                    .child(
-                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().gap(px(3.0)).text_size(px(FONT_XS))
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                let open_acc = secondary_btn("ae_accs", "Open Accounts", &p)
+                    .h(px(30.0))
+                    .on_click(cx.listener(|this, _, _, cx| { this.modal = Some(Modal::Accounts); cx.notify(); }))
+                    .into_any_element();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: "Authentication required".into(),
+                        description: Some(raw_error.into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Sign in & retry".into()),
+                        primary_enabled: true,
+                        extra_footer_left: Some(open_acc),
+                    },
+                    vec![
+                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .flex().flex_col().gap(px(3.0)).text_size(px(FONT_XS))
                             .child(div().text_color(rgb(p.text_sec)).child(format!("Host: {host}")))
                             .child(div().text_color(rgb(p.text_sec)).child(format!("Remote: {remote_url}")))
-                            .child(div().text_color(rgb(p.mod_fg)).child(format!("Auth used: {auth_used}"))),
-                    )
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("ae_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(secondary_btn("ae_accs", "Open Accounts", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = Some(Modal::Accounts); cx.notify(); })))
-                            .child(primary_btn("ae_retry", "Sign in with Browser & Retry", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.do_gcm_browser_login(h_login.clone(), true, true);
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                            .child(div().text_color(rgb(p.mod_fg)).child(format!("Auth used: {auth_used}")))
+                            .into_any_element(),
+                    ],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let h = h_login.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.do_gcm_browser_login(h, true, true);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::ConfirmDiscard(entry) => {
-                let msg = if entry.status == FileStatusKind::Untracked { "Permanently delete this untracked file?" } else { "Discard all unstaged changes in this file?" };
+                let is_untracked = entry.status == FileStatusKind::Untracked;
+                let msg = if is_untracked {
+                    "Permanently delete this untracked file? A recoverable snapshot is saved first."
+                } else {
+                    "Discard all unstaged changes in this file? A recoverable snapshot is saved first."
+                };
                 let e_ok = entry.clone();
-                modal_card(440.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Discard Changes"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(msg))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(entry.path))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("cd_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("cd_ok", "Discard", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_discard_confirmed(e_ok.clone());
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: if is_untracked { "Delete untracked file?".into() } else { "Discard changes?".into() },
+                        description: Some(msg.into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep changes".into(),
+                        primary_label: Some(if is_untracked { "Delete file".into() } else { "Discard changes".into() }),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[entry.path], &p)],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let e = e_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_discard_confirmed(e);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::ConfirmDiscardBulk { entries } => {
                 let count = entries.len();
-                let preview = entries.clone();
+                let item_labels: Vec<String> = entries
+                    .iter()
+                    .map(|e| format!("{}  {}", e.status.code(), e.path))
+                    .collect();
                 let e_ok = entries;
-                modal_card(540.0, &p)
-                    .child(div().flex().items_center().gap(px(8.0))
-                        .child(icon("icons/alert.svg", 16.0, p.del_fg))
-                        .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child(format!("Discard {count} selected file(s)?"))))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Tracked files are restored to HEAD; untracked files are deleted. Recoverable snapshots are saved before discarding."))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                        .flex().flex_col().gap(px(3.0))
-                        .children(preview.into_iter().take(12).map(|e| {
-                            div().flex().items_center().justify_between().gap(px(8.0))
-                                .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).truncate().child(e.path))
-                                .child(pill_badge(e.status.label(), if e.status == FileStatusKind::Untracked { p.add_fg } else { p.mod_fg }, p.bg_elevated))
-                        }))
-                        .when(count > 12, |d| {
-                            d.child(div().pt(px(2.0)).text_size(px(10.5)).text_color(rgb(p.text_muted)).child(format!("… and {} more", count - 12)))
-                        }))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("cdb_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(danger_btn("cdb_ok", format!("Discard {count} File(s)"), &p).on_click(cx.listener(move |this, _, _, cx| {
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Discard {count} selected files?").into(),
+                        description: Some("Tracked files are restored to HEAD and untracked files are deleted. Recoverable snapshots are saved before discarding.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep changes".into(),
+                        primary_label: Some(format!("Discard {count} files").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&item_labels, &p)],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let e = e_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
-                            this.do_bulk_discard_confirmed(e_ok.clone());
+                            this.do_bulk_discard_confirmed(e);
                             cx.notify();
-                        }))))
-                    .into_any_element()
+                        });
+                    },
+                    None,
+                );
             }
             Modal::ConfirmForcePush => {
                 let protected = self.config.is_protected_branch(&self.status.branch);
                 let msg = if protected {
                     format!("WARNING: '{}' is a protected branch! Force pushing (--force-with-lease) rewrites remote history.", self.status.branch)
                 } else {
-                    format!("Force push '{}' using --force-with-lease?", self.status.branch)
+                    format!("Force push '{}' using --force-with-lease? Remote commits that you do not have locally are protected.", self.status.branch)
                 };
-                modal_card(440.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Confirm Force Push"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(if protected { p.del_fg } else { p.text_sec })).child(msg))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("fp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("fp_ok", "Force Push", &p).on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = None;
-                                this.do_push(true);
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: "Force push branch?".into(),
+                        description: Some(msg.into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Force push".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_push(true);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::ConfirmDeleteBranch(name) => {
                 let b_ok = name.clone();
                 let b_force = name.clone();
-                modal_card(440.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Delete Branch"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Delete local branch '{name}'? Use Force Delete only if it contains unmerged commits you intentionally want to discard.")))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("db_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(secondary_btn("db_ok", "Delete (-d)", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_delete_branch(b_ok.clone());
-                                cx.notify();
-                            })))
-                            .child(danger_btn("db_force", "Force Delete (-D)", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_delete_branch_opts(b_force.clone(), true);
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                let force_btn = secondary_btn("db_force", "Force delete (-D)", &p)
+                    .h(px(30.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.modal = None;
+                        this.do_delete_branch_opts(b_force.clone(), true);
+                        cx.notify();
+                    }))
+                    .into_any_element();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: "Delete branch?".into(),
+                        description: Some(format!("Delete local branch '{name}'? Use Force delete only if it has unmerged commits you intentionally want to drop.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep branch".into(),
+                        primary_label: Some("Delete branch".into()),
+                        primary_enabled: true,
+                        extra_footer_left: Some(force_btn),
+                    },
+                    Vec::new(),
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let b = b_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_delete_branch(b);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::RenameBranch { current } => {
                 let cur_ok = current.clone();
-                modal_card(420.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Rename Branch"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Rename '{current}' to:")))
-                    .child(self.rename_branch_input.clone())
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("rb_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("rb_ok", "Rename", true, &p).on_click(cx.listener(move |this, _, _, cx| this.do_rename_branch(cur_ok.clone(), cx)))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "Rename branch".into(),
+                        description: Some(format!("Enter a new name for '{current}'.").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Rename branch".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![self.rename_branch_input.clone().into_any_element()],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let cur = cur_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| this.do_rename_branch(cur, cx));
+                    },
+                    None,
+                );
             }
             Modal::MergeBranch { no_ff, squash } => {
                 let targets: Vec<BranchInfo> = self.branches.iter().filter(|b| !b.is_current).cloned().collect();
-                modal_card(500.0, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Merge into '{}'", self.status.branch)))
-                            .child(icon_btn("mrg_x", false, &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })).child(icon("icons/x.svg", 14.0, p.text_muted))),
-                    )
-                    .child(
-                        div().flex().items_center().gap(px(8.0))
-                            .child(
-                                div().id("mrg_noff").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                                    .bg(rgb(if no_ff { p.accent_bg } else { p.bg_elevated }))
-                                    .border_1().border_color(rgb(if no_ff { p.accent } else { p.border_subtle }))
-                                    .text_size(px(FONT_XS)).text_color(rgb(if no_ff { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let body = vec![
+                    div().flex().items_center().gap(px(8.0))
+                        .child(
+                            div().id("mrg_noff").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                                .bg(rgb(if no_ff { p.accent_bg } else { p.bg_elevated }))
+                                .border_1().border_color(rgb(if no_ff { p.accent } else { p.border_subtle }))
+                                .text_size(px(FONT_XS)).text_color(rgb(if no_ff { p.accent } else { p.text_sec }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.modal = Some(Modal::MergeBranch { no_ff: !no_ff, squash: false });
+                                    cx.notify();
+                                }))
+                                .child("Create merge commit (--no-ff)"),
+                        )
+                        .child(
+                            div().id("mrg_sq").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                                .bg(rgb(if squash { p.accent_bg } else { p.bg_elevated }))
+                                .border_1().border_color(rgb(if squash { p.accent } else { p.border_subtle }))
+                                .text_size(px(FONT_XS)).text_color(rgb(if squash { p.accent } else { p.text_sec }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.modal = Some(Modal::MergeBranch { no_ff: false, squash: !squash });
+                                    cx.notify();
+                                }))
+                                .child("Squash commits (--squash)"),
+                        )
+                        .into_any_element(),
+                    div().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
+                        if targets.is_empty() {
+                            render_diff_empty_state("icons/branch.svg", "No other branches to merge", "", p.text_muted, &p)
+                        } else {
+                            div().flex().flex_col().children(targets.into_iter().enumerate().map(|(ix, b)| {
+                                let bn = b.name.clone();
+                                div().id(("mrgr", ix)).h(px(34.0)).px(px(12.0)).border_b_1().border_color(rgb(p.border_subtle))
+                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.modal = Some(Modal::MergeBranch { no_ff: !no_ff, squash: false });
+                                        this.do_merge_branch(bn.clone(), no_ff, squash);
                                         cx.notify();
                                     }))
-                                    .child("--no-ff (merge commit)"),
-                            )
-                            .child(
-                                div().id("mrg_sq").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                                    .bg(rgb(if squash { p.accent_bg } else { p.bg_elevated }))
-                                    .border_1().border_color(rgb(if squash { p.accent } else { p.border_subtle }))
-                                    .text_size(px(FONT_XS)).text_color(rgb(if squash { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.modal = Some(Modal::MergeBranch { no_ff: false, squash: !squash });
-                                        cx.notify();
-                                    }))
-                                    .child("--squash"),
-                            ),
-                    )
-                    .child(
-                        div().max_h(px(280.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().child(
-                            if targets.is_empty() {
-                                render_diff_empty_state("icons/branch.svg", "No other branches to merge", "", p.text_muted, &p)
-                            } else {
-                                div().flex().flex_col().children(targets.into_iter().take(14).enumerate().map(|(ix, b)| {
-                                    let bn = b.name.clone();
-                                    div().id(("mrgr", ix)).h(px(34.0)).px(px(12.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                        .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.do_merge_branch(bn.clone(), no_ff, squash);
-                                            cx.notify();
-                                        }))
-                                        .child(div().flex().items_center().gap(px(6.0))
-                                            .child(icon("icons/branch.svg", 12.0, if b.is_remote { p.accent } else { p.text_muted }))
-                                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)))
-                                        .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Merge"))
-                                })).into_any_element()
-                            },
-                        ),
-                    )
-                    .into_any_element()
+                                    .child(div().flex().items_center().gap(px(6.0))
+                                        .child(icon("icons/branch.svg", 12.0, if b.is_remote { p.accent } else { p.text_muted }))
+                                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)))
+                                    .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Merge"))
+                            })).into_any_element()
+                        },
+                    ).into_any_element(),
+                ];
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: format!("Merge into '{}'", self.status.branch).into(),
+                        description: Some("Select a branch to merge into your current branch.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::RebaseBranch => {
                 let targets: Vec<BranchInfo> = self.branches.iter().filter(|b| !b.is_current).cloned().collect();
-                modal_card(500.0, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Rebase '{}' onto…", self.status.branch)))
-                            .child(icon_btn("rbs_x", false, &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })).child(icon("icons/x.svg", 14.0, p.text_muted))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.mod_fg)).child("Rebase rewrites commits on the current branch. Conflicts can be resolved inline in the Changes tab."))
-                    .child(
-                        div().max_h(px(280.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().child(
-                            if targets.is_empty() {
-                                render_diff_empty_state("icons/branch.svg", "No other branches to rebase onto", "", p.text_muted, &p)
-                            } else {
-                                div().flex().flex_col().children(targets.into_iter().take(14).enumerate().map(|(ix, b)| {
-                                    let bn = b.name.clone();
-                                    div().id(("rbsr", ix)).h(px(34.0)).px(px(12.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                        .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.do_rebase_branch(bn.clone());
-                                            cx.notify();
-                                        }))
-                                        .child(div().flex().items_center().gap(px(6.0))
-                                            .child(icon("icons/branch.svg", 12.0, if b.is_remote { p.accent } else { p.text_muted }))
-                                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)))
-                                        .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Rebase"))
-                                })).into_any_element()
-                            },
-                        ),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let list_el = div().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
+                    if targets.is_empty() {
+                        render_diff_empty_state("icons/branch.svg", "No other branches to rebase onto", "", p.text_muted, &p)
+                    } else {
+                        div().flex().flex_col().children(targets.into_iter().enumerate().map(|(ix, b)| {
+                            let bn = b.name.clone();
+                            div().id(("rbsr", ix)).h(px(34.0)).px(px(12.0)).border_b_1().border_color(rgb(p.border_subtle))
+                                .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.do_rebase_branch(bn.clone());
+                                    cx.notify();
+                                }))
+                                .child(div().flex().items_center().gap(px(6.0))
+                                    .child(icon("icons/branch.svg", 12.0, if b.is_remote { p.accent } else { p.text_muted }))
+                                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)))
+                                .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Rebase"))
+                        })).into_any_element()
+                    },
+                ).into_any_element();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.mod_fg,
+                        title: format!("Rebase '{}' onto…", self.status.branch).into(),
+                        description: Some("Rewrites commits on the current branch onto the chosen target. Conflicts can be resolved inline in Changes.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![list_el],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
-            Modal::ConfirmRemoveAccount { id, label } => modal_card(420.0, &p)
+            Modal::ConfirmRemoveAccount { id, label } => dialog_card(size_for_width(420.0), max_h, &p)
                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove Account"))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Remove '{label}' and delete its stored credential?")))
                 .child(
@@ -17984,7 +18292,7 @@ impl OxideGitApp {
                         }))),
                 )
                 .into_any_element(),
-            Modal::ConfirmUndoCommit => modal_card(420.0, &p)
+            Modal::ConfirmUndoCommit => dialog_card(size_for_width(420.0), max_h, &p)
                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child("Undo Last Commit"))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Soft-reset HEAD~1? All changes remain safely staged."))
                 .child(
@@ -18000,7 +18308,7 @@ impl OxideGitApp {
             Modal::ConfirmSwitchDirty { target_branch } => {
                 let b_stash = target_branch.clone();
                 let b_bring = target_branch.clone();
-                modal_card(460.0, &p)
+                dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Uncommitted Changes"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("You have {} uncommitted change(s) on '{}'.", self.status.total_changes(), self.status.branch)))
                     .child(primary_btn("sw_stash", format!("Stash changes & switch to '{target_branch}'"), true, &p).w_full().on_click(cx.listener(move |this, _, _, cx| {
@@ -18022,30 +18330,70 @@ impl OxideGitApp {
                     .child(div().flex().justify_end().child(secondary_btn("sw_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))))
                     .into_any_element()
             }
-            Modal::CreateTag { target_short, .. } => modal_card(420.0, &p)
-                .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/tag.svg", 15.0, p.mod_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create Tag")))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Lightweight tag at commit {target_short}:")))
-                .child(self.tag_name_input.clone())
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("tg_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("tg_ok", "Create Tag", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_create_tag(cx)))),
-                )
-                .into_any_element(),
-            Modal::CreateBranchAt { target_short, .. } => modal_card(420.0, &p)
-                .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/branch.svg", 15.0, p.accent)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create Branch at Commit")))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("New branch starting from {target_short}:")))
-                .child(self.branch_at_input.clone())
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("ba_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("ba_ok", "Create & Switch", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_create_branch_at(cx)))),
-                )
-                .into_any_element(),
+            Modal::CreateTag { target_short, .. } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/tag.svg",
+                        icon_color: p.mod_fg,
+                        title: "Create tag".into(),
+                        description: Some(format!("Creates a lightweight tag at commit {target_short}.").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Create tag".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![self.tag_name_input.clone().into_any_element()],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_create_tag(cx)); },
+                    None,
+                );
+            }
+            Modal::CreateBranchAt { target_short, .. } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "Create branch at commit".into(),
+                        description: Some(format!("Creates a new branch starting from {target_short} and switches to it.").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Create & switch".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![self.branch_at_input.clone().into_any_element()],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_create_branch_at(cx)); },
+                    None,
+                );
+            }
             Modal::ConfirmCheckoutCommit { hash, short_hash, subject } => {
                 let h = hash.clone();
                 let s = short_hash.clone();
-                modal_card(440.0, &p)
+                dialog_card(size_for_width(440.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child("Checkout Commit (Detached HEAD)"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Checking out {short_hash} will detach HEAD from '{}'.", self.status.branch)))
                     .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
@@ -18063,7 +18411,7 @@ impl OxideGitApp {
             Modal::ConfirmCherryPick { hash, short_hash, subject } => {
                 let h = hash.clone();
                 let s = short_hash.clone();
-                modal_card(440.0, &p)
+                dialog_card(size_for_width(440.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Cherry-pick Commit"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Apply commit {short_hash} onto '{}':", self.status.branch)))
                     .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
@@ -18081,7 +18429,7 @@ impl OxideGitApp {
             Modal::ConfirmRevert { hash, short_hash, subject } => {
                 let h = hash.clone();
                 let s = short_hash.clone();
-                modal_card(440.0, &p)
+                dialog_card(size_for_width(440.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child("Revert Commit"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Create a new commit that reverses {short_hash} on '{}':", self.status.branch)))
                     .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
@@ -18100,101 +18448,79 @@ impl OxideGitApp {
                 let h = hash.clone();
                 let s = short_hash.clone();
                 let msg = if hard {
-                    format!("DESTRUCTIVE: Hard reset '{}' to {short_hash}? All uncommitted changes below and commits after {short_hash} will be permanently lost.", self.status.branch)
+                    format!("Hard reset moves '{}' back to {short_hash} and permanently discards all uncommitted changes listed below.", self.status.branch)
                 } else {
-                    format!("Soft reset '{}' to {short_hash}? Commits after {short_hash} will be undone, keeping changes staged.", self.status.branch)
+                    format!("Soft reset moves '{}' back to {short_hash}. Commits after {short_hash} are undone and changes stay staged.", self.status.branch)
                 };
-                let dirty_count = self.all_rows.len();
-                let dirty_preview: Vec<FileEntry> = self.all_rows.iter().take(10).cloned().collect();
-                let dirty_extra = dirty_count.saturating_sub(dirty_preview.len());
-                modal_card(if hard { 520.0 } else { 460.0 }, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, if hard { p.del_fg } else { p.mod_fg })).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if hard { p.del_fg } else { p.mod_fg })).child(if hard { "Confirm Hard Reset" } else { "Confirm Soft Reset" })))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(if hard { p.del_fg } else { p.text_sec })).child(msg))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
-                    .when(hard, |d| {
-                        d.child(
-                            div()
-                                .p(px(10.0))
-                                .rounded(px(R_MD))
-                                .bg(rgb(if dirty_count > 0 { p.del_bg } else { p.bg_panel }))
-                                .border_1()
-                                .border_color(rgb(if dirty_count > 0 { p.del_fg } else { p.border_subtle }))
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_XS))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(if dirty_count > 0 { p.del_fg } else { p.text_sec }))
-                                        .child(if dirty_count > 0 {
-                                            format!("Uncommitted changes that will be LOST ({}):", format_count(dirty_count))
-                                        } else {
-                                            "Working tree is clean (only commits after this point will be dropped).".to_string()
-                                        }),
-                                )
-                                .children(dirty_preview.into_iter().map(|fe| {
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(px(FONT_XS))
-                                        .child(
-                                            div()
-                                                .w(px(14.0))
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(p.del_fg))
-                                                .child(fe.status.code()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .font_family("Cascadia Mono")
-                                                .text_color(rgb(p.text_pri))
-                                                .child(if fe.staged {
-                                                    format!("{} (staged)", fe.path)
-                                                } else {
-                                                    fe.path
-                                                }),
-                                        )
-                                }))
-                                .when(dirty_extra > 0, |dd| {
-                                    dd.child(
-                                        div()
-                                            .text_size(px(FONT_XS))
-                                            .text_color(rgb(p.text_muted))
-                                            .child(format!("…and {} more file(s)", format_count(dirty_extra))),
-                                    )
-                                }),
-                        )
+                let dirty_items: Vec<String> = self
+                    .all_rows
+                    .iter()
+                    .map(|fe| {
+                        if fe.staged {
+                            format!("{}  {} (staged)", fe.status.code(), fe.path)
+                        } else {
+                            format!("{}  {}", fe.status.code(), fe.path)
+                        }
                     })
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("rs_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(if hard {
-                                danger_btn("rs_ok", "Hard Reset", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal = None;
-                                    this.do_reset_to_commit(h.clone(), s.clone(), true);
-                                    cx.notify();
-                                })).into_any_element()
-                            } else {
-                                primary_btn("rs_ok", "Soft Reset", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal = None;
-                                    this.do_reset_to_commit(h.clone(), s.clone(), false);
-                                    cx.notify();
-                                })).into_any_element()
-                            }),
-                    )
-                    .into_any_element()
+                    .collect();
+                let mut body = vec![
+                    div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                        .font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_pri))
+                        .child(format!("{short_hash}  ·  {subject}"))
+                        .into_any_element(),
+                ];
+                if hard {
+                    if dirty_items.is_empty() {
+                        body.push(
+                            div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted))
+                                .child("Working tree is clean — only commits after this point will be dropped.")
+                                .into_any_element(),
+                        );
+                    } else {
+                        body.push(dialog_affected_items_box(&dirty_items, &p));
+                    }
+                }
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: if hard { DialogSize::Medium } else { DialogSize::Small },
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: if hard { p.del_fg } else { p.mod_fg },
+                        title: if hard { "Hard reset branch?".into() } else { "Soft reset branch?".into() },
+                        description: Some(msg.into()),
+                        primary_tone: if hard { DialogTone::Destructive } else { DialogTone::Primary },
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep current changes".into(),
+                        primary_label: Some(if hard { "Reset hard".into() } else { "Reset soft".into() }),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let hh = h.clone();
+                        let ss = s.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_reset_to_commit(hh, ss, hard);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::Blame { path, lines, loading, error } => {
                 let lang = Lang::from_path(&path);
                 let line_count = lines.len();
-                modal_card(920.0, &p)
+                dialog_card_w(920.0, max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18275,7 +18601,7 @@ impl OxideGitApp {
             }
             Modal::FileHistory { path, commits, loading, error } => {
                 let c_count = commits.len();
-                modal_card(720.0, &p)
+                dialog_card(size_for_width(720.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18339,38 +18665,80 @@ impl OxideGitApp {
             }
             Modal::ConfirmStashDrop { reference, message } => {
                 let r_ok = reference.clone();
-                modal_card(440.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Drop Stash"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Permanently drop {reference}? This cannot be undone.")))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(message))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("sd_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("sd_ok", "Drop", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_stash_drop(r_ok.clone());
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: "Drop stash?".into(),
+                        description: Some(format!("Permanently drop {reference}? This cannot be undone.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep stash".into(),
+                        primary_label: Some("Drop stash".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[message], &p)],
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let r = r_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_stash_drop(r);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::ConfirmStashClearAll => {
                 let n = self.stashes.len();
-                modal_card(440.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Clear All Stashes"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(format!("DESTRUCTIVE: Permanently delete all {n} saved stash entries?")))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("sca_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("sca_ok", "Clear All", &p).on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = None;
-                                this.do_stash_clear();
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: "Clear all stashes?".into(),
+                        description: Some(format!("Permanently delete all {n} saved stash entries? This cannot be undone.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep stashes".into(),
+                        primary_label: Some("Clear all stashes".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_stash_clear();
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
-            Modal::StashRename { reference } => modal_card(420.0, &p)
+            Modal::StashRename { reference } => dialog_card(size_for_width(420.0), max_h, &p)
                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Rename {reference}")))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Updates the stash message without changing any files."))
                 .child(self.stash_rename_input.clone())
@@ -18380,7 +18748,7 @@ impl OxideGitApp {
                         .child(primary_btn("sr_ok", "Rename", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_stash_rename(cx)))),
                 )
                 .into_any_element(),
-            Modal::StashBranch { reference, message } => modal_card(440.0, &p)
+            Modal::StashBranch { reference, message } => dialog_card(size_for_width(440.0), max_h, &p)
                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Create Branch from {reference}")))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Creates a new branch at the commit where '{message}' was saved and applies it.")))
                 .child(self.stash_branch_input.clone())
@@ -18402,7 +18770,7 @@ impl OxideGitApp {
                 let count = filtered.len();
                 let has_remote = !self.remotes.is_empty();
                 let sel_tag_cnt = self.selected_tag_names.len();
-                modal_card(760.0, &p)
+                dialog_card(size_for_width(760.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between().gap(px(SPACE_2))
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18515,17 +18883,41 @@ impl OxideGitApp {
             }
             Modal::ConfirmDeleteTag { name } => {
                 let n_ok = name.clone();
-                modal_card(420.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Delete Tag"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Delete local tag '{name}'?")))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("dt_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.open_tags_modal(); cx.notify(); })))
-                        .child(danger_btn("dt_ok", "Delete Tag", &p).on_click(cx.listener(move |this, _, _, cx| { this.do_delete_tag(n_ok.clone()); cx.notify(); }))))
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/tag.svg",
+                        icon_color: p.del_fg,
+                        title: "Delete tag?".into(),
+                        description: Some(format!("Delete local tag '{name}'? Remote tags are not affected.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep tag".into(),
+                        primary_label: Some("Delete tag".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.open_tags_modal(); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.open_tags_modal(); cx.notify(); }); },
+                    move |_, cx| {
+                        let n = n_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| { this.do_delete_tag(n); cx.notify(); });
+                    },
+                    None,
+                );
             }
             Modal::Worktrees { list, loading, error } => {
                 let count = list.len();
-                modal_card(760.0, &p)
+                dialog_card(size_for_width(760.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18585,7 +18977,7 @@ impl OxideGitApp {
             }
             Modal::ConfirmRemoveWorktree { path, branch } => {
                 let p_ok = path.clone();
-                modal_card(440.0, &p)
+                dialog_card(size_for_width(440.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove Worktree"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Remove worktree for branch '{branch}'?")))
                     .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).font_family("Cascadia Mono").text_color(rgb(p.text_pri)).child(path))
@@ -18596,7 +18988,7 @@ impl OxideGitApp {
             }
             Modal::Reflog { entries, loading, error } => {
                 let count = entries.len();
-                modal_card(840.0, &p)
+                dialog_card(size_for_width(840.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18666,21 +19058,47 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
-            Modal::ConfirmAbortOp(op) => modal_card(440.0, &p)
-                .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child(format!("Abort {}?", op.label()))))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("This will abort the active Git operation and discard conflict resolution progress."))
-                .child(div().flex().justify_end().gap(px(8.0))
-                    .child(secondary_btn("ao_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                    .child(danger_btn("ao_ok", "Abort", &p).on_click(cx.listener(move |this, _, _, cx| {
-                        this.modal = None;
-                        this.do_abort_op(op);
-                        cx.notify();
-                    }))))
-                .into_any_element(),
+            Modal::ConfirmAbortOp(op) => {
+                let op_label = op.label();
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Abort {op_label}?").into(),
+                        description: Some("Stops the active Git operation and discards any conflict resolution progress.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep resolving".into(),
+                        primary_label: Some(format!("Abort {op_label}").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.do_abort_op(op);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
+            }
             Modal::ConfirmAcceptAllConflicts { path, mode, count } => {
                 let p_ok = path.clone();
                 let side_lbl = if mode == "ours" { "OURS" } else { "THEIRS" };
-                modal_card(460.0, &p)
+                dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.mod_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Accept All {side_lbl}?"))))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Overwrite all {count} conflict(s) in '{path}' with {side_lbl} and stage it?")))
                     .child(div().flex().justify_end().gap(px(8.0))
@@ -18695,7 +19113,7 @@ impl OxideGitApp {
             Modal::ConfirmContinueOp { op, files } => {
                 let preview: Vec<String> = files.iter().take(12).cloned().collect();
                 let extra = files.len().saturating_sub(preview.len());
-                modal_card(480.0, &p)
+                dialog_card(size_for_width(480.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/check-circle.svg", 16.0, p.add_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Continue {}?", op.label()))))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("All conflicts are resolved. Proceed with the following {} staged file(s):", files.len())))
                     .when(!preview.is_empty(), |d| {
@@ -18719,7 +19137,7 @@ impl OxideGitApp {
                     .into_any_element()
             }
             Modal::SquashLastN { n } => {
-                modal_card(460.0, &p)
+                dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Squash Last N Commits"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.mod_fg)).child("Combines the latest N commits on the current branch into a single commit via soft reset."))
                     .child(
@@ -18752,7 +19170,7 @@ impl OxideGitApp {
                 let fc = files.len();
                 let branch_names: Vec<String> = self.branches.iter().filter(|b| !b.is_remote).map(|b| b.name.clone()).collect();
                 let cmp_for_base = compare.clone();
-                modal_card(780.0, &p)
+                dialog_card(size_for_width(780.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18820,7 +19238,7 @@ impl OxideGitApp {
             Modal::FixMistake => {
                 let can_redo = !self.redo_commit_stack.is_empty();
                 let op = self.status.active_op;
-                modal_card(520.0, &p)
+                dialog_card(size_for_width(520.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18877,7 +19295,7 @@ impl OxideGitApp {
                     ("Ctrl+Shift+Z", "Undo last conflict choice"),
                     ("Esc", "Close dialog / popover / menu"),
                 ];
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18957,7 +19375,7 @@ impl OxideGitApp {
                 );
                 let diag = oxide_core::service::redact_secrets(&raw_diag);
                 let diag_cp = diag.clone();
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -18979,7 +19397,7 @@ impl OxideGitApp {
             }
             Modal::Workspaces => {
                 let workspaces = self.config.workspaces.clone();
-                modal_card(680.0, &p)
+                dialog_card(size_for_width(680.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -19060,7 +19478,7 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
-            Modal::ConfirmRemoveIndexLock { age_secs } => modal_card(440.0, &p)
+            Modal::ConfirmRemoveIndexLock { age_secs } => dialog_card(size_for_width(440.0), max_h, &p)
                 .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove .git/index.lock?")))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Lock file age: {age_secs}s. Only remove this if no other Git command is currently running.")))
                 .child(div().flex().justify_end().gap(px(8.0))
@@ -19069,7 +19487,7 @@ impl OxideGitApp {
                 .into_any_element(),
             Modal::ConfirmRemoveRemote { name } => {
                 let n_ok = name.clone();
-                modal_card(440.0, &p)
+                dialog_card(size_for_width(440.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove Remote")))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Remove remote '{name}' from this repository? Local commits and branches are not deleted.")))
                     .child(div().flex().justify_end().gap(px(8.0))
@@ -19087,7 +19505,7 @@ impl OxideGitApp {
                 let sel_vec: Vec<String> = selected.iter().cloned().collect();
                 let list_clone = items.clone();
                 let sel_clone = selected.clone();
-                modal_card(620.0, &p)
+                dialog_card(size_for_width(620.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -19156,7 +19574,7 @@ impl OxideGitApp {
             Modal::ConfirmBranchCleanup { branches } => {
                 let b_ok = branches.clone();
                 let list_preview = branches.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
-                modal_card(460.0, &p)
+                dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child(format!("Safely delete {} branch(es)?", branches.len()))))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Branches: {list_preview}{}", if branches.len() > 8 { " …" } else { "" })))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Uses git branch -d, so unmerged commits will never be discarded."))
@@ -19171,7 +19589,7 @@ impl OxideGitApp {
             Modal::CleanFiles { include_ignored, files, loading, error } => {
                 let count = files.len();
                 let preview_list = files.clone();
-                modal_card(580.0, &p)
+                dialog_card(size_for_width(580.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -19224,7 +19642,7 @@ impl OxideGitApp {
                 let short: String = hash.chars().take(7).collect();
                 let h_ok = hash.clone();
                 let p_ok = path.clone();
-                modal_card(460.0, &p)
+                dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/undo.svg", 16.0, p.accent)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Restore file from commit?")))
                     .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("{path}  ←  {short}")))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Runs git checkout <hash> -- <path>. Any uncommitted changes to this file will be overwritten."))
@@ -19240,7 +19658,7 @@ impl OxideGitApp {
                 let out_copy = output.clone();
                 let s_nv = summary.clone();
                 let d_nv = desc.clone();
-                modal_card(620.0, &p)
+                dialog_card(size_for_width(620.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Commit failed (hook or check error)")))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Fix the issue reported below, or explicitly bypass Git hooks with --no-verify."))
                     .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.del_bg))
@@ -19264,7 +19682,7 @@ impl OxideGitApp {
                     .into_any_element()
             }
             Modal::Insights { data, loading, error } => {
-                modal_card(620.0, &p)
+                dialog_card(size_for_width(620.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0))
                         .child(icon("icons/branch.svg", 16.0, p.accent))
                         .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Repository Insights & Maintenance")))
@@ -19347,7 +19765,7 @@ impl OxideGitApp {
             Modal::Bisect { status, good_ref, last_output } => {
                 let good_start = good_ref.clone();
                 let choices = ["HEAD~2", "HEAD~5", "HEAD~10", "HEAD~25"];
-                modal_card(580.0, &p)
+                dialog_card(size_for_width(580.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0))
                         .child(icon("icons/search.svg", 16.0, p.accent))
                         .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(if status.active { "Git Bisect (Active)" } else { "Git Bisect" })))
@@ -19422,7 +19840,7 @@ impl OxideGitApp {
                 let list_clone = entries.clone();
                 let br_ok = base_ref.clone();
                 let ent_ok = entries.clone();
-                modal_card(700.0, &p)
+                dialog_card(size_for_width(700.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -19546,7 +19964,7 @@ impl OxideGitApp {
                 let drops = entries.iter().filter(|e| e.action == git_ops::RebaseAction::Drop).count();
                 let br_ok = base_ref.clone();
                 let ent_ok = entries.clone();
-                modal_card(460.0, &p)
+                dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Run Interactive Rebase?")))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Plan: {picks} pick, {fixups} fixup, {squashes} squash, {drops} drop.")))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("This rewrites local branch history. If any conflict occurs, the 3-way conflict editor opens automatically with Continue and Abort."))
@@ -19573,59 +19991,60 @@ impl OxideGitApp {
                 let h_ok = head_ref.clone();
                 let b_ok = base_ref.clone();
                 let b_upd = base_ref.clone();
-                modal_card(560.0, &p)
-                    .child(div().flex().items_center().gap(px(8.0))
-                        .child(icon("icons/branch.svg", 16.0, p.accent))
-                        .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Merge PR #{pr_number}"))))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("{title}  ({head_ref} → {base_ref})")))
-                    .when_some(merge_state, |d, ms| {
-                        let (badge_txt, col, bg) = if ms == "clean" {
-                            ("Ready to merge", p.add_fg, p.add_bg)
-                        } else if is_unstable {
-                            ("Checks pending or optional failed", p.mod_fg, p.mod_bg)
-                        } else if is_behind {
-                            ("Branch out of date", p.mod_fg, p.mod_bg)
-                        } else if is_dirty {
-                            ("Merge conflicts", p.del_fg, p.del_bg)
-                        } else if is_blocked {
-                            ("Checks/Rules blocking", p.del_fg, p.del_bg)
-                        } else {
-                            ("Checking mergeability…", p.text_sec, p.bg_elevated)
-                        };
-                        d.child(
-                            div().flex().items_center().gap(px(6.0)).flex_wrap()
-                                .child(pill_badge(format!("State: {ms}"), col, bg))
-                                .child(pill_badge(badge_txt, col, p.bg_elevated)),
-                        )
-                        .when(is_unstable, |d2| {
-                            d2.child(
-                                div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
-                                    .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
-                                    .child(div().pt(px(1.0)).flex_shrink_0().child(icon("icons/alert.svg", 12.5, p.mod_fg)))
-                                    .child(div().flex_1().min_w_0().child("No conflicts — CI checks are still running or a non-required check failed. You can wait or merge now.")),
-                            )
-                        })
-                        .when(is_behind, |d2| {
-                            d2.child(
-                                div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
-                                    .flex().items_center().justify_between().gap(px(8.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
-                                    .child(div().flex_1().min_w_0().child(format!("This branch is behind '{b_upd}'.")))
-                                    .child(secondary_btn("mp_upd_br", "Update branch", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                        this.do_update_pr_branch(pr_number);
-                                        cx.notify();
-                                    }))),
-                            )
-                        })
-                        .when(is_dirty, |d2| {
-                            d2.child(
-                                div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
-                                    .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.del_fg))
-                                    .child(div().pt(px(1.0)).flex_shrink_0().child(icon("icons/alert.svg", 12.5, p.del_fg)))
-                                    .child(div().flex_1().min_w_0().child("This PR has merge conflicts. Resolve them locally before merging.")),
-                            )
-                        })
-                        .when(is_blocked, |d2| {
-                            d2.child(div().px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
+                let mut body: Vec<gpui::AnyElement> = Vec::new();
+                if let Some(ms) = merge_state {
+                    let (badge_txt, col, bg) = if ms == "clean" {
+                        ("Ready to merge", p.add_fg, p.add_bg)
+                    } else if is_unstable {
+                        ("Checks pending or optional failed", p.mod_fg, p.mod_bg)
+                    } else if is_behind {
+                        ("Branch out of date", p.mod_fg, p.mod_bg)
+                    } else if is_dirty {
+                        ("Merge conflicts", p.del_fg, p.del_bg)
+                    } else if is_blocked {
+                        ("Checks/Rules blocking", p.del_fg, p.del_bg)
+                    } else {
+                        ("Checking mergeability…", p.text_sec, p.bg_elevated)
+                    };
+                    body.push(
+                        div().flex().items_center().gap(px(6.0)).flex_wrap()
+                            .child(pill_badge(format!("State: {ms}"), col, bg))
+                            .child(pill_badge(badge_txt, col, p.bg_elevated))
+                            .into_any_element(),
+                    );
+                    if is_unstable {
+                        body.push(
+                            div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
+                                .child(div().pt(px(1.0)).flex_shrink_0().child(icon("icons/alert.svg", 12.5, p.mod_fg)))
+                                .child(div().flex_1().min_w_0().child("No conflicts — CI checks are still running or a non-required check failed. You can wait or merge now."))
+                                .into_any_element(),
+                        );
+                    }
+                    if is_behind {
+                        body.push(
+                            div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                .flex().items_center().justify_between().gap(px(8.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
+                                .child(div().flex_1().min_w_0().child(format!("This branch is behind '{b_upd}'.")))
+                                .child(secondary_btn("mp_upd_br", "Update branch", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.do_update_pr_branch(pr_number);
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                        );
+                    }
+                    if is_dirty {
+                        body.push(
+                            div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
+                                .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.del_fg))
+                                .child(div().pt(px(1.0)).flex_shrink_0().child(icon("icons/alert.svg", 12.5, p.del_fg)))
+                                .child(div().flex_1().min_w_0().child("This PR has merge conflicts. Resolve them locally before merging."))
+                                .into_any_element(),
+                        );
+                    }
+                    if is_blocked {
+                        body.push(
+                            div().px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
                                 .flex().flex_col().gap(px(4.0))
                                 .child(div().text_size(px(11.0)).text_color(rgb(p.del_fg)).child("Warning: required checks or branch protections are blocking this merge. Proceeding requires admin bypass privileges."))
                                 .child(
@@ -19640,74 +20059,101 @@ impl OxideGitApp {
                                             .flex().items_center().justify_center()
                                             .when(self.merge_admin_bypass, |cb| cb.child(icon("icons/check.svg", 9.0, 0xffffff))))
                                         .child(div().text_size(px(10.5)).text_color(rgb(p.del_fg)).child("Confirm admin bypass (only if repository permits)")),
-                                ))
-                        })
-                    })
-                    .child(
-                        div().flex().items_center().gap(px(6.0))
-                            .children(allowed.into_iter().enumerate().map(|(ix, m)| {
-                                let active = method == m;
-                                div().id(("mpm", ix)).px(px(10.0)).py(px(5.0)).rounded(px(R_SM))
-                                    .bg(rgb(if active { p.accent_bg } else { p.bg_panel }))
-                                    .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
-                                    .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(Modal::MergePr { method: mm, .. }) = this.modal.as_mut() {
-                                            *mm = m;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(m.label())
-                            })),
-                    )
-                    .child(div().flex().flex_col().gap(px(4.0))
-                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Commit title"))
-                        .child(self.pr_merge_title_input.clone()))
-                    .child(div().flex().flex_col().gap(px(4.0))
-                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Commit message (optional)"))
-                        .child(self.pr_merge_body_input.clone()))
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(8.0))
-                            .child(
-                                div().flex().items_center().gap(px(6.0))
-                                    .when_some(
-                                        self.github_remote.clone().zip(self.pr_detail.as_ref().map(|d| d.node_id.clone()).filter(|s| !s.is_empty())),
-                                        |d, (gh, node_id)| {
-                                            d.child(secondary_btn("mp_automerge", "Enable Auto-Merge", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                                let (_, tok_opt) = this.active_auth();
-                                                if let Some(tok) = tok_opt {
-                                                    let gh2 = gh.clone();
-                                                    let nid = node_id.clone();
-                                                    this.modal = None;
-                                                    this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
-                                                        github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
-                                                        Ok(format!("Enabled auto-merge ({})", method.label()))
-                                                    }, false);
-                                                } else {
-                                                    this.show_error("Sign in to GitHub first to enable auto-merge.".to_string());
-                                                }
-                                                cx.notify();
-                                            })))
-                                        },
-                                    ),
-                            )
-                            .child(
-                                div().flex().items_center().gap(px(8.0))
-                                    .child(secondary_btn("mp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| {
-                                        this.merge_admin_bypass = false;
-                                        this.modal = None;
-                                        cx.notify();
-                                    })))
-                                    .child(primary_btn("mp_ok", format!("Confirm {}", method.label()), can_confirm, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                        if !can_confirm {
-                                            return;
-                                        }
-                                        this.do_merge_pr(pr_number, h_ok.clone(), b_ok.clone(), method, cx);
-                                    }))),
-                            ),
-                    )
-                    .into_any_element()
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+                body.push(
+                    div().flex().items_center().gap(px(6.0))
+                        .children(allowed.into_iter().enumerate().map(|(ix, m)| {
+                            let active = method == m;
+                            div().id(("mpm", ix)).px(px(10.0)).py(px(5.0)).rounded(px(R_SM))
+                                .bg(rgb(if active { p.accent_bg } else { p.bg_panel }))
+                                .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(Modal::MergePr { method: mm, .. }) = this.modal.as_mut() {
+                                        *mm = m;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(m.label())
+                        }))
+                        .into_any_element(),
+                );
+                body.push(
+                    div().flex().flex_col().gap(px(4.0))
+                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child("Commit title"))
+                        .child(self.pr_merge_title_input.clone())
+                        .into_any_element(),
+                );
+                body.push(
+                    div().flex().flex_col().gap(px(4.0))
+                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child("Commit message (optional)"))
+                        .child(self.pr_merge_body_input.clone())
+                        .into_any_element(),
+                );
+                let automerge_btn = self
+                    .github_remote
+                    .clone()
+                    .zip(self.pr_detail.as_ref().map(|d| d.node_id.clone()).filter(|s| !s.is_empty()))
+                    .map(|(gh, node_id)| {
+                        secondary_btn("mp_automerge", "Enable auto-merge", &p)
+                            .h(px(30.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let (_, tok_opt) = this.active_auth();
+                                if let Some(tok) = tok_opt {
+                                    let gh2 = gh.clone();
+                                    let nid = node_id.clone();
+                                    this.modal = None;
+                                    this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
+                                        github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
+                                        Ok(format!("Enabled auto-merge ({})", method.label()))
+                                    }, false);
+                                } else {
+                                    this.show_error("Sign in to GitHub first to enable auto-merge.".to_string());
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    });
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: format!("Merge PR #{pr_number}").into(),
+                        description: Some(format!("{title}  ({head_ref} → {base_ref})").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(method.label().into()),
+                        primary_enabled: can_confirm,
+                        extra_footer_left: automerge_btn,
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.merge_admin_bypass = false; this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.merge_admin_bypass = false; this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        if !can_confirm {
+                            return;
+                        }
+                        let hh = h_ok.clone();
+                        let bb = b_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| this.do_merge_pr(pr_number, hh, bb, method, cx));
+                    },
+                    None,
+                );
             }
             Modal::AfterMergeCleanup {
                 pr_number,
@@ -19778,145 +20224,133 @@ impl OxideGitApp {
                                 }),
                         )
                 };
-                modal_card(480.0, &p)
-                    .child(
-                        div().flex().items_center().gap(px(8.0))
-                            .child(icon("icons/check-circle.svg", 16.0, p.add_fg))
-                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PR #{pr_number} merged"))),
-                    )
-                    .child(
-                        div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
-                            .child(if is_default {
-                                format!("'{head_ref}' is the default branch and cannot be deleted.")
-                            } else {
-                                format!("Choose whether to clean up '{head_ref}'. You can restore deleted branches anytime.")
-                            }),
-                    )
-                    .when(!is_default && is_checked_out && local_exists, |d| {
-                        d.child(
-                            div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.border_subtle))
-                                .flex().items_center().gap(px(6.0)).text_size(px(11.0)).text_color(rgb(p.text_pri))
-                                .child(icon("icons/branch.svg", 12.0, p.accent))
-                                .child(format!("Switches to '{base_ref}' first before deleting the local branch.")),
-                        )
-                    })
-                    .when(!is_default && unmerged_commits > 0 && local_exists, |d| {
-                        let cword = if unmerged_commits == 1 { "commit" } else { "commits" };
-                        d.child(
-                            div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
-                                .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
-                                .child(div().pt(px(2.0)).flex_shrink_0().child(icon("icons/alert.svg", 13.0, p.mod_fg)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(format!("{unmerged_commits} local {cword} not found on any other branch (e.g. after a squash merge). Deleting removes the branch pointer — Undo is available in the toast.")),
-                                ),
-                        )
-                    })
-                    .when(!is_default && (local_exists || show_remote_row), |d| {
-                        d.child(
-                            div().flex().flex_col().gap(px(6.0))
-                                .when(local_exists, |c| {
-                                    let sub = if is_protected {
-                                        Some("Protected branch — local deletion disabled".to_string())
-                                    } else {
-                                        None
-                                    };
-                                    c.child(
-                                        checkbox_row("am_chk_loc", del_loc, can_del_local, format!("Delete local branch ({head_ref})"), sub, &p)
-                                            .when(can_del_local, |el| el.on_click(cx.listener(|this, _, _, cx| {
-                                                this.after_merge_del_local = !this.after_merge_del_local;
-                                                cx.notify();
-                                            }))),
-                                    )
-                                })
-                                .when(show_remote_row, |c| {
-                                    let sub = if is_fork {
-                                        Some("Fork PR — remote branch lives in contributor's fork".to_string())
-                                    } else if is_protected {
-                                        Some("Protected branch — remote deletion disabled".to_string())
-                                    } else {
-                                        None
-                                    };
-                                    c.child(
-                                        checkbox_row("am_chk_rem", del_rem, can_del_remote, format!("Delete remote branch (origin/{head_ref})"), sub, &p)
-                                            .when(can_del_remote, |el| el.on_click(cx.listener(|this, _, _, cx| {
-                                                this.after_merge_del_remote = !this.after_merge_del_remote;
-                                                cx.notify();
-                                            }))),
-                                    )
-                                }),
-                        )
-                    })
-                    .when(!is_default && !remote_exists && !is_fork, |d| {
-                        d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Remote branch is already deleted."))
-                    })
-                    .when(!is_default, |d| {
-                        d.child(
-                            div().id("am_remember").flex().items_center().gap(px(7.0)).cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.after_merge_remember = !this.after_merge_remember;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div().w(px(14.0)).h(px(14.0)).rounded(px(R_SM))
-                                        .bg(rgb(if remember { p.accent } else { p.bg_canvas }))
-                                        .border_1().border_color(rgb(if remember { p.accent } else { p.border }))
-                                        .flex().items_center().justify_center()
-                                        .when(remember, |cb| cb.child(icon("icons/check.svg", 9.0, 0xffffff))),
-                                )
-                                .child(div().text_size(px(11.0)).text_color(rgb(p.text_sec)).child("Remember my choice (change anytime in Settings)")),
-                        )
-                    })
-                    .child(
-                        div().pt(px(2.0)).flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("am_keep", "Keep branch", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                if !is_default && remember {
-                                    this.config.after_merge_choice = Some(AfterMergeChoice::Keep);
-                                    this.config.save();
-                                    this.set_toast("Saved: always keep branch after merge", false);
-                                }
-                                this.modal = None;
-                                cx.notify();
-                            })))
-                            .when(!is_default, |d| {
-                                d.child(if any_del {
-                                    danger_btn("am_del", del_label, &p)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if remember {
-                                                this.config.after_merge_choice = Some(AfterMergeChoice::from_flags(del_loc, del_rem));
-                                                this.config.save();
-                                            }
-                                            this.do_after_merge_delete(h_ok.clone(), b_ok.clone(), del_loc, del_rem, unmerged_commits > 0);
-                                            cx.notify();
-                                        }))
-                                        .into_any_element()
+                let mut body: Vec<gpui::AnyElement> = Vec::new();
+                if !is_default && is_checked_out && local_exists {
+                    body.push(
+                        div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.border_subtle))
+                            .flex().items_center().gap(px(6.0)).text_size(px(11.0)).text_color(rgb(p.text_pri))
+                            .child(icon("icons/branch.svg", 12.0, p.accent))
+                            .child(format!("Switches to '{base_ref}' first before deleting the local branch."))
+                            .into_any_element(),
+                    );
+                }
+                if !is_default && unmerged_commits > 0 && local_exists {
+                    let cword = if unmerged_commits == 1 { "commit" } else { "commits" };
+                    body.push(
+                        div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                            .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
+                            .child(div().pt(px(2.0)).flex_shrink_0().child(icon("icons/alert.svg", 13.0, p.mod_fg)))
+                            .child(
+                                div().flex_1().min_w_0()
+                                    .child(format!("{unmerged_commits} local {cword} not found on any other branch (e.g. after a squash merge). Deleting removes the branch pointer — Undo is available in the toast.")),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                if !is_default && (local_exists || show_remote_row) {
+                    body.push(
+                        div().flex().flex_col().gap(px(6.0))
+                            .when(local_exists, |c| {
+                                let sub = if is_protected {
+                                    Some("Protected branch — local deletion disabled".to_string())
                                 } else {
-                                    div()
-                                        .id("am_del_disabled")
-                                        .h(px(30.0))
-                                        .px(px(14.0))
-                                        .rounded(px(R_MD))
-                                        .bg(rgb(p.bg_elevated))
-                                        .border_1()
-                                        .border_color(rgb(p.border_subtle))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .text_size(px(12.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(p.text_muted))
-                                        .child("Delete")
-                                        .into_any_element()
-                                })
-                            }),
-                    )
-                    .into_any_element()
+                                    None
+                                };
+                                c.child(
+                                    checkbox_row("am_chk_loc", del_loc, can_del_local, format!("Delete local branch ({head_ref})"), sub, &p)
+                                        .when(can_del_local, |el| el.on_click(cx.listener(|this, _, _, cx| {
+                                            this.after_merge_del_local = !this.after_merge_del_local;
+                                            cx.notify();
+                                        }))),
+                                )
+                            })
+                            .when(show_remote_row, |c| {
+                                let sub = if is_fork {
+                                    Some("Fork PR — remote branch lives in contributor's fork".to_string())
+                                } else if is_protected {
+                                    Some("Protected branch — remote deletion disabled".to_string())
+                                } else {
+                                    None
+                                };
+                                c.child(
+                                    checkbox_row("am_chk_rem", del_rem, can_del_remote, format!("Delete remote branch (origin/{head_ref})"), sub, &p)
+                                        .when(can_del_remote, |el| el.on_click(cx.listener(|this, _, _, cx| {
+                                            this.after_merge_del_remote = !this.after_merge_del_remote;
+                                            cx.notify();
+                                        }))),
+                                )
+                            })
+                            .into_any_element(),
+                    );
+                }
+                if !is_default && !remote_exists && !is_fork {
+                    body.push(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Remote branch is already deleted.").into_any_element());
+                }
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                let ent_rem = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/check-circle.svg",
+                        icon_color: p.add_fg,
+                        title: format!("PR #{pr_number} merged").into(),
+                        description: Some(if is_default {
+                            format!("'{head_ref}' is the default branch and cannot be deleted.").into()
+                        } else {
+                            format!("Choose whether to clean up '{head_ref}'. You can restore deleted branches anytime.").into()
+                        }),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: (!is_default).then(|| "Remember my choice (change anytime in Settings)".into()),
+                        remember_checked: remember,
+                        safe_label: "Keep branch".into(),
+                        primary_label: (!is_default).then(|| del_label.into()),
+                        primary_enabled: any_del,
+                        extra_footer_left: None,
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_s.update(cx, |this, cx| {
+                            if !is_default && remember {
+                                this.config.after_merge_choice = Some(AfterMergeChoice::Keep);
+                                this.config.save();
+                                this.set_toast("Saved: always keep branch after merge", false);
+                            }
+                            this.modal = None;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let hh = h_ok.clone();
+                        let bb = b_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            if remember {
+                                this.config.after_merge_choice = Some(AfterMergeChoice::from_flags(del_loc, del_rem));
+                                this.config.save();
+                            }
+                            this.do_after_merge_delete(hh, bb, del_loc, del_rem, unmerged_commits > 0);
+                            cx.notify();
+                        });
+                    },
+                    (!is_default).then(|| {
+                        Box::new(move |_: &mut gpui::Window, cx: &mut gpui::App| {
+                            let _ = ent_rem.update(cx, |this, cx| {
+                                this.after_merge_remember = !this.after_merge_remember;
+                                cx.notify();
+                            });
+                        }) as Box<dyn Fn(&mut Window, &mut gpui::App) + 'static>
+                    }),
+                );
             }
             Modal::CreatePr { head_ref, draft } => {
                 let h_ok = head_ref.clone();
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create Pull Request"))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!("From branch: {head_ref}")))
                     .child(div().flex().flex_col().gap(px(4.0))
@@ -19948,7 +20382,7 @@ impl OxideGitApp {
                         }))))
                     .into_any_element()
             }
-            Modal::ConfirmClosePr { pr_number, title } => modal_card(440.0, &p)
+            Modal::ConfirmClosePr { pr_number, title } => dialog_card(size_for_width(440.0), max_h, &p)
                 .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child(format!("Close PR #{pr_number}?"))))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Close '{title}' without merging? You can reopen it later.")))
                 .child(div().flex().justify_end().gap(px(8.0))
@@ -19966,7 +20400,7 @@ impl OxideGitApp {
                 } else {
                     self.pr_review_event
                 };
-                modal_card(520.0, &p)
+                dialog_card(size_for_width(520.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Review changes — PR #{pr_number}")))
@@ -20034,7 +20468,7 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
-            Modal::EditPr { pr_number } => modal_card(540.0, &p)
+            Modal::EditPr { pr_number } => dialog_card(size_for_width(540.0), max_h, &p)
                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Edit PR #{pr_number}")))
                 .child(div().flex().flex_col().gap(px(4.0))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Title"))
@@ -20150,7 +20584,7 @@ impl OxideGitApp {
                     .collect();
                 cp_remote_all.sort_by_key(|b| branch_sort_key(&b.name));
 
-                modal_card(1020.0, &p)
+                dialog_card_w(1020.0, max_h, &p)
                     .child(
                         div().flex().items_center().justify_between().gap(px(12.0))
                             .child(
@@ -20620,7 +21054,7 @@ impl OxideGitApp {
             }
             Modal::CodeSearch { query, hits, loading, error } => {
                 let count = hits.len();
-                modal_card(720.0, &p)
+                dialog_card(size_for_width(720.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -20691,7 +21125,7 @@ impl OxideGitApp {
                 let first_key = status.ssh_keys.first().cloned();
                 let signing_on = status.signing_enabled;
                 let key_for_sign = first_key.as_ref().map(|(n, _)| format!("~/.ssh/{n}")).unwrap_or_default();
-                modal_card(620.0, &p)
+                dialog_card(size_for_width(620.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -20778,7 +21212,7 @@ impl OxideGitApp {
             }
             Modal::GitConfig { entries, aliases } => {
                 let alias_count = aliases.len();
-                modal_card(680.0, &p)
+                dialog_card(size_for_width(680.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -20838,7 +21272,7 @@ impl OxideGitApp {
             }
             Modal::Releases { items, loading, error } => {
                 let count = items.len();
-                modal_card(700.0, &p)
+                dialog_card(size_for_width(700.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -20903,7 +21337,7 @@ impl OxideGitApp {
                     report.push_str(&format!("\nChanged files ({}):\n", paths.len()));
                     for fp in paths.iter().take(30) { report.push_str(&format!("  {fp}\n")); }
                 }
-                modal_card(660.0, &p)
+                dialog_card(size_for_width(660.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between().gap(px(8.0))
                             .child(div().flex().items_center().gap(px(8.0)).min_w_0()
@@ -20972,7 +21406,7 @@ impl OxideGitApp {
                 let is_csv = matches!(kind, Some(oxide_core::service::PreviewKind::Csv));
                 let is_pdf = matches!(kind, Some(oxide_core::service::PreviewKind::Pdf));
                 let full_pdf_path = self.repo_path.as_ref().map(|r| r.join(&rel_path).to_string_lossy().into_owned()).unwrap_or_default();
-                modal_card(660.0, &p)
+                dialog_card(size_for_width(660.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21029,7 +21463,7 @@ impl OxideGitApp {
             }
             Modal::SecurityAlerts { items, loading, error } => {
                 let count = items.len();
-                modal_card(700.0, &p)
+                dialog_card(size_for_width(700.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21080,7 +21514,7 @@ impl OxideGitApp {
             }
             Modal::Issues { items, loading, error } => {
                 let count = items.len();
-                modal_card(700.0, &p)
+                dialog_card(size_for_width(700.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21126,7 +21560,7 @@ impl OxideGitApp {
                 let ahead = self.status.ahead;
                 let has_rem = !self.remotes.is_empty();
                 let is_main = matches!(br.as_str(), "main" | "master");
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0))
                         .child(icon("icons/check-circle.svg", 16.0, p.add_fg))
                         .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Finish a Feature")))
@@ -21170,7 +21604,7 @@ impl OxideGitApp {
                 let list = self.notifications.clone();
                 let show_log = self.notifications_show_log;
                 let logs = if show_log { self.timing.recent(24) } else { Vec::new() };
-                modal_card(660.0, &p)
+                dialog_card(size_for_width(660.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21347,7 +21781,7 @@ impl OxideGitApp {
             Modal::About => {
                 let cfg_path = AppConfig::config_path().to_string_lossy().replace('\\', "/");
                 let cfg_copy = cfg_path.clone();
-                modal_card(520.0, &p)
+                dialog_card(size_for_width(520.0), max_h, &p)
                     .child(
                         div().flex().items_center().gap(px(10.0))
                             .child(div().w(px(36.0)).h(px(36.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).flex().items_center().justify_center().child(icon("icons/branch.svg", 18.0, p.accent)))
@@ -21412,7 +21846,7 @@ impl OxideGitApp {
                     .into_any_element()
             }
             Modal::WhatsNew => {
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21448,7 +21882,7 @@ impl OxideGitApp {
                 let idx = (step as usize).min(steps.len() - 1);
                 let (title, body) = steps[idx];
                 let is_last = idx + 1 == steps.len();
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(title))
@@ -21498,7 +21932,7 @@ impl OxideGitApp {
             Modal::UndoTimeline => {
                 let backups: Vec<_> = self.discard_backup_stack.iter().rev().take(8).cloned().collect();
                 let notes: Vec<_> = self.notifications.iter().take(10).cloned().collect();
-                modal_card(620.0, &p)
+                dialog_card(size_for_width(620.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21592,7 +22026,7 @@ impl OxideGitApp {
                     .map(|b| b.name.clone())
                     .take(10)
                     .collect();
-                modal_card(540.0, &p)
+                dialog_card(size_for_width(540.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21615,7 +22049,7 @@ impl OxideGitApp {
             }
             Modal::Actions { runs, loading, error } => {
                 let count = runs.len();
-                modal_card(760.0, &p)
+                dialog_card(size_for_width(760.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21684,7 +22118,7 @@ impl OxideGitApp {
             }
             Modal::SubmodulesLfs { submodules, has_lfs, loading, error } => {
                 let sub_count = submodules.len();
-                modal_card(640.0, &p)
+                dialog_card(size_for_width(640.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
@@ -21825,7 +22259,7 @@ impl OxideGitApp {
                 let af_sec = self.config.auto_fetch_interval_secs;
                 let prot = self.config.protected_branches.join(", ");
                 let tab = self.settings_tab;
-                modal_card(650.0, &p)
+                dialog_card(size_for_width(650.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(12.0))
@@ -22310,37 +22744,67 @@ impl OxideGitApp {
             }
             Modal::ConfirmDiscardHunk { path, hunk_idx, patch } => {
                 let p_ok = patch.clone();
-                modal_card(440.0, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Discard Hunk"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Discard hunk #{} in '{path}'? This cannot be undone.", hunk_idx + 1)))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("dh_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(danger_btn("dh_ok", "Discard Hunk", &p).on_click(cx.listener(move |this, _, _, cx| {
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                let ent_ok = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: "Discard hunk?".into(),
+                        description: Some(format!("Discard hunk #{} in '{path}'? This cannot be undone.", hunk_idx + 1).into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep hunk".into(),
+                        primary_label: Some("Discard hunk".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    move |_, cx| {
+                        let pp = p_ok.clone();
+                        let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
-                            this.do_discard_hunk(p_ok.clone());
+                            this.do_discard_hunk(pp);
                             cx.notify();
-                        }))))
-                    .into_any_element()
+                        });
+                    },
+                    None,
+                );
             }
         };
 
-        modal_scrim("modal_bd")
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.modal = None;
-                cx.notify();
-            }))
-            .child(card)
-            .into_any_element()
+        let ent_scrim = cx.entity().clone();
+        dialog_scrim(
+            "modal_bd",
+            dlg_kind,
+            1.0,
+            move |_, cx| {
+                let _ = ent_scrim.update(cx, |this, cx| {
+                    this.modal = None;
+                    cx.notify();
+                });
+            },
+            card,
+        )
     }
 
-    fn render_accounts_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_accounts_card(&self, max_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         let tabs = [
             (AccountsTab::Browser, "Browser Sign-In"),
             (AccountsTab::Saved, "Saved Accounts"),
             (AccountsTab::Pat, "Manual PAT"),
         ];
-        modal_card(700.0, &p)
+        dialog_card(DialogSize::Large, max_h, &p)
             .child(
                 div().flex().items_center().justify_between()
                     .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Accounts"))
@@ -22485,88 +22949,141 @@ impl OxideGitApp {
                 .when(self.repo_path.is_some(), |d| d.child(secondary_btn("pat_save_bind", "Save & Use in Repo", &p).on_click(cx.listener(|this, _, _, cx| this.do_save_pat_account(true, cx))))))
     }
 
-    fn render_clone_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_clone_dialog(&self, max_h: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.palette;
-        modal_card(540.0, &p)
-            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Clone Repository"))
-            .when(self.busy && !self.busy_label.is_empty(), |d| {
-                d.child(div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
-                    .flex().items_center().justify_between().gap(px(8.0)).text_size(px(FONT_XS))
-                    .child(div().text_color(rgb(p.accent)).child(self.busy_label.clone()))
-                    .child(danger_btn("cl_cancel_op", "Cancel", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
+        let is_busy = self.busy && !self.busy_label.is_empty();
+        let mut body: Vec<gpui::AnyElement> = Vec::new();
+        if is_busy {
+            body.push(
+                crate::dialog::dialog_progress_section(0.45, "Cloning repository…", self.busy_label.clone(), &p),
+            );
+        }
+        body.push(self.clone_url_input.clone().into_any_element());
+        body.push(
+            div().flex().gap(px(8.0))
+                .child(div().flex_1().child(self.clone_parent_input.clone()))
+                .child(secondary_btn("cl_browse", "Browse…", &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder_for("clone_parent", cx))))
+                .into_any_element(),
+        );
+        body.push(self.clone_folder_input.clone().into_any_element());
+        body.push(
+            div().flex().items_center().gap(px(8.0)).flex_wrap()
+                .child(
+                    div().id("cl_shallow").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                        .bg(rgb(if self.clone_shallow { p.accent_bg } else { p.bg_elevated }))
+                        .border_1().border_color(rgb(if self.clone_shallow { p.accent } else { p.border_subtle }))
+                        .font_family("Cascadia Mono").text_size(px(11.0))
+                        .text_color(rgb(if self.clone_shallow { p.accent } else { p.text_sec }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clone_shallow = !this.clone_shallow;
+                            cx.notify();
+                        }))
+                        .child(if self.clone_shallow { "✓ Shallow (--depth=1)" } else { "Shallow (--depth=1)" }),
+                )
+                .child(
+                    div().id("cl_partial").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                        .bg(rgb(if self.clone_partial { p.accent_bg } else { p.bg_elevated }))
+                        .border_1().border_color(rgb(if self.clone_partial { p.accent } else { p.border_subtle }))
+                        .font_family("Cascadia Mono").text_size(px(11.0))
+                        .text_color(rgb(if self.clone_partial { p.accent } else { p.text_sec }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clone_partial = !this.clone_partial;
+                            cx.notify();
+                        }))
+                        .child(if self.clone_partial { "✓ Partial (--filter=blob:none)" } else { "Partial (--filter=blob:none)" }),
+                )
+                .child(
+                    div().id("cl_sparse").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                        .bg(rgb(if self.clone_sparse { p.accent_bg } else { p.bg_elevated }))
+                        .border_1().border_color(rgb(if self.clone_sparse { p.accent } else { p.border_subtle }))
+                        .font_family("Cascadia Mono").text_size(px(11.0))
+                        .text_color(rgb(if self.clone_sparse { p.accent } else { p.text_sec }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clone_sparse = !this.clone_sparse;
+                            cx.notify();
+                        }))
+                        .child(if self.clone_sparse { "✓ Sparse (--sparse)" } else { "Sparse (--sparse)" }),
+                )
+                .into_any_element(),
+        );
+        body.push(
+            div().flex().items_center().justify_between()
+                .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("YOUR GITHUB REPOSITORIES"))
+                .child(secondary_btn("cl_load", if self.loading_repos { "Loading…" } else { "Load repositories" }, &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                    this.do_load_github_repos();
+                    cx.notify();
+                })))
+                .into_any_element(),
+        );
+        if !self.github_repos.is_empty() {
+            body.push(
+                div().rounded(px(R_MD)).border_1().border_color(rgb(p.border_subtle)).bg(rgb(p.bg_panel)).p(px(4.0))
+                    .flex().flex_col().gap(px(2.0)).children(
+                        self.github_repos.iter().take(12).enumerate().map(|(i, r)| {
+                            let url = r.clone_url.clone();
+                            div().id(("ghr", i)).px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).hover(|s| s.bg(rgb(p.bg_hover))).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| this.clone_url_input.update(cx, |inp, cx| inp.set_value(url.clone(), cx))))
+                                .child(if r.private { format!("[Private] {}", r.full_name) } else { r.full_name.clone() })
+                        }),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let ent_c = cx.entity().clone();
+        let ent_s = cx.entity().clone();
+        let ent_ok = cx.entity().clone();
+        render_dialog_shell(
+            DialogShellProps {
+                size: DialogSize::Medium,
+                kind: if is_busy { DialogKind::Progress } else { DialogKind::Form },
+                icon_path: "icons/download.svg",
+                icon_color: p.accent,
+                title: "Clone repository".into(),
+                description: Some("Downloads a remote repository to a local folder and opens it.".into()),
+                primary_tone: DialogTone::Primary,
+                motion_t: 1.0,
+                max_height_px: max_h,
+                remember_label: None,
+                remember_checked: false,
+                safe_label: if is_busy { "Cancel clone".into() } else { "Cancel".into() },
+                primary_label: (!is_busy).then(|| "Clone repository".into()),
+                primary_enabled: !self.busy,
+                extra_footer_left: None,
+            },
+            body,
+            &p,
+            move |_, cx| {
+                let _ = ent_c.update(cx, |this, cx| {
+                    if is_busy {
                         this.clone_cancel.store(true, Ordering::Relaxed);
                         this.busy = false;
                         this.busy_label.clear();
                         this.set_toast("Cancelled clone status wait", false);
-                        cx.notify();
-                    }))))
-            })
-            .child(self.clone_url_input.clone())
-            .child(div().flex().gap(px(8.0))
-                .child(div().flex_1().child(self.clone_parent_input.clone()))
-                .child(secondary_btn("cl_browse", "Browse...", &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder_for("clone_parent", cx)))))
-            .child(self.clone_folder_input.clone())
-            .child(
-                div().flex().items_center().gap(px(8.0)).flex_wrap()
-                    .child(
-                        div().id("cl_shallow").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                            .bg(rgb(if self.clone_shallow { p.accent_bg } else { p.bg_elevated }))
-                            .border_1().border_color(rgb(if self.clone_shallow { p.accent } else { p.border_subtle }))
-                            .font_family("Cascadia Mono").text_size(px(11.0))
-                            .text_color(rgb(if self.clone_shallow { p.accent } else { p.text_sec }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clone_shallow = !this.clone_shallow;
-                                cx.notify();
-                            }))
-                            .child(if self.clone_shallow { "✓ Shallow (--depth=1)" } else { "Shallow (--depth=1)" }),
-                    )
-                    .child(
-                        div().id("cl_partial").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                            .bg(rgb(if self.clone_partial { p.accent_bg } else { p.bg_elevated }))
-                            .border_1().border_color(rgb(if self.clone_partial { p.accent } else { p.border_subtle }))
-                            .font_family("Cascadia Mono").text_size(px(11.0))
-                            .text_color(rgb(if self.clone_partial { p.accent } else { p.text_sec }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clone_partial = !this.clone_partial;
-                                cx.notify();
-                            }))
-                            .child(if self.clone_partial { "✓ Partial (--filter=blob:none)" } else { "Partial (--filter=blob:none)" }),
-                    )
-                    .child(
-                        div().id("cl_sparse").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                            .bg(rgb(if self.clone_sparse { p.accent_bg } else { p.bg_elevated }))
-                            .border_1().border_color(rgb(if self.clone_sparse { p.accent } else { p.border_subtle }))
-                            .font_family("Cascadia Mono").text_size(px(11.0))
-                            .text_color(rgb(if self.clone_sparse { p.accent } else { p.text_sec }))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.clone_sparse = !this.clone_sparse;
-                                cx.notify();
-                            }))
-                            .child(if self.clone_sparse { "✓ Sparse (--sparse)" } else { "Sparse (--sparse)" }),
-                    ),
-            )
-            .child(div().flex().items_center().justify_between()
-                .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("YOUR GITHUB REPOSITORIES"))
-                .child(secondary_btn("cl_load", if self.loading_repos { "Loading..." } else { "Load Repos" }, &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
-                    this.do_load_github_repos();
+                    } else {
+                        this.modal = None;
+                    }
                     cx.notify();
-                }))))
-            .when(!self.github_repos.is_empty(), |d| {
-                d.child(div().max_h(px(140.0)).overflow_hidden().flex().flex_col().gap(px(2.0)).children(
-                    self.github_repos.iter().take(12).enumerate().map(|(i, r)| {
-                        let url = r.clone_url.clone();
-                        div().id(("ghr", i)).px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).hover(|s| s.bg(rgb(p.bg_hover))).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| this.clone_url_input.update(cx, |inp, cx| inp.set_value(url.clone(), cx))))
-                            .child(if r.private { format!("[Private] {}", r.full_name) } else { r.full_name.clone() })
-                    }),
-                ))
-            })
-            .child(div().flex().justify_end().gap(px(8.0))
-                .child(secondary_btn("cl_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                .child(primary_btn("cl_ok", "Clone", !self.busy, &p).on_click(cx.listener(|this, _, _, cx| this.do_clone(cx)))))
+                });
+            },
+            move |_, cx| {
+                let _ = ent_s.update(cx, |this, cx| {
+                    if is_busy {
+                        this.clone_cancel.store(true, Ordering::Relaxed);
+                        this.busy = false;
+                        this.busy_label.clear();
+                        this.set_toast("Cancelled clone status wait", false);
+                    } else {
+                        this.modal = None;
+                    }
+                    cx.notify();
+                });
+            },
+            move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_clone(cx)); },
+            None,
+        )
     }
 
     fn render_toast(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -23087,7 +23604,7 @@ impl Render for OxideGitApp {
                 root = root.child(self.render_settings_dialog(window, cx));
             } else {
                 let mod_slide = (1.0 - mod_t) * crate::motion::SLIDE_MODAL_PX;
-                root = root.child(div().absolute().inset_0().pt(px(mod_slide)).opacity(mod_t).child(self.render_modal(cx)));
+                root = root.child(div().absolute().inset_0().pt(px(mod_slide)).opacity(mod_t).child(self.render_modal(window, cx)));
             }
         }
 
@@ -23131,6 +23648,7 @@ impl Render for OxideGitApp {
                         safe_label: "Keep current changes".into(),
                         primary_label: Some("Reset hard".into()),
                         primary_enabled: true,
+                        extra_footer_left: None,
                     },
                     vec![
                         crate::dialog::dialog_affected_items_box(
@@ -23164,6 +23682,7 @@ impl Render for OxideGitApp {
                         safe_label: "Cancel".into(),
                         primary_label: Some("Create branch".into()),
                         primary_enabled: true,
+                        extra_footer_left: None,
                     },
                     vec![
                         crate::dialog::dialog_field_row(
@@ -23203,6 +23722,7 @@ impl Render for OxideGitApp {
                         safe_label: "Cancel".into(),
                         primary_label: Some("Switch branch".into()),
                         primary_enabled: true,
+                        extra_footer_left: None,
                     },
                     vec![
                         div().h(px(32.0)).px(px(10.0)).rounded(px(R_MD)).bg(rgb(dp.bg_input)).border_1().border_color(rgb(dp.accent))
@@ -23250,6 +23770,7 @@ impl Render for OxideGitApp {
                         safe_label: "Cancel clone".into(),
                         primary_label: None,
                         primary_enabled: false,
+                        extra_footer_left: None,
                     },
                     vec![
                         crate::dialog::dialog_progress_section(

@@ -102,6 +102,91 @@ pub struct DialogShellProps {
     pub safe_label: SharedString,
     pub primary_label: Option<SharedString>,
     pub primary_enabled: bool,
+    pub extra_footer_left: Option<AnyElement>,
+}
+
+/// Shared modal backdrop scrim obeying `DialogKind` click-outside rules and motion.
+pub fn dialog_scrim(
+    id: impl Into<gpui::ElementId>,
+    kind: DialogKind,
+    motion_t: f32,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    child: AnyElement,
+) -> AnyElement {
+    let slide_px = (1.0 - motion_t.clamp(0.0, 1.0)) * crate::motion::SLIDE_SMALL_PX;
+    let closes_on_backdrop = kind.closes_on_backdrop_click();
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x090b0eb0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.0))
+        .pt(px(24.0 + slide_px))
+        .opacity(motion_t.clamp(0.0, 1.0))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if closes_on_backdrop {
+                on_close(window, cx);
+            }
+        })
+        .child(child)
+        .into_any_element()
+}
+
+/// Top-anchored backdrop scrim for the Ctrl+K command palette.
+pub fn palette_scrim(
+    id: impl Into<gpui::ElementId>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    child: AnyElement,
+) -> AnyElement {
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x090b0e90))
+        .flex()
+        .justify_center()
+        .pt(px(72.0))
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| on_close(window, cx))
+        .child(child)
+        .into_any_element()
+}
+
+/// Fixed-width dialog card for migrated modals that still render custom inner layouts.
+pub fn dialog_card(size: DialogSize, max_height_px: f32, p: &Palette) -> gpui::Div {
+    dialog_card_w(size.width_px(), max_height_px, p)
+}
+
+/// Clamped dialog card allowing wide read-only diff/blame viewers while preserving dialog tokens.
+pub fn dialog_card_w(width_px: f32, max_height_px: f32, p: &Palette) -> gpui::Div {
+    div()
+        .w(px(width_px))
+        .max_w_full()
+        .max_h(px(max_height_px.clamp(280.0, 760.0)))
+        .rounded(px(R_LG))
+        .bg(rgb(p.bg_overlay))
+        .border_1()
+        .border_color(rgb(p.border))
+        .p(px(SPACE_5))
+        .flex()
+        .flex_col()
+        .gap(px(SPACE_3))
+        .overflow_hidden()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Maps legacy pixel widths to the nearest semantic [`DialogSize`].
+#[inline]
+pub const fn size_for_width(width_px: f32) -> DialogSize {
+    if width_px <= 480.0 {
+        DialogSize::Small
+    } else if width_px <= 600.0 {
+        DialogSize::Medium
+    } else {
+        DialogSize::Large
+    }
 }
 
 /// Renders the shared Dialog frame (scrim, fixed header, scrollable body, fixed footer).
@@ -279,10 +364,18 @@ pub fn render_dialog_shell(
             div()
                 .flex()
                 .items_center()
-                .justify_end()
+                .justify_between()
                 .gap(px(SPACE_2))
-                .child(safe_btn)
-                .when_some(primary_el, |d, el| d.child(el)),
+                .child(div().flex().items_center().gap(px(SPACE_2)).when_some(props.extra_footer_left, |d, el| d.child(el)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(SPACE_2))
+                        .child(safe_btn)
+                        .when_some(primary_el, |d, el| d.child(el)),
+                ),
         );
 
     let card = div()
@@ -482,5 +575,51 @@ mod tests {
         assert_eq!(DialogKind::Form.aria_role(false), "dialog");
         assert_eq!(DialogKind::Picker.aria_role(false), "dialog");
         assert_eq!(DialogKind::Progress.aria_role(false), "dialog");
+    }
+
+    #[test]
+    fn no_legacy_modal_card_or_scrim_outside_dialog_module() {
+        let src_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let entries = std::fs::read_dir(&src_dir).expect("read src dir");
+        let mut violations = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if fname == "dialog.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("read source file");
+            for (idx, line) in text.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("//") {
+                    continue;
+                }
+                if trimmed.contains("modal_card(")
+                    || trimmed.contains("modal_scrim(")
+                    || trimmed.contains("fn modal_card")
+                    || trimmed.contains("fn modal_scrim")
+                {
+                    violations.push(format!("{fname}:{} -> {trimmed}", idx + 1));
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "Found dialogs bypassing crates/oxide-app/src/dialog.rs:\n{}",
+            violations.join("\n")
+        );
+    }
+
+    #[test]
+    fn size_for_width_maps_to_fixed_tiers() {
+        assert_eq!(size_for_width(420.0), DialogSize::Small);
+        assert_eq!(size_for_width(480.0), DialogSize::Small);
+        assert_eq!(size_for_width(540.0), DialogSize::Medium);
+        assert_eq!(size_for_width(560.0), DialogSize::Medium);
+        assert_eq!(size_for_width(680.0), DialogSize::Large);
+        assert_eq!(size_for_width(840.0), DialogSize::Large);
     }
 }
