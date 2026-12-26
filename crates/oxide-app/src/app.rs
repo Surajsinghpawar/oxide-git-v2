@@ -3401,6 +3401,12 @@ impl OxideGitApp {
                     self.ai_busy = false;
                     match result {
                         Ok(reply) => {
+                            let toks = oxide_core::ai::estimate_tokens(&reply.text);
+                            if let Some(usd) = oxide_core::ai::estimate_input_cost_usd(self.config.ai.provider, &reply.model, toks) {
+                                let mk = oxide_core::ai::current_month_key();
+                                self.config.ai.record_spend(&mk, usd);
+                                self.config.save();
+                            }
                             let red = if reply.redacted_count > 0 {
                                 format!(" · {} secret(s) redacted", reply.redacted_count)
                             } else {

@@ -317,6 +317,24 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: None,
         restart_required: false,
     },
+    SettingMeta {
+        id: "ai_monthly_budget_usd",
+        category: SettingsCategory::Ai,
+        label: "Monthly AI cost limit (USD)",
+        description: "Optional local spend cap for paid cloud providers. Warns and blocks requests once reached.",
+        keywords: &["ai", "cost", "budget", "limit", "spend", "usd", "billing"],
+        config_key: None,
+        restart_required: false,
+    },
+    SettingMeta {
+        id: "ai_cloud_consent",
+        category: SettingsCategory::Ai,
+        label: "Cloud AI data consent",
+        description: "Shows what is sent and where before your first cloud AI request, with reset option.",
+        keywords: &["ai", "consent", "privacy", "notice", "terms", "tos", "policy"],
+        config_key: None,
+        restart_required: false,
+    },
 
     // Accounts
     SettingMeta {
