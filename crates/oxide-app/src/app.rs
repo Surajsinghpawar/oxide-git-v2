@@ -1240,6 +1240,74 @@ impl OxideGitApp {
 
         acc_host_input.update(cx, |i, cx| i.set_value("github.com", cx));
 
+        cx.subscribe(&settings_search_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Changed(_) => cx.notify(),
+            TextInputEvent::Escape => {
+                let empty = this.settings_search_input.read(cx).value().trim().is_empty();
+                if empty {
+                    this.settings_confirm_reset_all = false;
+                    this.modal = None;
+                } else {
+                    this.settings_search_input.update(cx, |i, cx| i.clear(cx));
+                }
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+
+        cx.subscribe(&settings_protected_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Submit => {
+                let val = this.settings_protected_input.read(cx).value().trim().to_string();
+                if !val.is_empty() && !this.config.protected_branches.contains(&val) {
+                    this.config.protected_branches.push(val);
+                    this.config.save();
+                    this.settings_saved_at = Some(Instant::now());
+                }
+                this.settings_protected_input.update(cx, |i, cx| i.clear(cx));
+                cx.notify();
+            }
+            TextInputEvent::Escape => {
+                this.settings_confirm_reset_all = false;
+                this.modal = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+
+        for inp in [
+            &settings_editor_input,
+            &settings_terminal_input,
+            &settings_proxy_input,
+            &settings_ca_input,
+        ] {
+            cx.subscribe(inp, |this, _, ev: &TextInputEvent, cx| match ev {
+                TextInputEvent::Changed(_) => cx.notify(),
+                TextInputEvent::Escape => {
+                    this.settings_confirm_reset_all = false;
+                    this.modal = None;
+                    cx.notify();
+                }
+                _ => {}
+            })
+            .detach();
+        }
+
+        cx.subscribe(&rename_branch_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Submit => {
+                if let Some(Modal::RenameBranch { current }) = this.modal.clone() {
+                    this.do_rename_branch(current, cx);
+                }
+            }
+            TextInputEvent::Escape => {
+                this.modal = None;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
+
         cx.subscribe(&file_filter_input, |this, _, ev: &TextInputEvent, cx| {
             if let TextInputEvent::Changed(q) = ev {
                 this.last_file_filter = q.clone();
@@ -2042,8 +2110,7 @@ impl OxideGitApp {
                 cx.notify();
             }
             "," if ctrl => {
-                self.modal = Some(Modal::Settings);
-                cx.notify();
+                self.open_settings_modal(cx);
                 cx.stop_propagation();
             }
             "a" | "A" if ctrl && ks.modifiers.shift && self.modal.is_none() => {
@@ -2159,6 +2226,7 @@ impl OxideGitApp {
                     self.commit_ctx_menu = None;
                     cx.notify();
                 } else if self.modal.is_some() {
+                    self.settings_confirm_reset_all = false;
                     self.modal = None;
                     cx.notify();
                 } else if self.popover != ActivePopover::None {
@@ -5516,6 +5584,8 @@ impl OxideGitApp {
         }
         self.remote_name_input.update(cx, |i, cx| i.set_value("", cx));
         self.remote_url_input.update(cx, |i, cx| i.set_value("", cx));
+        self.settings_confirm_reset_all = false;
+        self.settings_net_test_msg = None;
         self.modal = Some(Modal::Settings);
         cx.notify();
     }
@@ -5625,11 +5695,27 @@ impl OxideGitApp {
     }
 
     fn save_settings(&mut self, cx: &mut Context<Self>) {
+        use crate::settings_registry::{
+            validate_optional_file_path, validate_proxy_url, validate_tool_command,
+        };
         let ed = self.settings_editor_input.read(cx).value().trim().to_string();
         let term = self.settings_terminal_input.read(cx).value().trim().to_string();
         let tpl = self.settings_template_input.read(cx).value().to_string();
         let proxy = self.settings_proxy_input.read(cx).value().trim().to_string();
         let ca = self.settings_ca_input.read(cx).value().trim().to_string();
+        if let Some(err) = validate_tool_command(&ed).or_else(|| validate_tool_command(&term)) {
+            self.settings_category = SettingsCategory::Tools;
+            self.show_error(format!("Invalid Tools setting: {err}"));
+            cx.notify();
+            return;
+        }
+        if let Some(err) = validate_proxy_url(&proxy).or_else(|| validate_optional_file_path(&ca)) {
+            self.settings_category = SettingsCategory::Network;
+            self.settings_net_test_msg = Some((false, err.to_string()));
+            self.show_error(format!("Invalid Network setting: {err}"));
+            cx.notify();
+            return;
+        }
         self.config.editor = if ed.is_empty() { "code".to_string() } else { ed };
         self.config.terminal = if term.is_empty() { "powershell".to_string() } else { term };
         self.config.commit_template = tpl;
@@ -5637,6 +5723,8 @@ impl OxideGitApp {
         self.config.ca_bundle_path = ca;
         github::set_network_options(&self.config.http_proxy, &self.config.ca_bundle_path);
         self.config.save();
+        self.settings_confirm_reset_all = false;
+        self.settings_saved_at = Some(Instant::now());
         self.modal = None;
         self.set_toast("Saved settings", false);
         cx.notify();
@@ -8829,7 +8917,7 @@ impl OxideGitApp {
                     }
                 }
             }
-            "app_settings" => self.modal = Some(Modal::Settings),
+            "app_settings" => self.open_settings_modal(cx),
             "app_theme" => self.toggle_theme(cx),
             "app_zoom_rst" => {
                 self.config.ui_zoom = 1.0;

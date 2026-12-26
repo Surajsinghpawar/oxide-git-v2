@@ -1028,7 +1028,18 @@ impl OxideGitApp {
                                 this.config.active_account_id = keep_active;
                                 this.config.recent_repos = keep_recent;
                                 this.config.save();
-                                this.palette = Palette::dark();
+                                this.set_theme_mode(this.config.theme_mode, cx);
+                                let ed = this.config.editor.clone();
+                                let term = this.config.terminal.clone();
+                                let tpl = this.config.commit_template.clone();
+                                let px_v = this.config.http_proxy.clone();
+                                let ca_v = this.config.ca_bundle_path.clone();
+                                this.settings_editor_input.update(cx, |i, cx| i.set_value(ed, cx));
+                                this.settings_terminal_input.update(cx, |i, cx| i.set_value(term, cx));
+                                this.settings_template_input.update(cx, |i, cx| i.set_value(tpl, cx));
+                                this.settings_proxy_input.update(cx, |i, cx| i.set_value(px_v, cx));
+                                this.settings_ca_input.update(cx, |i, cx| i.set_value(ca_v, cx));
+                                this.settings_net_test_msg = None;
                                 this.settings_confirm_reset_all = false;
                                 this.settings_saved_at = Some(Instant::now());
                                 this.set_toast("Settings reset to defaults (accounts & repos kept)", false);
@@ -1103,8 +1114,6 @@ impl OxideGitApp {
             move |_, cx| {
                 let _ = ent_save.update(cx, |this, cx| {
                     this.save_settings(cx);
-                    this.settings_saved_at = Some(Instant::now());
-                    cx.notify();
                 });
             },
             None,
