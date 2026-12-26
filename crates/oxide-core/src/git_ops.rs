@@ -2988,6 +2988,54 @@ pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String>
     }
 }
 
+/// Checks out PR `#<pr_number>` (`pr-<N>`) and starts merging `origin/<base_ref>` into it
+/// so any GitHub merge conflicts appear immediately inside Changes → Conflicts.
+pub fn checkout_pr_and_merge_base(
+    repo: &Path,
+    pr_number: u64,
+    base_ref: &str,
+) -> Result<String, String> {
+    let base = base_ref.trim();
+    if base.is_empty() {
+        return checkout_pr_branch(repo, pr_number);
+    }
+    let _ = checkout_pr_branch(repo, pr_number)?;
+    // If a merge is already in progress on this branch, just send the user to Conflicts.
+    let existing = list_conflicted_files(repo).unwrap_or_default();
+    if !existing.is_empty() {
+        let w = if existing.len() == 1 { "file" } else { "files" };
+        return Ok(format!(
+            "PR #{pr_number} already has {} conflicted {w} ready to resolve in Changes",
+            existing.len()
+        ));
+    }
+    run_git(repo, &["fetch", "origin", base])?;
+    match run_git(repo, &["merge", "--no-edit", "FETCH_HEAD"]) {
+        Ok(out) => {
+            let low = out.to_ascii_lowercase();
+            if low.contains("already up to date") || low.contains("already up-to-date") {
+                Ok(format!("PR #{pr_number} is already up to date with '{base}' — no conflicts to resolve"))
+            } else {
+                Ok(format!("Merged 'origin/{base}' into 'pr-{pr_number}' cleanly — no conflicts"))
+            }
+        }
+        Err(_) => {
+            let conflicts = list_conflicted_files(repo).unwrap_or_default();
+            if !conflicts.is_empty() {
+                let w = if conflicts.len() == 1 { "file" } else { "files" };
+                Ok(format!(
+                    "Started merging 'origin/{base}' into 'pr-{pr_number}' — {} conflicted {w} ready in Changes",
+                    conflicts.len()
+                ))
+            } else {
+                Err(format!(
+                    "Could not merge 'origin/{base}' into 'pr-{pr_number}'. Commit or stash local changes first."
+                ))
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CherryPickCommit {
     pub hash: String,
@@ -5779,6 +5827,17 @@ mod superpower_tests {
         let msg3 = checkout_pr_branch(&work, 14).expect("ff update checkout_pr_branch");
         assert!(msg3.contains("Updated PR #14"));
         assert_eq!(std::fs::read_to_string(work.join("f.txt")).unwrap().trim(), "v3");
+
+        // Advance main with a conflicting edit -> checkout_pr_and_merge_base surfaces conflict!
+        run_git(&work2, &["checkout", "main"]).unwrap();
+        std::fs::write(work2.join("f.txt"), "main-conflict\n").unwrap();
+        run_git(&work2, &["commit", "-am", "main conflict"]).unwrap();
+        run_git(&work2, &["push", "origin", "main"]).unwrap();
+
+        let msg4 = checkout_pr_and_merge_base(&work, 14, "main").expect("merge base conflict");
+        assert!(msg4.contains("1 conflicted file"));
+        let conflicted = list_conflicted_files(&work).unwrap();
+        assert_eq!(conflicted, vec!["f.txt"]);
 
         let _ = std::fs::remove_dir_all(&base);
     }
