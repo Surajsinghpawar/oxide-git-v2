@@ -2959,7 +2959,8 @@ pub fn create_fixup_commit(repo: &Path, target_hash: &str) -> Result<String, Str
 }
 
 /// Fetches a GitHub PR ref (`pull/<N>/head`) into local branch `pr-<N>` and checks it out.
-/// Works seamlessly for fork PRs AND when `pr-<N>` is already checked out.
+/// Works seamlessly for fork PRs AND when `pr-<N>` is already checked out, without overwriting
+/// local unpushed commits on `pr-<N>`.
 pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String> {
     let local_branch = format!("pr-{pr_number}");
     // Fetch to FETCH_HEAD first so Git never refuses when `pr-<N>` is currently checked out.
@@ -2983,6 +2984,17 @@ pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String>
             )),
         }
     } else {
+        // Protect local unpushed commits on an existing `pr-<N>` branch: only move it with `-B`
+        // when it doesn't exist yet or is already an ancestor of FETCH_HEAD (pure fast-forward).
+        let local_ref = format!("refs/heads/{local_branch}");
+        let local_exists = run_git(repo, &["show-ref", "--verify", "--quiet", &local_ref]).is_ok();
+        if local_exists
+            && run_git(repo, &["merge-base", "--is-ancestor", &local_ref, "FETCH_HEAD"]).is_err()
+        {
+            return Err(format!(
+                "Local branch '{local_branch}' has commits not on GitHub PR #{pr_number}. Switch to '{local_branch}' and push, rebase, or delete it before overwriting."
+            ));
+        }
         run_git(repo, &["checkout", "-B", &local_branch, "FETCH_HEAD"])?;
         Ok(format!("Checked out PR #{pr_number} as branch '{local_branch}'"))
     }
@@ -2999,8 +3011,23 @@ pub fn checkout_pr_and_merge_base(
     if base.is_empty() {
         return checkout_pr_branch(repo, pr_number);
     }
+    let local_branch = format!("pr-{pr_number}");
+    // Check for an active conflict on `pr-<N>` BEFORE calling checkout_pr_branch(), because
+    // `git merge --ff-only FETCH_HEAD` fails while unmerged files are present.
+    let current = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if current == local_branch {
+        let existing = list_conflicted_files(repo).unwrap_or_default();
+        if !existing.is_empty() {
+            let w = if existing.len() == 1 { "file" } else { "files" };
+            return Ok(format!(
+                "PR #{pr_number} already has {} conflicted {w} ready to resolve in Changes",
+                existing.len()
+            ));
+        }
+    }
     let _ = checkout_pr_branch(repo, pr_number)?;
-    // If a merge is already in progress on this branch, just send the user to Conflicts.
     let existing = list_conflicted_files(repo).unwrap_or_default();
     if !existing.is_empty() {
         let w = if existing.len() == 1 { "file" } else { "files" };
@@ -3019,7 +3046,7 @@ pub fn checkout_pr_and_merge_base(
                 Ok(format!("Merged 'origin/{base}' into 'pr-{pr_number}' cleanly — no conflicts"))
             }
         }
-        Err(_) => {
+        Err(e) => {
             let conflicts = list_conflicted_files(repo).unwrap_or_default();
             if !conflicts.is_empty() {
                 let w = if conflicts.len() == 1 { "file" } else { "files" };
@@ -3028,9 +3055,16 @@ pub fn checkout_pr_and_merge_base(
                     conflicts.len()
                 ))
             } else {
-                Err(format!(
-                    "Could not merge 'origin/{base}' into 'pr-{pr_number}'. Commit or stash local changes first."
-                ))
+                let detail = e.trim();
+                if detail.is_empty() {
+                    Err(format!(
+                        "Could not merge 'origin/{base}' into 'pr-{pr_number}'. Commit or stash local changes first."
+                    ))
+                } else {
+                    Err(format!(
+                        "Could not merge 'origin/{base}' into 'pr-{pr_number}': {detail}"
+                    ))
+                }
             }
         }
     }
@@ -5838,6 +5872,26 @@ mod superpower_tests {
         assert!(msg4.contains("1 conflicted file"));
         let conflicted = list_conflicted_files(&work).unwrap();
         assert_eq!(conflicted, vec!["f.txt"]);
+
+        // Calling checkout_pr_and_merge_base AGAIN while mid-merge must NOT fail on merge --ff-only
+        let msg5 = checkout_pr_and_merge_base(&work, 14, "main")
+            .expect("repeat merge base while already conflicted");
+        assert!(msg5.contains("already has 1 conflicted file"));
+
+        // Abort merge, add a local unpushed commit on pr-14, switch to main ->
+        // checkout_pr_branch must refuse to silently overwrite local commits with `-B`
+        run_git(&work, &["merge", "--abort"]).unwrap();
+        std::fs::write(work.join("local_only.txt"), "keep me\n").unwrap();
+        run_git(&work, &["add", "local_only.txt"]).unwrap();
+        run_git(&work, &["commit", "-m", "local unpushed commit"]).unwrap();
+        let local_sha = run_git(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        run_git(&work, &["checkout", "main"]).unwrap();
+
+        let err = checkout_pr_branch(&work, 14)
+            .expect_err("must refuse to overwrite diverged local pr-14");
+        assert!(err.contains("commits not on GitHub PR #14"));
+        let after_sha = run_git(&work, &["rev-parse", "refs/heads/pr-14"]).unwrap().trim().to_string();
+        assert_eq!(after_sha, local_sha);
 
         let _ = std::fs::remove_dir_all(&base);
     }
