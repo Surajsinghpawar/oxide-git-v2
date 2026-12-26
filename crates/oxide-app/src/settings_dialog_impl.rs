@@ -793,6 +793,24 @@ impl OxideGitApp {
                     let prov = self.config.ai.provider;
                     let has_key = ai::has_provider_key(prov);
                     let has_gh = self.active_auth().1.is_some();
+                    let (tos_msg, tos_flagged) = ai::provider_tos_summary(prov);
+                    let org_policy = ai::OrgAiPolicy::load_default();
+
+                    if let Some(pol) = org_policy {
+                        let pol_txt = if pol.disable_ai {
+                            "Organization policy has disabled AI features on this machine.".to_string()
+                        } else if let Some(fp) = pol.forced_provider {
+                            format!("Organization policy pins AI provider to {}.", fp.label())
+                        } else {
+                            "Organization policy applies to AI configuration on this machine.".to_string()
+                        };
+                        content = content.child(
+                            div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
+                                .flex().items_center().gap(px(6.0)).text_size(px(11.0)).text_color(rgb(p.del_fg))
+                                .child(icon("icons/alert.svg", 13.0, p.del_fg))
+                                .child(pol_txt),
+                        );
+                    }
 
                     let mut prov_row = div().flex().flex_wrap().gap(px(5.0)).max_w(px(360.0)).justify_end();
                     for (ix, &kind) in AiProviderKind::ALL.iter().enumerate() {
@@ -909,6 +927,42 @@ impl OxideGitApp {
                                 })))
                             }),
                     );
+
+                    // Terms of Service warning (prominent for CLI Bridge subscription wrappers)
+                    if tos_flagged {
+                        content = content.child(
+                            div()
+                                .px(px(10.0)).py(px(7.0)).rounded(px(R_MD))
+                                .bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                .flex().items_center().gap(px(6.0))
+                                .text_size(px(10.5)).text_color(rgb(p.mod_fg))
+                                .child(icon("icons/alert.svg", 12.5, p.mod_fg))
+                                .child(div().flex_1().min_w_0().whitespace_normal().child(tos_msg)),
+                        );
+                    }
+
+                    // First-use cloud consent banner (states what is sent and where)
+                    if self.config.ai.needs_cloud_consent() {
+                        let ep_host = self.config.ai.effective_endpoint();
+                        let red_lbl = if self.config.ai.redact_secrets { "Secret redaction ON" } else { "Secret redaction OFF" };
+                        content = content.child(
+                            div()
+                                .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
+                                .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
+                                .flex().items_center().justify_between().gap(px(8.0))
+                                .child(
+                                    div().flex().flex_col().gap(px(2.0)).flex_1().min_w_0()
+                                        .child(div().text_size(px(11.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Cloud Data Notice — {}", prov.label())))
+                                        .child(div().text_size(px(10.5)).text_color(rgb(p.text_sec)).whitespace_normal().child(format!("Diffs, commit messages, or selected context are sent to {ep_host}. Sensitive files (.env, keys, binaries) are excluded. {red_lbl}."))),
+                                )
+                                .child(primary_btn("s_ai_accept_consent", "Allow & Save", true, p).h(px(26.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.accept_cloud_consent();
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                }))),
+                        );
+                    }
 
                     if prov != AiProviderKind::Off {
                         if prov == AiProviderKind::CliBridge {
@@ -1158,6 +1212,38 @@ impl OxideGitApp {
                     }
 
                     let auto_fetch = self.config.ai.auto_fetch_models;
+                    let budget = self.config.ai.monthly_budget_usd;
+                    let spent = self.config.ai.spent_month_usd;
+                    let mut budget_row = div().flex().items_center().gap(px(5.0)).flex_wrap().justify_end();
+                    for (ix, (amt, lbl)) in [(0.0_f64, "Off"), (1.0, "$1"), (5.0, "$5"), (10.0, "$10"), (25.0, "$25")].into_iter().enumerate() {
+                        let active = (budget - amt).abs() < 0.01;
+                        budget_row = budget_row.child(
+                            div()
+                                .id(("s_ai_bud", ix))
+                                .px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
+                                .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                .text_size(px(10.5))
+                                .text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.config.ai.monthly_budget_usd = amt;
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                }))
+                                .child(lbl),
+                        );
+                    }
+                    content = content.child(settings_row(
+                        "Monthly cost limit (USD)",
+                        &format!("Estimated spend this month: ${spent:.3} (paid cloud providers only; local/CLI are free)."),
+                        false,
+                        None,
+                        budget_row.into_any_element(),
+                        None,
+                        p,
+                    ));
                     content = content.child(settings_row(
                         "Auto-fetch available options",
                         "Automatically detect local servers, CLIs, and fetch available models when opening AI settings, switching providers, or saving a key.",

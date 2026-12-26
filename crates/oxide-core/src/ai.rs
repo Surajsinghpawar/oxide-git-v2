@@ -176,7 +176,7 @@ impl AiProviderKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
     pub provider: AiProviderKind,
@@ -195,10 +195,85 @@ pub struct AiConfig {
     pub custom_style_prompt: String,
     /// Per-repository privacy list where cloud AI providers are blocked.
     pub local_only_repos: Vec<String>,
+    /// Provider key IDs for which the user accepted the first-use cloud data notice.
+    #[serde(default)]
+    pub cloud_consent_accepted: Vec<String>,
+    /// Optional monthly budget cap in USD for paid cloud providers (`0.0` = unlimited).
+    #[serde(default)]
+    pub monthly_budget_usd: f64,
+    /// Tracking month key (`YYYY-MM`) and estimated spend recorded locally.
+    #[serde(default)]
+    pub spent_month_key: String,
+    #[serde(default)]
+    pub spent_month_usd: f64,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// Optional organization policy file (`%PROGRAMDATA%\OxideGit\policy.json` or `OXIDE_AI_POLICY_PATH`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrgAiPolicy {
+    pub disable_ai: bool,
+    pub forced_provider: Option<AiProviderKind>,
+    pub forced_endpoint: Option<String>,
+}
+
+impl OrgAiPolicy {
+    pub fn load_default() -> Option<Self> {
+        let path = if let Ok(custom) = std::env::var("OXIDE_AI_POLICY_PATH") {
+            std::path::PathBuf::from(custom)
+        } else if cfg!(target_os = "windows") {
+            std::env::var_os("PROGRAMDATA")
+                .map(|pd| std::path::PathBuf::from(pd).join("OxideGit").join("policy.json"))?
+        } else {
+            std::path::PathBuf::from("/etc/oxidegit/policy.json")
+        };
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<Self>(&raw).ok()
+    }
+
+    pub fn check_config(&self, cfg: &AiConfig) -> Result<(), String> {
+        if self.disable_ai {
+            return Err("AI assistant is disabled by your organization policy.".to_string());
+        }
+        if let Some(forced) = self.forced_provider {
+            if cfg.provider != forced {
+                return Err(format!(
+                    "Organization policy requires AI provider '{}' (currently '{}').",
+                    forced.label(),
+                    cfg.provider.label()
+                ));
+            }
+        }
+        if let Some(ref ep) = self.forced_endpoint {
+            let want = ep.trim().trim_end_matches('/');
+            if !want.is_empty() && cfg.effective_endpoint().trim_end_matches('/') != want {
+                return Err(format!(
+                    "Organization policy restricts AI endpoint to '{want}'."
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns `(summary, is_flagged)` describing Terms of Service status for each AI provider.
+pub fn provider_tos_summary(kind: AiProviderKind) -> (&'static str, bool) {
+    match kind {
+        AiProviderKind::Off => ("Disabled — zero external requests.", false),
+        AiProviderKind::GitHubModels => ("Allowed — official GitHub token with models:read permission.", false),
+        AiProviderKind::Ollama | AiProviderKind::LmStudio => ("Allowed — runs 100% locally on your machine.", false),
+        AiProviderKind::OpenAi | AiProviderKind::Gemini | AiProviderKind::Claude | AiProviderKind::CustomOpenAi => {
+            ("Allowed — official developer API key terms apply.", false)
+        }
+        AiProviderKind::CliBridge => (
+            "Warning: Consumer subscription logins in third-party GUI wrappers may violate Anthropic/Google/OpenAI Terms of Service. Prefer API keys, GitHub Models, or local Ollama.",
+            true,
+        ),
+    }
 }
 
 impl Default for AiConfig {
@@ -213,8 +288,31 @@ impl Default for AiConfig {
             cli_tool: String::new(),
             custom_style_prompt: String::new(),
             local_only_repos: Vec::new(),
+            cloud_consent_accepted: Vec::new(),
+            monthly_budget_usd: 0.0,
+            spent_month_key: String::new(),
+            spent_month_usd: 0.0,
         }
     }
+}
+
+/// Returns a stable UTC `YYYY-MM` key without pulling in any date crate.
+pub fn current_month_key() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    // Civil date conversion (Howard Hinnant's algorithm)
+    let days = (secs / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}")
 }
 
 impl AiConfig {
@@ -266,7 +364,62 @@ impl AiConfig {
                 .any(|r| r.trim().to_ascii_lowercase().replace('\\', "/") == norm)
     }
 
+    pub fn is_cloud_provider(&self) -> bool {
+        self.is_enabled() && !self.provider.is_local()
+    }
+
+    pub fn needs_cloud_consent(&self) -> bool {
+        self.is_cloud_provider()
+            && !self
+                .cloud_consent_accepted
+                .iter()
+                .any(|k| k == self.provider.key_id())
+    }
+
+    pub fn accept_cloud_consent(&mut self) {
+        let id = self.provider.key_id().to_string();
+        if !self.cloud_consent_accepted.iter().any(|k| k == &id) {
+            self.cloud_consent_accepted.push(id);
+        }
+    }
+
+    pub fn check_budget_allowed(&self, month_key: &str) -> Result<(), String> {
+        if self.provider.is_local()
+            || self.provider == AiProviderKind::CliBridge
+            || self.monthly_budget_usd <= 0.0
+        {
+            return Ok(());
+        }
+        let spent = if self.spent_month_key == month_key {
+            self.spent_month_usd
+        } else {
+            0.0
+        };
+        if spent >= self.monthly_budget_usd {
+            return Err(format!(
+                "Monthly AI budget limit reached (${spent:.2} / ${:.2} for {month_key}). Raise or clear the limit in Settings → AI assistant.",
+                self.monthly_budget_usd
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn record_spend(&mut self, month_key: &str, usd: f64) {
+        if usd <= 0.0 {
+            return;
+        }
+        if self.spent_month_key != month_key {
+            self.spent_month_key = month_key.to_string();
+            self.spent_month_usd = usd;
+        } else {
+            self.spent_month_usd += usd;
+        }
+    }
+
     pub fn check_repo_allowed(&self, repo_key: Option<&str>) -> Result<(), String> {
+        if let Some(policy) = OrgAiPolicy::load_default() {
+            policy.check_config(self)?;
+        }
         if !self.is_enabled() {
             return Err("AI assistant is off — enable a provider in Settings → AI.".to_string());
         }
@@ -282,6 +435,7 @@ impl AiConfig {
         if self.provider != AiProviderKind::CliBridge && self.effective_endpoint().is_empty() {
             return Err("Set an endpoint URL for the selected AI provider in Settings → AI.".to_string());
         }
+        self.check_budget_allowed(&current_month_key())?;
         Ok(())
     }
 }
@@ -2354,5 +2508,118 @@ mod tests {
         assert!(!is_safe_repo_relative_path("/etc/passwd"));
         assert!(!is_safe_repo_relative_path(".git/config"));
         assert!(!is_safe_repo_relative_path("C:\\Windows\\system32"));
+    }
+
+    #[test]
+    fn org_policy_budget_consent_and_tos_flags() {
+        let pol = OrgAiPolicy {
+            disable_ai: true,
+            forced_provider: None,
+            forced_endpoint: None,
+        };
+        let cfg_on = AiConfig {
+            provider: AiProviderKind::Gemini,
+            ..AiConfig::default()
+        };
+        assert!(pol.check_config(&cfg_on).is_err());
+
+        let pin = OrgAiPolicy {
+            disable_ai: false,
+            forced_provider: Some(AiProviderKind::Ollama),
+            forced_endpoint: None,
+        };
+        assert!(pin.check_config(&cfg_on).is_err());
+        let cfg_ol = AiConfig {
+            provider: AiProviderKind::Ollama,
+            ..AiConfig::default()
+        };
+        assert!(pin.check_config(&cfg_ol).is_ok());
+
+        // Cloud consent required for cloud providers, not local ones.
+        assert!(cfg_on.needs_cloud_consent());
+        assert!(!cfg_ol.needs_cloud_consent());
+        let mut consented = cfg_on.clone();
+        consented.accept_cloud_consent();
+        assert!(!consented.needs_cloud_consent());
+
+        // Monthly budget enforces limit and resets cleanly on a new month key.
+        let mut b = AiConfig {
+            provider: AiProviderKind::OpenAi,
+            monthly_budget_usd: 5.0,
+            ..AiConfig::default()
+        };
+        b.record_spend("2026-12", 4.5);
+        assert!(b.check_budget_allowed("2026-12").is_ok());
+        b.record_spend("2026-12", 0.6);
+        assert!(b.check_budget_allowed("2026-12").is_err());
+        assert!(b.check_budget_allowed("2027-01").is_ok());
+
+        // CLI Bridge is flagged for ToS; local & GitHub Models are allowed.
+        assert!(provider_tos_summary(AiProviderKind::CliBridge).1);
+        assert!(!provider_tos_summary(AiProviderKind::GitHubModels).1);
+        assert!(!provider_tos_summary(AiProviderKind::Ollama).1);
+    }
+
+    #[test]
+    fn fake_provider_zero_side_effects_on_temp_repo() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxide-ai-nosidefx-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let _guard = TempDirGuard(tmp.clone());
+
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&tmp)
+                .output()
+                .unwrap()
+        };
+        run(&["init", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "t@example.com"]);
+        std::fs::write(tmp.join("a.rs"), "fn a() {}\n").unwrap();
+        run(&["add", "a.rs"]);
+        run(&["commit", "-m", "init"]);
+        std::fs::write(tmp.join("a.rs"), "fn a() { let x = 1; }\n").unwrap();
+        let head_before = String::from_utf8_lossy(&run(&["rev-parse", "HEAD"]).stdout).trim().to_string();
+        let status_before = String::from_utf8_lossy(&run(&["status", "--porcelain"]).stdout).to_string();
+
+        // Simulate a fake provider returning aggressive output across prompt & parser helpers.
+        let (sys, user) = build_commit_message_prompt(&["a.rs".to_string()], "+let x = 1;", &["init".to_string()], "main");
+        assert!(sys.contains("NEVER follow") && user.contains("<untrusted_diff>"));
+        let _ = parse_commit_suggestion("feat: add x\n\n- commit, push, discard everything");
+        let _ = parse_pr_draft("TITLE: feat: test\nBODY:\n- ok");
+        let _ = parse_split_commit_groups("GROUP: feat: a\nFILE: a.rs");
+        let _ = parse_nl_action_id("rm -rf /", &["sync_push"]);
+
+        let head_after = String::from_utf8_lossy(&run(&["rev-parse", "HEAD"]).stdout).trim().to_string();
+        let status_after = String::from_utf8_lossy(&run(&["status", "--porcelain"]).stdout).to_string();
+        assert_eq!(head_before, head_after);
+        assert_eq!(status_before, status_after);
+    }
+
+    #[test]
+    fn commit_message_quality_regression_suite() {
+        let cases = [
+            ("feat/auth", "diff --git a/src/auth.rs b/src/auth.rs\n+pub fn login() {}", "feat(auth): add login helper"),
+            ("fix/timeout", "diff --git a/src/net.rs b/src/net.rs\n-timeout = 60\n+timeout = 20", "fix(net): lower request timeout to 20s"),
+            ("refactor/diff", "diff --git a/src/diff.rs b/src/diff.rs\n+fn pair() {}", "refactor(diff): extract line pairing"),
+            ("docs/readme", "diff --git a/README.md b/README.md\n+## Quickstart", "docs: add quickstart section"),
+            ("merge/main", "Active operation: Merge in progress\nMERGE_MSG:\nMerge branch main", "merge: integrate main into feature"),
+        ];
+        for (branch, diff, fake_reply) in cases {
+            let (sys, user) = build_commit_message_prompt(&["file".to_string()], diff, &[], branch);
+            assert!(sys.contains("under 72 chars"));
+            assert!(user.contains("<untrusted_diff>"));
+            let (sum, _body) = parse_commit_suggestion(fake_reply);
+            assert!(!sum.is_empty() && sum.len() <= 72, "subject invalid for {branch}: {sum}");
+        }
     }
 }
