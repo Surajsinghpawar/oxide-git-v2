@@ -2,6 +2,30 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.0.0-beta.4` (2026-12-26)
+
+### Added & Hardened (PRs #23–#30)
+- **AI Hardening (Phase 14 — complete):**
+  - Locked down CLI Bridge execution (empty temp sandbox directory, `claude -p --tools ""`, `codex exec --sandbox read-only -`, `gemini -s`, disabled `gh copilot explain` CLI argument injection).
+  - Prompt-injection XML delimiters (`<untrusted_*>`) with closing-tag neutralization across every prompt builder, plus `<user_style_preferences>` separation.
+  - Expanded whole-file exclusions (`.env*`, private keys/certs, credential files, lockfiles, binaries, `target/`/`node_modules/`/`dist/`/`bin/`/`obj/`) and `"N of M files used"` truncation reporting.
+  - Unified secret redaction (`ai::redact_secrets` shared with `service::redact_secrets`) covering 16+ secret formats (GitHub/OpenAI/Anthropic/Google/AWS/Slack/Stripe, JWTs, Bearer headers, basic-auth URLs, OpenSSH keys, `DATABASE_URL`) applied to errors, CI logs, and stderr.
+  - Preview/confirm gate for `Post as PR comment`, safe-path validation + 1-step **Undo Last Split** for `Split commits`, and inline **AI Draft Preview** (`Apply draft` / `Discard`) for `Draft merge`.
+  - First-use **Cloud Data Notice**, `OrgAiPolicy` org lock (`%PROGRAMDATA%\OxideGit\policy.json`), `CLI Bridge` Terms of Service warning, monthly cloud cost limit (`Off` / `$1` / `$5` / `$10` / `$25`), `AI` pill badges, `Dismiss` / `Not helpful`, and `Preview prompt`.
+- **Dedicated `AI ▾` Menu & UX:**
+  - Conditional top-level **`AI ▾`** menu next to `Tools ▾` (shown only when AI is configured and authenticated/ready).
+  - Single Commit toolbar sparkle menu (`AI ▾`) with **Generate Commit Message**, **Review Staged**, **Split into Commits**, **Undo Last Split**, and **Preview Prompt** (always visible with working-tree/merge fallback).
+  - Dedicated **`AI Assistant`** category in `Ctrl+K` and `Tools`.
+  - Auto-fetch toggle for available models, local servers, and CLIs (`ai_fetch_gen` stale-response guard).
+  - Streamlined **Recommended** providers (`Off`, `GitHub Models`, `Ollama`, `LM Studio`) with collapsible **`More providers ▾`**.
+- **Provider Reliability Fixes:**
+  - Updated Gemini defaults from retired `gemini-2.5-*` to `gemini-3.1-flash-lite` / `gemini-3.5-flash` and normalized `models/` prefixes.
+  - Lowered per-attempt timeouts (20s stream / 25s non-stream), parsed Gemini JSON error arrays, and added automatic fallback across healthy sibling models on timeout/503/504/429.
+  - Updated GitHub Models from dead Azure host to `https://models.github.ai/inference/chat/completions` (`openai/gpt-4o-mini` / `openai/gpt-4o`) with one-click **`Sign in with Browser`**.
+  - Stripped raw `**bold**` markdown inside Conflict Resolver AI explanations.
+- **Cleanup:** Removed unused `do_delete_branch` / `do_delete_branch_opts` methods for a zero-warning release build.
+- **Tests:** 59 `oxide-core` unit + 22 integration + 41 `oxide-app` tests passing (including prompt-injection, redaction corpus, CLI lockdown, policy/budget/consent/ToS, fake-provider zero-side-effect, and commit-quality suites).
+
 ## `v1.0.0` (2026-12-26)
 
 ### Released

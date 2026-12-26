@@ -812,8 +812,26 @@ impl OxideGitApp {
                         );
                     }
 
+                    let show_adv = self.settings_ai_show_advanced
+                        || !matches!(
+                            prov,
+                            AiProviderKind::Off
+                                | AiProviderKind::GitHubModels
+                                | AiProviderKind::Ollama
+                                | AiProviderKind::LmStudio
+                        );
+                    let visible_providers: Vec<AiProviderKind> = if show_adv {
+                        AiProviderKind::ALL.to_vec()
+                    } else {
+                        vec![
+                            AiProviderKind::Off,
+                            AiProviderKind::GitHubModels,
+                            AiProviderKind::Ollama,
+                            AiProviderKind::LmStudio,
+                        ]
+                    };
                     let mut prov_row = div().flex().flex_wrap().gap(px(5.0)).max_w(px(360.0)).justify_end();
-                    for (ix, &kind) in AiProviderKind::ALL.iter().enumerate() {
+                    for (ix, kind) in visible_providers.into_iter().enumerate() {
                         let active = prov == kind;
                         prov_row = prov_row.child(
                             div()
@@ -849,9 +867,27 @@ impl OxideGitApp {
                                 .child(kind.short_label()),
                         );
                     }
+                    prov_row = prov_row.child(
+                        div()
+                            .id("s_ai_adv_toggle")
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(R_SM))
+                            .bg(rgb(p.bg_panel))
+                            .border_1()
+                            .border_color(rgb(p.border_subtle))
+                            .text_size(px(10.5))
+                            .text_color(rgb(p.accent))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_ai_show_advanced = !this.settings_ai_show_advanced;
+                                cx.notify();
+                            }))
+                            .child(if show_adv { "Fewer ▴" } else { "More providers ▾" }),
+                    );
                     content = content.child(settings_row(
                         "AI provider",
-                        "One OpenAI-compatible core covers GitHub Models, OpenAI, Gemini, Ollama, LM Studio, and custom gateways.",
+                        "Recommended: GitHub Models (browser sign-in, no key) or local Ollama/LM Studio. Click More providers for OpenAI, Gemini, Claude, or custom gateways.",
                         false,
                         None,
                         prov_row.into_any_element(),
