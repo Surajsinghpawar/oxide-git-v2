@@ -777,6 +777,9 @@ pub fn render_diff_empty_state(
 ) -> AnyElement {
     div()
         .flex_1()
+        .min_w_0()
+        .w_full()
+        .overflow_hidden()
         .flex()
         .flex_col()
         .items_center()
@@ -786,12 +789,22 @@ pub fn render_diff_empty_state(
         .child(icon(icon_path, 22.0, color))
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .max_w(px(360.0))
+                .whitespace_normal()
+                .text_center()
                 .text_size(px(FONT_SM))
                 .text_color(rgb(p.text_sec))
                 .child(title.into()),
         )
         .child(
             div()
+                .w_full()
+                .min_w_0()
+                .max_w(px(360.0))
+                .whitespace_normal()
+                .text_center()
                 .text_size(px(FONT_XS))
                 .text_color(rgb(p.text_muted))
                 .child(subtitle.into()),
