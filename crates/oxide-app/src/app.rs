@@ -2920,10 +2920,30 @@ impl OxideGitApp {
                             false,
                             "paged rev_walk",
                         );
-                        // Auto-select the first commit if none selected yet.
-                        if self.selected_commit_hash.is_none() {
+                        // Auto-select the first commit if none selected, OR if the previously
+                        // selected commit disappeared (e.g., HEAD was amended / rewritten).
+                        let sel_missing = self
+                            .selected_commit_hash
+                            .as_ref()
+                            .is_none_or(|sh| !self.commits.iter().any(|c| c.hash == *sh));
+                        if sel_missing {
                             if let Some(first) = self.commits.first().cloned() {
                                 self.select_commit(first);
+                            } else {
+                                self.selected_commit_hash = None;
+                                self.selected_commit_detail = None;
+                                self.selected_commit_file = None;
+                                self.selected_commit_files.clear();
+                                self.commit_file_items.clear();
+                                self.commit_diff_rows.clear();
+                            }
+                        } else if self.selected_commit_detail.is_none() {
+                            if let Some(sel_c) = self
+                                .selected_commit_hash
+                                .as_ref()
+                                .and_then(|sh| self.commits.iter().find(|c| c.hash == *sh).cloned())
+                            {
+                                self.select_commit(sel_c);
                             }
                         }
                     }
@@ -2958,6 +2978,8 @@ impl OxideGitApp {
                             );
                             self.commit_detail_error = None;
                             self.pending_large_diff = None;
+                            let file_set: HashSet<String> = det.files.iter().map(|f| f.path.clone()).collect();
+                            self.selected_commit_files.retain(|p| file_set.contains(p));
                             let is_large = det.files.len() >= LARGE_COMMIT_FILES_THRESHOLD
                                 || det.total_additions.saturating_add(det.total_deletions) >= LARGE_COMMIT_LINES_THRESHOLD;
                             let first_file = (!is_large).then(|| det.files.first().cloned()).flatten();
@@ -3721,6 +3743,8 @@ impl OxideGitApp {
                     if let Some(oid) = optimistic_id {
                         self.optimistic_rollbacks.remove(&oid);
                     }
+                    let is_rm_files = message.starts_with("Amended HEAD — removed ")
+                        || message.starts_with("Created commit removing ");
                     let flush_queued_push = self.queued_push && message.to_ascii_lowercase().contains("fetch");
                     if flush_queued_push {
                         self.queued_push = false;
@@ -3755,6 +3779,14 @@ impl OxideGitApp {
                     if !refresh.is_empty() {
                         let reduced = crate::motion::effective_reduced_motion(self.config.reduced_motion);
                         self.motion.on_refresh_changed(reduced);
+                    }
+                    if is_rm_files {
+                        self.selected_commit_hash = None;
+                        self.selected_commit_detail = None;
+                        self.selected_commit_file = None;
+                        self.selected_commit_files.clear();
+                        self.selected_commit_diff = None;
+                        self.commit_diff_rows.clear();
                     }
                     if flush_queued_push {
                         self.do_push(false);
@@ -4658,6 +4690,7 @@ impl OxideGitApp {
         self.selected_commit_hash = None;
         self.selected_commit_detail = None;
         self.selected_commit_file = None;
+        self.selected_commit_files.clear();
         self.selected_commit_diff = None;
         self.commit_diff_rows.clear();
         self.commit_file_items.clear();
@@ -4932,6 +4965,7 @@ impl OxideGitApp {
         self.commit_detail_loading = true;
         self.commit_detail_error = None;
         self.selected_commit_file = None;
+        self.selected_commit_files.clear();
         self.selected_commit_diff = None;
         self.pending_large_diff = None;
         self.commit_diff_rows.clear();
@@ -16921,16 +16955,24 @@ impl OxideGitApp {
                                                 .items_center()
                                                 .gap(px(4.0))
                                                 .when(!self.selected_commit_files.is_empty() || self.selected_commit_file.is_some(), |d| {
-                                                    let rm_paths: Vec<String> = if !self.selected_commit_files.is_empty() {
+                                                    let checked_n = self.selected_commit_files.len();
+                                                    let rm_paths: Vec<String> = if checked_n > 0 {
                                                         self.selected_commit_files.iter().cloned().collect()
                                                     } else {
                                                         self.selected_commit_file.clone().into_iter().collect()
                                                     };
                                                     let rm_hash = det.hash.clone();
                                                     let rm_short = det.short_hash.clone();
-                                                    let is_head = self.status.head_oid.starts_with(&det.short_hash)
-                                                        || det.hash == self.status.head_oid;
-                                                    let rm_lbl = format!("Remove ({})", rm_paths.len());
+                                                    let is_head = !det.hash.is_empty()
+                                                        && !self.status.head_oid.is_empty()
+                                                        && (det.hash == self.status.head_oid
+                                                            || det.hash.starts_with(&self.status.head_oid)
+                                                            || self.status.head_oid.starts_with(&det.hash));
+                                                    let rm_lbl = if checked_n > 0 {
+                                                        format!("Remove ({checked_n})")
+                                                    } else {
+                                                        "Remove file…".to_string()
+                                                    };
                                                     d.child(
                                                         secondary_btn("cf_rm_sbs", &rm_lbl, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                             this.modal = Some(Modal::RemoveFilesFromCommit {
@@ -16986,16 +17028,24 @@ impl OxideGitApp {
                                             .gap(px(6.0))
                                             .flex_shrink_0()
                                             .when(!self.selected_commit_files.is_empty() || self.selected_commit_file.is_some(), |d| {
-                                                let rm_paths: Vec<String> = if !self.selected_commit_files.is_empty() {
+                                                let checked_n = self.selected_commit_files.len();
+                                                let rm_paths: Vec<String> = if checked_n > 0 {
                                                     self.selected_commit_files.iter().cloned().collect()
                                                 } else {
                                                     self.selected_commit_file.clone().into_iter().collect()
                                                 };
                                                 let rm_hash = det.hash.clone();
                                                 let rm_short = det.short_hash.clone();
-                                                let is_head = self.status.head_oid.starts_with(&det.short_hash)
-                                                    || det.hash == self.status.head_oid;
-                                                let rm_lbl = format!("Remove ({})", rm_paths.len());
+                                                let is_head = !det.hash.is_empty()
+                                                    && !self.status.head_oid.is_empty()
+                                                    && (det.hash == self.status.head_oid
+                                                        || det.hash.starts_with(&self.status.head_oid)
+                                                        || self.status.head_oid.starts_with(&det.hash));
+                                                let rm_lbl = if checked_n > 0 {
+                                                    format!("Remove ({checked_n})")
+                                                } else {
+                                                    "Remove file…".to_string()
+                                                };
                                                 d.child(
                                                     secondary_btn("cf_rm_bar", &rm_lbl, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                         this.modal = Some(Modal::RemoveFilesFromCommit {
@@ -24681,7 +24731,6 @@ impl OxideGitApp {
                                 if let Some(repo) = this.repo_path.clone() {
                                     let h = ch_ok.clone();
                                     let ps = paths_ok.clone();
-                                    this.selected_commit_files.clear();
                                     this.modal = None;
                                     this.run_write_action(
                                         WriteAction::RemoveFilesFromCommit,
