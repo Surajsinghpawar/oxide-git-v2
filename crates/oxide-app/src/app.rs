@@ -1162,6 +1162,7 @@ pub struct OxideGitApp {
     ai_result_show_prompt: bool,
     ai_last_prompt_preview: String,
     ai_not_helpful_count: usize,
+    settings_ai_show_advanced: bool,
     settings_search_input: Entity<TextInput>,
     settings_protected_input: Entity<TextInput>,
     settings_category: SettingsCategory,
@@ -1960,6 +1961,7 @@ impl OxideGitApp {
             ai_result_show_prompt: false,
             ai_last_prompt_preview: String::new(),
             ai_not_helpful_count: 0,
+            settings_ai_show_advanced: false,
             settings_search_input,
             settings_protected_input,
             settings_category: SettingsCategory::General,
@@ -8395,29 +8397,6 @@ impl OxideGitApp {
         self.run_write_action(WriteAction::CreateBranch, "Creating branch...", move || git_ops::create_branch(&repo, &name).map(|_| format!("Created & switched to '{name}'")), false);
     }
 
-    fn do_delete_branch(&mut self, name: String) {
-        self.do_delete_branch_opts(name, false);
-    }
-
-    fn do_delete_branch_opts(&mut self, name: String, force: bool) {
-        let Some(repo) = self.repo_path.clone() else { return };
-        if let Some(sha) = git_ops::rev_parse_branch_sha(&repo, &name) {
-            self.deleted_branches_stack.push((repo.clone(), name.clone(), sha));
-            if self.deleted_branches_stack.len() > 12 {
-                self.deleted_branches_stack.remove(0);
-            }
-        }
-        let msg = if force {
-            format!("Force-deleted branch '{name}'")
-        } else {
-            format!("Deleted branch '{name}'")
-        };
-        self.run_write_action(WriteAction::DeleteBranch, if force { "Force deleting branch..." } else { "Deleting branch..." },
-            move || git_ops::delete_branch(&repo, &name, force).map(|_| msg),
-            false,
-        );
-    }
-
     fn open_rename_branch_modal(&mut self, cx: &mut Context<Self>) {
         let cur = self.status.branch.clone();
         if cur.is_empty() || cur == "HEAD" {
@@ -11936,7 +11915,34 @@ impl OxideGitApp {
                                                     cx.notify();
                                                 })),
                                             )
-                                        }),
+                                        })
+                                        .child(
+                                            secondary_btn("c_ai_prev", "Preview Prompt", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_commit_ai_menu = false;
+                                                let st_paths: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
+                                                let diff = this.repo_path.as_ref().and_then(|r| {
+                                                    let args = if st_paths.is_empty() {
+                                                        vec!["diff", "--no-color"]
+                                                    } else {
+                                                        vec!["diff", "--cached", "--no-color"]
+                                                    };
+                                                    git_ops::run_git(r, &args).ok()
+                                                }).unwrap_or_default();
+                                                let (sys, user) = oxide_core::ai::build_commit_message_prompt(&st_paths, &diff, &[], &this.status.branch);
+                                                this.record_ai_prompt_preview(&sys, &user);
+                                                this.ai_result_show_prompt = true;
+                                                let preview = this.ai_last_prompt_preview.clone();
+                                                this.modal = Some(Modal::AiResult {
+                                                    title: "Commit Prompt Preview".to_string(),
+                                                    subtitle: "Exact redacted payload that would be sent (nothing sent yet)".to_string(),
+                                                    content: preview,
+                                                    pr_number: None,
+                                                    error_actions: Vec::new(),
+                                                    is_review: false,
+                                                });
+                                                cx.notify();
+                                            })),
+                                        ),
                                 )
                             })
                             .when(self.show_templates_strip, |d| {
