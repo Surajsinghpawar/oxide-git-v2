@@ -5122,6 +5122,7 @@ impl OxideGitApp {
         self.pr_merge_title_input.update(cx, |i, cx| i.set_value(t, cx));
         self.pr_merge_body_input.update(cx, |i, cx| i.clear(cx));
         let ms = self.pr_detail.as_ref().and_then(|d| d.mergeable_state.clone());
+        self.merge_admin_bypass = false;
         self.modal = Some(Modal::MergePr {
             pr_number: pr.number,
             title: pr.title.clone(),
@@ -19506,6 +19507,10 @@ impl OxideGitApp {
                 if self.pr_merge_settings.allow_merge_commit { allowed.push(MergeMethod::Merge); }
                 if self.pr_merge_settings.allow_rebase_merge { allowed.push(MergeMethod::Rebase); }
                 if allowed.is_empty() { allowed.push(MergeMethod::Squash); }
+                let risky = merge_state
+                    .as_deref()
+                    .is_some_and(|ms| ms == "dirty" || ms == "unstable" || ms == "blocked");
+                let can_confirm = !self.busy && (!risky || self.merge_admin_bypass);
                 let h_ok = head_ref.clone();
                 let b_ok = base_ref.clone();
                 modal_card(560.0, &p)
@@ -19514,7 +19519,6 @@ impl OxideGitApp {
                         .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Merge PR #{pr_number}"))))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("{title}  ({head_ref} → {base_ref})")))
                     .when_some(merge_state, |d, ms| {
-                        let risky = ms == "dirty" || ms == "unstable" || ms == "blocked";
                         let col = if ms == "clean" { p.add_fg } else if risky { p.del_fg } else { p.mod_fg };
                         d.child(
                             div().flex().items_center().gap(px(6.0)).flex_wrap()
@@ -19564,31 +19568,46 @@ impl OxideGitApp {
                     .child(div().flex().flex_col().gap(px(4.0))
                         .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Commit message (optional)"))
                         .child(self.pr_merge_body_input.clone()))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("mp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .when_some(
-                            self.github_remote.clone().zip(self.pr_detail.as_ref().map(|d| d.node_id.clone()).filter(|s| !s.is_empty())),
-                            |d, (gh, node_id)| {
-                                d.child(secondary_btn("mp_automerge", "Auto-Merge", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    let (_, tok_opt) = this.active_auth();
-                                    if let Some(tok) = tok_opt {
-                                        let gh2 = gh.clone();
-                                        let nid = node_id.clone();
+                    .child(
+                        div().flex().items_center().justify_between().gap(px(8.0))
+                            .child(
+                                div().flex().items_center().gap(px(6.0))
+                                    .when_some(
+                                        self.github_remote.clone().zip(self.pr_detail.as_ref().map(|d| d.node_id.clone()).filter(|s| !s.is_empty())),
+                                        |d, (gh, node_id)| {
+                                            d.child(secondary_btn("mp_automerge", "Enable Auto-Merge", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                                let (_, tok_opt) = this.active_auth();
+                                                if let Some(tok) = tok_opt {
+                                                    let gh2 = gh.clone();
+                                                    let nid = node_id.clone();
+                                                    this.modal = None;
+                                                    this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
+                                                        github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
+                                                        Ok(format!("Enabled auto-merge ({})", method.label()))
+                                                    }, false);
+                                                } else {
+                                                    this.show_error("Sign in to GitHub first to enable auto-merge.".to_string());
+                                                }
+                                                cx.notify();
+                                            })))
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div().flex().items_center().gap(px(8.0))
+                                    .child(secondary_btn("mp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| {
+                                        this.merge_admin_bypass = false;
                                         this.modal = None;
-                                        this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
-                                            github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
-                                            Ok(format!("Enabled auto-merge ({})", method.label()))
-                                        }, false);
-                                    } else {
-                                        this.show_error("Sign in to GitHub first to enable auto-merge.".to_string());
-                                    }
-                                    cx.notify();
-                                })))
-                            },
-                        )
-                        .child(primary_btn("mp_ok", format!("Confirm {}", method.label()), true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.do_merge_pr(pr_number, h_ok.clone(), b_ok.clone(), method, cx);
-                        }))))
+                                        cx.notify();
+                                    })))
+                                    .child(primary_btn("mp_ok", format!("Confirm {}", method.label()), can_confirm, &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        if !can_confirm {
+                                            return;
+                                        }
+                                        this.do_merge_pr(pr_number, h_ok.clone(), b_ok.clone(), method, cx);
+                                    }))),
+                            ),
+                    )
                     .into_any_element()
             }
             Modal::AfterMergeCleanup {
