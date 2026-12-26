@@ -418,6 +418,15 @@ pub enum Modal {
         context_text: String,
         show_prompt_preview: bool,
     },
+    RemoveFilesFromCommit {
+        commit_hash: String,
+        commit_short: String,
+        paths: Vec<String>,
+        is_head: bool,
+        amend_head: bool,
+        keep_in_worktree: bool,
+        source_label: String,
+    },
     SecurityAlerts {
         items: Vec<github::SecurityAlert>,
         loading: bool,
@@ -16899,15 +16908,47 @@ impl OxideGitApp {
                                     .flex_col()
                                     .gap(px(6.0))
                                     .flex_shrink_0()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap(px(SPACE_2))
-                                            .child(count_el)
-                                            .child(layout_btns),
-                                    )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(SPACE_2))
+                                        .child(count_el)
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .when(!self.selected_commit_files.is_empty() || self.selected_commit_file.is_some(), |d| {
+                                                    let rm_paths: Vec<String> = if !self.selected_commit_files.is_empty() {
+                                                        self.selected_commit_files.iter().cloned().collect()
+                                                    } else {
+                                                        self.selected_commit_file.clone().into_iter().collect()
+                                                    };
+                                                    let rm_hash = det.hash.clone();
+                                                    let rm_short = det.short_hash.clone();
+                                                    let is_head = self.status.head_oid.starts_with(&det.short_hash)
+                                                        || det.hash == self.status.head_oid;
+                                                    let rm_lbl = format!("Remove ({})", rm_paths.len());
+                                                    d.child(
+                                                        secondary_btn("cf_rm_sbs", &rm_lbl, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.modal = Some(Modal::RemoveFilesFromCommit {
+                                                                commit_hash: rm_hash.clone(),
+                                                                commit_short: rm_short.clone(),
+                                                                paths: rm_paths.clone(),
+                                                                is_head,
+                                                                amend_head: is_head,
+                                                                keep_in_worktree: true,
+                                                                source_label: format!("commit {rm_short}"),
+                                                            });
+                                                            cx.notify();
+                                                        })),
+                                                    )
+                                                })
+                                                .child(layout_btns),
+                                        ),
+                                )
                                     .child(
                                         div()
                                             .flex()
@@ -16944,6 +16985,32 @@ impl OxideGitApp {
                                             .items_center()
                                             .gap(px(6.0))
                                             .flex_shrink_0()
+                                            .when(!self.selected_commit_files.is_empty() || self.selected_commit_file.is_some(), |d| {
+                                                let rm_paths: Vec<String> = if !self.selected_commit_files.is_empty() {
+                                                    self.selected_commit_files.iter().cloned().collect()
+                                                } else {
+                                                    self.selected_commit_file.clone().into_iter().collect()
+                                                };
+                                                let rm_hash = det.hash.clone();
+                                                let rm_short = det.short_hash.clone();
+                                                let is_head = self.status.head_oid.starts_with(&det.short_hash)
+                                                    || det.hash == self.status.head_oid;
+                                                let rm_lbl = format!("Remove ({})", rm_paths.len());
+                                                d.child(
+                                                    secondary_btn("cf_rm_bar", &rm_lbl, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.modal = Some(Modal::RemoveFilesFromCommit {
+                                                            commit_hash: rm_hash.clone(),
+                                                            commit_short: rm_short.clone(),
+                                                            paths: rm_paths.clone(),
+                                                            is_head,
+                                                            amend_head: is_head,
+                                                            keep_in_worktree: true,
+                                                            source_label: format!("commit {rm_short}"),
+                                                        });
+                                                        cx.notify();
+                                                    })),
+                                                )
+                                            })
                                             .child(div().w(px(200.0)).child(self.commit_file_filter_input.clone()))
                                             .child(layout_btns),
                                     )
@@ -19678,6 +19745,34 @@ impl OxideGitApp {
                                                                         1 => "1 comment".to_string(),
                                                                         n => format!("{n} comments"),
                                                                     }))
+                                                                    .child({
+                                                                        let rm_file = fname.clone();
+                                                                        let pr_head_ref = pr.head.branch_ref.clone();
+                                                                        let pr_head_sha = pr.head.sha.clone();
+                                                                        let pr_num_rm = pr.number;
+                                                                        secondary_btn("pr_rm_file", "Remove…", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                                            let on_pr_branch = this.status.branch == pr_head_ref
+                                                                                || this.status.branch == format!("pr-{pr_num_rm}")
+                                                                                || (!pr_head_sha.is_empty() && this.status.head_oid.starts_with(&pr_head_sha[..pr_head_sha.len().min(7)]));
+                                                                            if !on_pr_branch {
+                                                                                this.set_toast(format!("Checkout PR #{pr_num_rm} ({pr_head_ref}) first to remove files from it."), false);
+                                                                                cx.notify();
+                                                                                return;
+                                                                            }
+                                                                            let head_oid = this.status.head_oid.clone();
+                                                                            let short: String = head_oid.chars().take(7).collect();
+                                                                            this.modal = Some(Modal::RemoveFilesFromCommit {
+                                                                                commit_hash: head_oid,
+                                                                                commit_short: short,
+                                                                                paths: vec![rm_file.clone()],
+                                                                                is_head: true,
+                                                                                amend_head: false,
+                                                                                keep_in_worktree: true,
+                                                                                source_label: format!("PR #{pr_num_rm}"),
+                                                                            });
+                                                                            cx.notify();
+                                                                        }))
+                                                                    })
                                                                     .child(render_diff_mode_toggle(
                                                                         "pr_dmode",
                                                                         is_split,
@@ -20385,6 +20480,7 @@ impl OxideGitApp {
             | Modal::AiConfirmPostPrComment { .. }
             | Modal::AiSplitCommits { .. }
             | Modal::AiAsk { .. }
+            | Modal::RemoveFilesFromCommit { .. }
             | Modal::SecurityAlerts { .. }
             | Modal::Actions { .. }
             | Modal::SubmodulesLfs { .. }
@@ -24469,6 +24565,136 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
+            Modal::RemoveFilesFromCommit {
+                commit_hash,
+                commit_short,
+                paths,
+                is_head,
+                amend_head,
+                keep_in_worktree,
+                source_label,
+            } => {
+                let n = paths.len();
+                let word = if n == 1 { "file" } else { "files" };
+                let ch_ok = commit_hash.clone();
+                let paths_ok = paths.clone();
+                let ch_m1 = commit_hash.clone();
+                let cs_m1 = commit_short.clone();
+                let p_m1 = paths.clone();
+                let sl_m1 = source_label.clone();
+                let ch_m2 = commit_hash.clone();
+                let cs_m2 = commit_short.clone();
+                let p_m2 = paths.clone();
+                let sl_m2 = source_label.clone();
+                let ch_k = commit_hash.clone();
+                let cs_k = commit_short.clone();
+                let p_k = paths.clone();
+                let sl_k = source_label.clone();
+                dialog_card(size_for_width(540.0), max_h, &p)
+                    .child(
+                        div().flex().items_center().justify_between().gap(px(8.0))
+                            .child(
+                                div().flex().items_center().gap(px(8.0)).min_w_0()
+                                    .child(icon("icons/trash.svg", 16.0, p.del_fg))
+                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Remove {n} {word} from {source_label}"))),
+                            )
+                            .child(
+                                div().id("rmfc_close_x").w(px(26.0)).h(px(26.0)).flex_shrink_0().rounded(px(R_MD))
+                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_center().cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))
+                                    .child(icon("icons/x.svg", 14.0, p.text_sec)),
+                            ),
+                    )
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).whitespace_normal().child(
+                        if amend_head {
+                            "Amends HEAD in place. If already pushed, you will need Force Push (--force-with-lease)."
+                        } else {
+                            "Creates a new commit that restores modified files from the parent commit and removes newly added ones — safe for pushed PRs with no force-push."
+                        },
+                    ))
+                    .child(
+                        div().flex().flex_wrap().gap(px(6.0))
+                            .child(
+                                secondary_btn("rmfc_mode_new", if !amend_head { "● New commit (PR-safe)" } else { "New commit (PR-safe)" }, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.modal = Some(Modal::RemoveFilesFromCommit {
+                                        commit_hash: ch_m1.clone(),
+                                        commit_short: cs_m1.clone(),
+                                        paths: p_m1.clone(),
+                                        is_head,
+                                        amend_head: false,
+                                        keep_in_worktree,
+                                        source_label: sl_m1.clone(),
+                                    });
+                                    cx.notify();
+                                })),
+                            )
+                            .when(is_head, |d| {
+                                d.child(
+                                    secondary_btn("rmfc_mode_amend", if amend_head { "● Amend HEAD commit" } else { "Amend HEAD commit" }, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.modal = Some(Modal::RemoveFilesFromCommit {
+                                            commit_hash: ch_m2.clone(),
+                                            commit_short: cs_m2.clone(),
+                                            paths: p_m2.clone(),
+                                            is_head,
+                                            amend_head: true,
+                                            keep_in_worktree,
+                                            source_label: sl_m2.clone(),
+                                        });
+                                        cx.notify();
+                                    })),
+                                )
+                            }),
+                    )
+                    .child(
+                        div().id("rmfc_keep").flex().items_center().gap(px(7.0)).cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.modal = Some(Modal::RemoveFilesFromCommit {
+                                    commit_hash: ch_k.clone(),
+                                    commit_short: cs_k.clone(),
+                                    paths: p_k.clone(),
+                                    is_head,
+                                    amend_head,
+                                    keep_in_worktree: !keep_in_worktree,
+                                    source_label: sl_k.clone(),
+                                });
+                                cx.notify();
+                            }))
+                            .child(
+                                div().w(px(14.0)).h(px(14.0)).rounded(px(3.0))
+                                    .bg(rgb(if keep_in_worktree { p.accent } else { p.bg_input }))
+                                    .border_1().border_color(rgb(if keep_in_worktree { p.accent } else { p.border }))
+                                    .flex().items_center().justify_center()
+                                    .when(keep_in_worktree, |d| d.child(icon("icons/check.svg", 9.0, 0xffffff))),
+                            )
+                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Keep local file copies in working tree (recommended)")),
+                    )
+                    .child(
+                        div().id("rmfc_files").max_h(px(160.0)).overflow_y_scroll().p(px(8.0)).rounded(px(R_MD))
+                            .bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .flex().flex_col().gap(px(3.0)).font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_pri))
+                            .children(paths.into_iter().map(|fp| div().child(format!("• {fp}")))),
+                    )
+                    .child(
+                        div().flex().items_center().justify_end().gap(px(8.0))
+                            .child(secondary_btn("rmfc_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
+                            .child(danger_btn("rmfc_confirm", &format!("Remove {n} {word}"), &p).on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(repo) = this.repo_path.clone() {
+                                    let h = ch_ok.clone();
+                                    let ps = paths_ok.clone();
+                                    this.selected_commit_files.clear();
+                                    this.modal = None;
+                                    this.run_write_action(
+                                        WriteAction::RemoveFilesFromCommit,
+                                        "Removing files from commit…",
+                                        move || git_ops::remove_files_from_commit(&repo, &h, &ps, amend_head, keep_in_worktree),
+                                        false,
+                                    );
+                                }
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element()
+            }
             Modal::AiResult { title, subtitle, content, pr_number, error_actions, is_review } => {
                 let cp_txt = content.clone();
                 let pr_post_txt = content.clone();
@@ -24479,63 +24705,84 @@ impl OxideGitApp {
                 };
                 dialog_card(size_for_width(680.0), max_h, &p)
                     .child(
-                        div().flex().items_start().justify_between().gap(px(8.0))
+                        div().flex().items_start().justify_between().gap(px(10.0))
                             .child(
-                                div().flex().items_center().gap(px(8.0))
+                                div().flex().items_center().gap(px(8.0)).flex_1().min_w_0()
                                     .child(icon("icons/sparkles.svg", 16.0, p.accent))
                                     .child(
-                                        div().flex().flex_col().gap(px(1.0))
+                                        div().flex().flex_col().gap(px(1.0)).flex_1().min_w_0()
                                             .child(
-                                                div().flex().items_center().gap(px(6.0))
-                                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(title))
+                                                div().flex().items_center().gap(px(6.0)).min_w_0()
+                                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).truncate().child(title))
                                                     .child(pill_badge("AI", p.accent, p.accent_bg)),
                                             )
-                                            .child(div().text_size(px(11.0)).text_color(rgb(p.text_muted)).child(subtitle)),
+                                            .child(div().text_size(px(11.0)).text_color(rgb(p.text_muted)).whitespace_normal().child(subtitle)),
                                     ),
                             )
                             .child(
-                                div().flex().items_center().gap(px(6.0))
-                                    .when(self.ai_busy, |d| {
-                                        d.child(danger_btn("air_cancel", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_ai_request(cx);
-                                        })))
-                                    })
-                                    .when_some(pr_number, |d, pr_n| {
-                                        d.child(primary_btn("air_post_pr", "Post as PR comment", !self.ai_busy, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                            let body = format!("### Automated AI Review\n\n{pr_post_txt}");
-                                            this.modal = Some(Modal::AiConfirmPostPrComment { pr_number: pr_n, body });
-                                            cx.notify();
-                                        })))
-                                    })
-                                    .when(!self.ai_last_prompt_preview.is_empty(), |d| {
-                                        d.child(secondary_btn("air_prev_prompt", if self.ai_result_show_prompt { "Hide prompt" } else { "Preview prompt" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                            this.ai_result_show_prompt = !this.ai_result_show_prompt;
-                                            cx.notify();
-                                        })))
-                                    })
-                                    .child(secondary_btn("air_not_helpful", "Not helpful", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                        this.ai_not_helpful_count += 1;
-                                        this.modal = None;
-                                        this.set_toast("Marked not helpful (stored locally, nothing sent).", false);
-                                        cx.notify();
-                                    })))
-                                    .when_some(oxide_core::ai::extract_first_code_block(&content), |d, fix_code| {
-                                        d.child(secondary_btn("air_copy_fix", "Copy fix", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(fix_code.clone()));
-                                            this.set_toast("Copied suggested code fix to clipboard", false);
-                                            cx.notify();
-                                        })))
-                                    })
-                                    .child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
-                                        this.set_toast("Copied AI result to clipboard", false);
-                                        cx.notify();
-                                    })))
-                                    .child(secondary_btn("air_close", "Dismiss", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                div()
+                                    .id("air_close_x")
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(R_MD))
+                                    .bg(rgb(p.bg_elevated))
+                                    .border_1()
+                                    .border_color(rgb(p.border_subtle))
+                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         this.modal = None;
                                         cx.notify();
-                                    }))),
+                                    }))
+                                    .child(icon("icons/x.svg", 14.0, p.text_pri)),
                             ),
+                    )
+                    .child(
+                        div().flex().flex_wrap().items_center().justify_end().gap(px(6.0))
+                            .when(self.ai_busy, |d| {
+                                d.child(danger_btn("air_cancel", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.cancel_ai_request(cx);
+                                })))
+                            })
+                            .when_some(pr_number, |d, pr_n| {
+                                d.child(primary_btn("air_post_pr", "Post as PR comment", !self.ai_busy, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    let body = format!("### Automated AI Review\n\n{pr_post_txt}");
+                                    this.modal = Some(Modal::AiConfirmPostPrComment { pr_number: pr_n, body });
+                                    cx.notify();
+                                })))
+                            })
+                            .when(!self.ai_last_prompt_preview.is_empty(), |d| {
+                                d.child(secondary_btn("air_prev_prompt", if self.ai_result_show_prompt { "Hide prompt" } else { "Preview prompt" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.ai_result_show_prompt = !this.ai_result_show_prompt;
+                                    cx.notify();
+                                })))
+                            })
+                            .child(secondary_btn("air_not_helpful", "Not helpful", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.ai_not_helpful_count += 1;
+                                this.modal = None;
+                                this.set_toast("Marked not helpful (stored locally, nothing sent).", false);
+                                cx.notify();
+                            })))
+                            .when_some(oxide_core::ai::extract_first_code_block(&content), |d, fix_code| {
+                                d.child(secondary_btn("air_copy_fix", "Copy fix", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(fix_code.clone()));
+                                    this.set_toast("Copied suggested code fix to clipboard", false);
+                                    cx.notify();
+                                })))
+                            })
+                            .child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
+                                this.set_toast("Copied AI result to clipboard", false);
+                                cx.notify();
+                            })))
+                            .child(secondary_btn("air_close", "Dismiss", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.modal = None;
+                                cx.notify();
+                            }))),
                     )
                     .when(self.ai_result_show_prompt && !self.ai_last_prompt_preview.is_empty(), |d| {
                         let prev = self.ai_last_prompt_preview.clone();

@@ -115,6 +115,7 @@ pub enum WriteAction {
     // Commits & history
     Commit,
     RedoCommit,
+    RemoveFilesFromCommit,
     CreateFixup,
     SquashCommits,
     InteractiveRebase,
@@ -228,6 +229,7 @@ pub const fn invalidation_for(action: WriteAction) -> RefreshScope {
         // Commits & history
         WriteAction::Commit
         | WriteAction::RedoCommit
+        | WriteAction::RemoveFilesFromCommit
         | WriteAction::CreateFixup
         | WriteAction::SquashCommits
         | WriteAction::InteractiveRebase
