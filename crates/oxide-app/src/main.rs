@@ -1,5 +1,6 @@
 mod action_registry;
 mod app;
+mod dialog;
 mod diff_view;
 mod history_view;
 mod icons;
@@ -78,7 +79,9 @@ fn main() {
         .filter(|p| p.exists());
 
     let cfg = oxide_core::config::AppConfig::load();
-    let skip_single = cfg!(debug_assertions) && std::env::var_os("OXIDE_PREVIEW_AFTER_MERGE").is_some();
+    let skip_single = cfg!(debug_assertions)
+        && (std::env::var_os("OXIDE_PREVIEW_AFTER_MERGE").is_some()
+            || std::env::var_os("OXIDE_PREVIEW_DIALOG").is_some());
     if cfg.single_instance && !skip_single && try_forward_to_running_instance(initial_repo.as_ref()) {
         return;
     }

@@ -23048,6 +23048,170 @@ impl Render for OxideGitApp {
             root = root.child(div().absolute().inset_0().pt(px(mod_slide)).opacity(mod_t).child(self.render_modal(cx)));
         }
 
+        #[cfg(debug_assertions)]
+        if let Ok(kind_s) = std::env::var("OXIDE_PREVIEW_DIALOG") {
+            let dp = match std::env::var("OXIDE_PREVIEW_THEME").as_deref() {
+                Ok("light") => Palette::light(),
+                _ => Palette::dark(),
+            };
+            let vh: f32 = window.bounds().size.height.into();
+            let max_h = (vh - 48.0).max(280.0);
+            let el = match kind_s.as_str() {
+                "confirm" => crate::dialog::render_dialog_shell(
+                    crate::dialog::DialogShellProps {
+                        size: crate::dialog::DialogSize::Small,
+                        kind: crate::dialog::DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: dp.del_fg,
+                        title: "Reset branch to commit?".into(),
+                        description: Some("Hard reset moves 'main' back to c7337c2 and discards the uncommitted changes listed below.".into()),
+                        primary_tone: crate::dialog::DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: Some("Don't ask again for clean resets".into()),
+                        remember_checked: false,
+                        safe_label: "Keep current changes".into(),
+                        primary_label: Some("Reset hard".into()),
+                        primary_enabled: true,
+                    },
+                    vec![
+                        crate::dialog::dialog_affected_items_box(
+                            &[
+                                "M  crates/oxide-app/src/app.rs  (+42 / -11)".to_string(),
+                                "M  crates/oxide-app/src/dialog.rs  (+298 / -0)".to_string(),
+                                "?  docs/notes.md  (untracked)".to_string(),
+                            ],
+                            &dp,
+                        ),
+                    ],
+                    &dp,
+                    |_, _| {},
+                    |_, _| {},
+                    |_, _| {},
+                    Some(Box::new(|_, _| {})),
+                ),
+                "form" => crate::dialog::render_dialog_shell(
+                    crate::dialog::DialogShellProps {
+                        size: crate::dialog::DialogSize::Medium,
+                        kind: crate::dialog::DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: dp.accent,
+                        title: "Create branch".into(),
+                        description: Some("Creates a new local branch from 'main' and switches to it immediately.".into()),
+                        primary_tone: crate::dialog::DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Create branch".into()),
+                        primary_enabled: true,
+                    },
+                    vec![
+                        crate::dialog::dialog_field_row(
+                            "Branch name",
+                            div().h(px(32.0)).px(px(10.0)).rounded(px(R_MD)).bg(rgb(dp.bg_input)).border_1().border_color(rgb(dp.del_fg))
+                                .flex().items_center().text_size(px(FONT_XS)).text_color(rgb(dp.text_pri)).child("feat/my branch").into_any_element(),
+                            Some("Branch names cannot contain spaces. Try 'feat/my-branch'."),
+                            &dp,
+                        ),
+                        crate::dialog::dialog_field_row(
+                            "Starting point",
+                            div().h(px(32.0)).px(px(10.0)).rounded(px(R_MD)).bg(rgb(dp.bg_input)).border_1().border_color(rgb(dp.border))
+                                .flex().items_center().text_size(px(FONT_XS)).text_color(rgb(dp.text_pri)).child("main (10befbf)").into_any_element(),
+                            None,
+                            &dp,
+                        ),
+                    ],
+                    &dp,
+                    |_, _| {},
+                    |_, _| {},
+                    |_, _| {},
+                    None,
+                ),
+                "picker" => crate::dialog::render_dialog_shell(
+                    crate::dialog::DialogShellProps {
+                        size: crate::dialog::DialogSize::Medium,
+                        kind: crate::dialog::DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: dp.accent,
+                        title: "Switch branch".into(),
+                        description: Some("Choose a local or remote branch to check out. Recent branches appear first.".into()),
+                        primary_tone: crate::dialog::DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Switch branch".into()),
+                        primary_enabled: true,
+                    },
+                    vec![
+                        div().h(px(32.0)).px(px(10.0)).rounded(px(R_MD)).bg(rgb(dp.bg_input)).border_1().border_color(rgb(dp.accent))
+                            .flex().items_center().gap(px(6.0)).text_size(px(FONT_XS)).text_color(rgb(dp.text_muted))
+                            .child(icon("icons/search.svg", 12.0, dp.text_muted))
+                            .child("Filter branches…").into_any_element(),
+                        div().rounded(px(R_MD)).border_1().border_color(rgb(dp.border_subtle)).bg(rgb(dp.bg_panel)).overflow_hidden()
+                            .flex().flex_col()
+                            .children([
+                                ("main", "current · origin/main", true),
+                                ("feat/dialog-system", "local · 1 commit ahead", false),
+                                ("fix/post-merge-fetch-and-hint-toast", "origin · merged", false),
+                                ("fix/merge-pr-modal-guards", "origin · merged", false),
+                                ("origin/v1.0-release", "remote tracking", false),
+                            ].into_iter().enumerate().map(|(ix, (name, sub, active))| {
+                                div().id(("dpk", ix)).h(px(36.0)).px(px(10.0))
+                                    .bg(rgb(if active { dp.accent_bg } else { dp.bg_panel }))
+                                    .border_b_1().border_color(rgb(dp.border_subtle))
+                                    .flex().items_center().justify_between().gap(px(8.0))
+                                    .child(div().flex().items_center().gap(px(6.0))
+                                        .child(icon("icons/branch.svg", 12.0, if active { dp.accent } else { dp.text_muted }))
+                                        .child(div().text_size(px(FONT_XS)).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(rgb(if active { dp.accent } else { dp.text_pri })).child(name)))
+                                    .child(div().text_size(px(10.5)).text_color(rgb(dp.text_muted)).child(sub))
+                            })).into_any_element(),
+                    ],
+                    &dp,
+                    |_, _| {},
+                    |_, _| {},
+                    |_, _| {},
+                    None,
+                ),
+                "progress" => crate::dialog::render_dialog_shell(
+                    crate::dialog::DialogShellProps {
+                        size: crate::dialog::DialogSize::Small,
+                        kind: crate::dialog::DialogKind::Progress,
+                        icon_path: "icons/download.svg",
+                        icon_color: dp.accent,
+                        title: "Cloning repository".into(),
+                        description: Some("Downloading repository objects from GitHub. This dialog closes automatically when cloning finishes.".into()),
+                        primary_tone: crate::dialog::DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel clone".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                    },
+                    vec![
+                        crate::dialog::dialog_progress_section(
+                            0.64,
+                            "Receiving objects (12,480 / 19,500)",
+                            "https://github.com/Surajsinghpawar/oxide-git-v2.git → F:/Project/Desktop/",
+                            &dp,
+                        ),
+                    ],
+                    &dp,
+                    |_, _| {},
+                    |_, _| {},
+                    |_, _| {},
+                    None,
+                ),
+                _ => div().into_any_element(),
+            };
+            root = root.child(el);
+        }
+
         if !self.toast_stack.is_empty() {
             root = root.child(self.render_toast(cx));
         }
