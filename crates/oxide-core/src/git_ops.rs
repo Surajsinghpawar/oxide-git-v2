@@ -1520,6 +1520,18 @@ pub struct ContributorStat {
     pub commits: usize,
 }
 
+#[derive(Debug, Clone)]
+pub struct FileHotspot {
+    pub path: String,
+    pub commits: usize,
+    pub adds: usize,
+    pub dels: usize,
+    pub primary_owner: String,
+    pub owner_share_pct: u8,
+    pub unique_authors: usize,
+    pub bus_factor_risk: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct RepoInsights {
     pub total_commits: usize,
@@ -1528,6 +1540,7 @@ pub struct RepoInsights {
     pub loose_objects: usize,
     pub pack_count: usize,
     pub contributors: Vec<ContributorStat>,
+    pub hotspots: Vec<FileHotspot>,
 }
 
 pub fn fetch_repo_insights(repo: &Path) -> Result<RepoInsights, String> {
@@ -1569,7 +1582,260 @@ pub fn fetch_repo_insights(repo: &Path) -> Result<RepoInsights, String> {
             }
         }
     }
+    info.hotspots = compute_file_hotspots(repo, 400);
     Ok(info)
+}
+
+/// Computes top file churn hotspots & bus-factor ownership from recent history
+/// in a single fast `git log --numstat` pass.
+pub fn compute_file_hotspots(repo: &Path, max_commits: usize) -> Vec<FileHotspot> {
+    let lim = format!("-n{}", max_commits.clamp(10, 2000));
+    let Ok(out) = run_git(repo, &["log", "--no-merges", &lim, "--numstat", "--format=%x1e%an"]) else {
+        return Vec::new();
+    };
+    #[derive(Default)]
+    struct Acc {
+        commits: usize,
+        adds: usize,
+        dels: usize,
+        authors: std::collections::HashMap<String, usize>,
+    }
+    let mut map: std::collections::HashMap<String, Acc> = std::collections::HashMap::new();
+    for block in out.split('\x1e') {
+        let mut lines = block.lines();
+        let Some(author_raw) = lines.next() else { continue };
+        let author = author_raw.trim();
+        if author.is_empty() {
+            continue;
+        }
+        for line in lines {
+            let mut parts = line.splitn(3, '\t');
+            let (Some(a_s), Some(d_s), Some(p_s)) = (parts.next(), parts.next(), parts.next()) else {
+                continue;
+            };
+            let path = p_s.trim().replace('\\', "/");
+            if path.is_empty() {
+                continue;
+            }
+            let adds = a_s.trim().parse::<usize>().unwrap_or(0);
+            let dels = d_s.trim().parse::<usize>().unwrap_or(0);
+            let acc = map.entry(path).or_default();
+            acc.commits += 1;
+            acc.adds += adds;
+            acc.dels += dels;
+            *acc.authors.entry(author.to_string()).or_insert(0) += 1;
+        }
+    }
+    let mut list: Vec<FileHotspot> = map
+        .into_iter()
+        .map(|(path, acc)| {
+            let unique_authors = acc.authors.len();
+            let (primary_owner, top_n) = acc
+                .authors
+                .into_iter()
+                .max_by_key(|(_, n)| *n)
+                .unwrap_or_else(|| ("Unknown".to_string(), 0));
+            let share = if acc.commits == 0 {
+                0
+            } else {
+                ((top_n as f64 / acc.commits as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+            };
+            FileHotspot {
+                path,
+                commits: acc.commits,
+                adds: acc.adds,
+                dels: acc.dels,
+                primary_owner,
+                owner_share_pct: share,
+                unique_authors,
+                bus_factor_risk: acc.commits >= 2 && share >= 80,
+            }
+        })
+        .collect();
+    list.sort_by(|a, b| {
+        b.commits
+            .cmp(&a.commits)
+            .then_with(|| (b.adds + b.dels).cmp(&(a.adds + a.dels)))
+    });
+    list.truncate(16);
+    list
+}
+
+fn html_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Exports a commit as a self-contained, zero-dependency interactive offline HTML diff file
+/// with Dark/Light toggle, file filter box, collapsible files, and Unified/Split views.
+pub fn export_commit_html_diff(
+    repo: &Path,
+    hash: &str,
+    title: &str,
+    author: &str,
+    date: &str,
+) -> Result<PathBuf, String> {
+    let patch = run_git(repo, &["show", "--patch", "--format=", hash])?;
+    let short: String = hash.chars().take(7).collect();
+    let dir = std::env::temp_dir().join("oxide-git-html-diffs");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create export folder: {e}"))?;
+    let out_path = dir.join(format!("oxide-diff-{short}.html"));
+
+    struct FileSec {
+        path: String,
+        adds: usize,
+        dels: usize,
+        lines: Vec<(char, String)>,
+    }
+    let mut files: Vec<FileSec> = Vec::new();
+    let mut cur: Option<FileSec> = None;
+    for raw in patch.lines() {
+        if let Some(rest) = raw.strip_prefix("diff --git ") {
+            if let Some(f) = cur.take() {
+                files.push(f);
+            }
+            let p = rest
+                .split(" b/")
+                .nth(1)
+                .unwrap_or(rest)
+                .trim()
+                .to_string();
+            cur = Some(FileSec {
+                path: p,
+                adds: 0,
+                dels: 0,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+        if raw.starts_with("index ")
+            || raw.starts_with("--- ")
+            || raw.starts_with("+++ ")
+            || raw.starts_with("new file mode ")
+            || raw.starts_with("deleted file mode ")
+        {
+            continue;
+        }
+        if let Some(ref mut f) = cur {
+            if raw.starts_with("@@") {
+                f.lines.push(('@', raw.to_string()));
+            } else if let Some(txt) = raw.strip_prefix('+') {
+                f.adds += 1;
+                f.lines.push(('+', txt.to_string()));
+            } else if let Some(txt) = raw.strip_prefix('-') {
+                f.dels += 1;
+                f.lines.push(('-', txt.to_string()));
+            } else if let Some(txt) = raw.strip_prefix(' ') {
+                f.lines.push((' ', txt.to_string()));
+            } else {
+                f.lines.push((' ', raw.to_string()));
+            }
+        }
+    }
+    if let Some(f) = cur.take() {
+        files.push(f);
+    }
+
+    let total_adds: usize = files.iter().map(|f| f.adds).sum();
+    let total_dels: usize = files.iter().map(|f| f.dels).sum();
+    let file_count = files.len();
+
+    let mut sections_html = String::new();
+    for f in &files {
+        let ep = html_escape(&f.path);
+        let mut unified_rows = String::new();
+        let mut split_rows = String::new();
+        let mut i = 0usize;
+        while i < f.lines.len() {
+            let (kind, ref txt) = f.lines[i];
+            let et = html_escape(txt);
+            match kind {
+                '@' => {
+                    unified_rows.push_str(&format!("<tr class='hunk'><td colspan='2'>{et}</td></tr>"));
+                    split_rows.push_str(&format!("<tr class='hunk'><td colspan='2'>{et}</td></tr>"));
+                    i += 1;
+                }
+                '+' => {
+                    unified_rows.push_str(&format!("<tr class='add'><td class='mk'>+</td><td class='cd'>{et}</td></tr>"));
+                    split_rows.push_str(&format!("<tr><td class='empty'></td><td class='add cd'>+ {et}</td></tr>"));
+                    i += 1;
+                }
+                '-' => {
+                    unified_rows.push_str(&format!("<tr class='del'><td class='mk'>-</td><td class='cd'>{et}</td></tr>"));
+                    if i + 1 < f.lines.len() && f.lines[i + 1].0 == '+' {
+                        let next_t = html_escape(&f.lines[i + 1].1);
+                        unified_rows.push_str(&format!("<tr class='add'><td class='mk'>+</td><td class='cd'>{next_t}</td></tr>"));
+                        split_rows.push_str(&format!("<tr><td class='del cd'>- {et}</td><td class='add cd'>+ {next_t}</td></tr>"));
+                        i += 2;
+                    } else {
+                        split_rows.push_str(&format!("<tr><td class='del cd'>- {et}</td><td class='empty'></td></tr>"));
+                        i += 1;
+                    }
+                }
+                _ => {
+                    unified_rows.push_str(&format!("<tr><td class='mk'> </td><td class='cd'>{et}</td></tr>"));
+                    split_rows.push_str(&format!("<tr><td class='cd'>{et}</td><td class='cd'>{et}</td></tr>"));
+                    i += 1;
+                }
+            }
+        }
+        sections_html.push_str(&format!(
+            "<details class='file' open data-path='{ep}'><summary><span class='fname'>{ep}</span><span class='stats'><span class='p'>+{}</span> <span class='m'>-{}</span></span></summary><table class='diff unified'><tbody>{unified_rows}</tbody></table><table class='diff split'><tbody>{split_rows}</tbody></table></details>",
+            f.adds, f.dels
+        ));
+    }
+
+    let html = format!(
+        "<!doctype html><html lang='en' data-theme='dark'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>OxideGit Diff · {short} — {}</title>\
+<style>\
+:root{{--bg:#0d1117;--panel:#161b22;--border:#30363d;--fg:#e6edf3;--muted:#8b949e;--accent:#58a6ff;--add-bg:#12261e;--add-fg:#3fb950;--del-bg:#2d1519;--del-fg:#f85149;--hunk:#1c2430;--empty:#11161d}}\
+html[data-theme='light']{{--bg:#ffffff;--panel:#f6f8fa;--border:#d0d7de;--fg:#1f2328;--muted:#57606a;--accent:#0969da;--add-bg:#e6ffec;--add-fg:#1a7f37;--del-bg:#ffebe9;--del-fg:#cf222e;--hunk:#ddf4ff;--empty:#f0f3f6}}\
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,Segoe UI,Roboto,sans-serif}}\
+header{{position:sticky;top:0;z-index:2;background:var(--panel);border-bottom:1px solid var(--border);padding:14px 20px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}}\
+.meta{{min-width:0}}.title{{font-size:16px;font-weight:600;margin:0 0 3px}}.sub{{color:var(--muted);font-size:12px}}\
+.badge{{font-family:Cascadia Mono,Consolas,monospace;color:var(--accent);background:var(--bg);border:1px solid var(--border);padding:2px 6px;border-radius:4px}}\
+.controls{{display:flex;gap:8px;align-items:center;flex-wrap:wrap}}\
+input,button{{background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:6px;padding:5px 10px;font-size:12px}}\
+button{{cursor:pointer}}button:hover{{border-color:var(--accent)}}button.on{{background:var(--accent);color:#fff;border-color:var(--accent)}}\
+main{{max-width:1280px;margin:16px auto;padding:0 16px 40px}}\
+details.file{{background:var(--panel);border:1px solid var(--border);border-radius:8px;margin-bottom:14px;overflow:hidden}}\
+summary{{padding:9px 14px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;font-family:Cascadia Mono,Consolas,monospace;font-size:12px;border-bottom:1px solid var(--border)}}\
+.stats .p{{color:var(--add-fg)}}.stats .m{{color:var(--del-fg)}}\
+table.diff{{width:100%;border-collapse:collapse;font:12px/1.45 Cascadia Mono,Consolas,monospace;table-layout:fixed}}\
+table.diff td{{padding:1px 8px;white-space:pre-wrap;word-break:break-word;vertical-align:top}}\
+td.mk{{width:26px;text-align:center;color:var(--muted);user-select:none}}tr.add td{{background:var(--add-bg)}}tr.add td.mk{{color:var(--add-fg)}}tr.del td{{background:var(--del-bg)}}tr.del td.mk{{color:var(--del-fg)}}\
+tr.hunk td{{background:var(--hunk);color:var(--muted);padding:4px 10px}}td.add{{background:var(--add-bg)}}td.del{{background:var(--del-bg)}}td.empty{{background:var(--empty)}}\
+body:not(.is-split) table.split{{display:none}}body.is-split table.unified{{display:none}}\
+.foot{{text-align:center;color:var(--muted);font-size:11px;padding-top:8px}}\
+</style></head><body>\
+<header><div class='meta'><h1 class='title'>{}</h1><div class='sub'><span class='badge'>{short}</span> · {} · {} · {file_count} files · <span style='color:var(--add-fg)'>+{total_adds}</span> <span style='color:var(--del-fg)'>-{total_dels}</span></div></div>\
+<div class='controls'><input id='flt' type='search' placeholder='Filter files…'><button id='btnU' class='on'>Unified</button><button id='btnS'>Split</button><button id='btnT'>Light / Dark</button></div></header>\
+<main>{sections_html}<div class='foot'>Exported offline by OxideGit · Zero external dependencies</div></main>\
+<script>\
+const b=document.body,u=document.getElementById('btnU'),s=document.getElementById('btnS');\
+u.onclick=()=>{{b.classList.remove('is-split');u.classList.add('on');s.classList.remove('on')}};\
+s.onclick=()=>{{b.classList.add('is-split');s.classList.add('on');u.classList.remove('on')}};\
+document.getElementById('btnT').onclick=()=>{{const h=document.documentElement;h.dataset.theme=h.dataset.theme==='dark'?'light':'dark'}};\
+document.getElementById('flt').oninput=(e)=>{{const q=e.target.value.toLowerCase();document.querySelectorAll('details.file').forEach(d=>{{d.style.display=d.dataset.path.toLowerCase().includes(q)?'':'none'}})}};\
+</script></body></html>",
+        html_escape(title),
+        html_escape(title),
+        html_escape(author),
+        html_escape(date),
+    );
+
+    std::fs::write(&out_path, html).map_err(|e| format!("Failed to write HTML diff: {e}"))?;
+    Ok(out_path)
 }
 
 pub fn run_repo_gc(repo: &Path) -> Result<String, String> {
@@ -5108,6 +5374,44 @@ mod superpower_tests {
         assert_eq!(over[0].dirty_count, 1);
         assert!(over[0].error.is_none());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn hotspots_and_html_diff_export_work_on_real_repo() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxide_hs_html_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        run_git(&tmp, &["init", "-b", "main"]).unwrap();
+        run_git(&tmp, &["config", "user.name", "Solo Owner"]).unwrap();
+        run_git(&tmp, &["config", "user.email", "solo@example.com"]).unwrap();
+        std::fs::write(tmp.join("core.rs"), "fn a() {}\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "feat: add core"]).unwrap();
+        std::fs::write(tmp.join("core.rs"), "fn a() { let x = \"<script>alert(1)</script>\"; }\n").unwrap();
+        run_git(&tmp, &["commit", "-am", "fix: xss <tag>"]).unwrap();
+
+        let hs = compute_file_hotspots(&tmp, 100);
+        assert_eq!(hs[0].path, "core.rs");
+        assert_eq!(hs[0].commits, 2);
+        assert_eq!(hs[0].primary_owner, "Solo Owner");
+        assert_eq!(hs[0].owner_share_pct, 100);
+        assert!(hs[0].bus_factor_risk);
+
+        let sha = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let html_path = export_commit_html_diff(&tmp, &sha, "fix: xss <tag>", "Solo Owner", "just now")
+            .expect("export html");
+        let html = std::fs::read_to_string(&html_path).unwrap();
+        assert!(html.contains("data-theme='dark'"));
+        assert!(html.contains("table class='diff split'"));
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+
+        let _ = std::fs::remove_file(&html_path);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
