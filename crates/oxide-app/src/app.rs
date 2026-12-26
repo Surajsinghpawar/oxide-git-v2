@@ -403,6 +403,8 @@ pub enum Modal {
         loading: bool,
         error: Option<String>,
     },
+    TimeMachine,
+    MissionControl,
     Settings,
 }
 
@@ -518,6 +520,10 @@ enum WorkerEvent {
         res: Result<(), String>,
     },
     ActionsLoaded(Result<Vec<WorkflowRun>, String>),
+    PreflightLoaded(String, Result<git_ops::MergePreflight, String>),
+    TimeMachineLoaded(Vec<git_ops::TimeMachineItem>),
+    MissionControlLoaded(Vec<git_ops::RepoOverview>),
+    MissionControlRepoUpdated(git_ops::RepoOverview),
     SubmodulesLfsLoaded(Vec<SubmoduleInfo>, bool),
     BranchCompareLoaded {
         base: String,
@@ -1014,6 +1020,14 @@ pub struct OxideGitApp {
     pending_root_focus: bool,
     index_lock_age_secs: Option<u64>,
     selected_branch_name: Option<String>,
+    preflight_cache: HashMap<String, Result<git_ops::MergePreflight, String>>,
+    preflight_inflight: HashSet<String>,
+    tm_items: Vec<git_ops::TimeMachineItem>,
+    tm_loading: bool,
+    tm_filter: u8,
+    mc_repos: Vec<git_ops::RepoOverview>,
+    mc_loading: bool,
+    mc_filter: u8,
 
     // Editable GPUI text inputs (generous padding, crisp focus border)
     file_filter_input: Entity<TextInput>,
@@ -1767,6 +1781,14 @@ impl OxideGitApp {
             pending_root_focus: true,
             index_lock_age_secs: None,
             selected_branch_name: None,
+            preflight_cache: HashMap::new(),
+            preflight_inflight: HashSet::new(),
+            tm_items: Vec::new(),
+            tm_loading: false,
+            tm_filter: 0,
+            mc_repos: Vec::new(),
+            mc_loading: false,
+            mc_filter: 0,
             file_filter_input,
             branch_filter_input,
             palette_scroll: UniformListScrollHandle::new(),
@@ -2363,6 +2385,8 @@ impl OxideGitApp {
                                 .or_else(|| self.remotes.first())
                                 .and_then(|r| github::parse_github_remote(&r.url));
                             self.diff_cache.clear();
+                            self.preflight_cache.clear();
+                            self.preflight_inflight.clear();
                             self.rebuild_all_rows();
                             self.rebuild_file_items();
                             self.timing.record(
@@ -2943,6 +2967,23 @@ impl OxideGitApp {
                             Ok(r) => { *entries = r; *error = None; }
                             Err(e) => *error = Some(e),
                         }
+                    }
+                }
+                WorkerEvent::PreflightLoaded(target, res) => {
+                    self.preflight_inflight.remove(&target);
+                    self.preflight_cache.insert(target, res);
+                }
+                WorkerEvent::TimeMachineLoaded(items) => {
+                    self.tm_loading = false;
+                    self.tm_items = items;
+                }
+                WorkerEvent::MissionControlLoaded(over) => {
+                    self.mc_loading = false;
+                    self.mc_repos = over;
+                }
+                WorkerEvent::MissionControlRepoUpdated(one) => {
+                    if let Some(slot) = self.mc_repos.iter_mut().find(|r| r.path == one.path) {
+                        *slot = one;
                     }
                 }
                 WorkerEvent::ConflictLoaded(path, res, ms) => {
@@ -4268,6 +4309,8 @@ impl OxideGitApp {
         self.repo_path = Some(root.clone());
         self.pending_root_focus = true;
         self.has_fetched_repo = false;
+        self.preflight_cache.clear();
+        self.preflight_inflight.clear();
         self.index_lock_age_secs = git_ops::detect_index_lock(&root).map(|(_, age)| age);
         self.selected_file = None;
         self.current_diff = None;
@@ -8872,6 +8915,7 @@ impl OxideGitApp {
             "repo_new" => self.modal = Some(Modal::NewRepo),
             "repo_new_win" => self.do_open_in_new_window(),
             "repo_ws" => self.modal = Some(Modal::Workspaces),
+            "repo_mission" => self.open_mission_control(cx),
             "repo_term" => self.do_open_in_terminal(),
             "repo_explorer" => {
                 if let Some(ref r) = self.repo_path {
@@ -8884,8 +8928,14 @@ impl OxideGitApp {
             "repo_ssh" => self.open_ssh_signing_modal(),
             "br_new" => self.modal = Some(Modal::NewBranch),
             "br_rename" => self.open_rename_branch_modal(cx),
-            "br_merge" => self.modal = Some(Modal::MergeBranch { no_ff: false, squash: false }),
-            "br_rebase" => self.modal = Some(Modal::RebaseBranch),
+            "br_merge" => {
+                self.modal = Some(Modal::MergeBranch { no_ff: false, squash: false });
+                self.request_preflight_for_branches();
+            }
+            "br_rebase" => {
+                self.modal = Some(Modal::RebaseBranch);
+                self.request_preflight_for_branches();
+            }
             "br_tags" => self.open_tags_modal(),
             "br_cmp" => {
                 let head = self.status.branch.clone();
@@ -8906,6 +8956,7 @@ impl OxideGitApp {
             "hist_reflog" => self.open_reflog_modal(),
             "hist_bisect" => self.open_bisect_modal(),
             "hist_undo_tl" => self.modal = Some(Modal::UndoTimeline),
+            "hist_time_machine" => self.open_time_machine(cx),
             "hist_fix" => self.modal = Some(Modal::FixMistake),
             "st_view" => {
                 self.active_tab = ActiveTab::Stashes;
@@ -12371,6 +12422,7 @@ impl OxideGitApp {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_branch_name = Some(b_click.clone());
+                        this.request_preflight(b_click.clone());
                         cx.notify();
                     }))
                     .child(
@@ -12468,6 +12520,17 @@ impl OxideGitApp {
                                     format!("Local branch. Current branch is '{cur_branch}'.")
                                 }),
                         )
+                        .when(!is_cur, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .flex_wrap()
+                                    .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Merge pre-flight:"))
+                                    .child(self.render_preflight_badge(&b.name, &p)),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -12490,10 +12553,12 @@ impl OxideGitApp {
                                 .when(!is_cur, |d| {
                                     d.child(secondary_btn("bt_act_mrg", "Merge into current…", &p).on_click(cx.listener(|this, _, _, cx| {
                                         this.modal = Some(Modal::MergeBranch { no_ff: false, squash: false });
+                                        this.request_preflight_for_branches();
                                         cx.notify();
                                     })))
                                     .child(secondary_btn("bt_act_rbs", "Rebase current onto…", &p).on_click(cx.listener(|this, _, _, cx| {
                                         this.modal = Some(Modal::RebaseBranch);
+                                        this.request_preflight_for_branches();
                                         cx.notify();
                                     })))
                                     .child(secondary_btn("bt_act_cmp", "Compare with current", &p).on_click(cx.listener(move |this, _, _, cx| {
@@ -16310,6 +16375,10 @@ impl OxideGitApp {
                         this.do_open_in_new_window();
                         cx.notify();
                     })))
+                    .child(self.popover_item("act_mission_ctrl", "icons/history.svg", "Mission Control dashboard…", "", cx.listener(|this, _, _, cx| {
+                        this.popover = ActivePopover::None;
+                        this.open_mission_control(cx);
+                    })))
                     .when(!recent.is_empty(), |d| {
                         let rec_h = crate::popup_list::max_popup_height(self.config.window_height, 260.0, 320.0);
                         let row_h = 34.0_f32;
@@ -18184,6 +18253,8 @@ impl OxideGitApp {
             | Modal::WhatsNew
             | Modal::FirstRunTour { .. }
             | Modal::UndoTimeline
+            | Modal::TimeMachine
+            | Modal::MissionControl
             | Modal::BranchDiff { .. }
             | Modal::FilePreview { .. }
             | Modal::SecurityAlerts { .. }
@@ -18305,6 +18376,8 @@ impl OxideGitApp {
 
         let card = match modal {
             Modal::CommandPalette => div().into_any_element(),
+            Modal::TimeMachine => return self.render_time_machine_dialog(max_h, cx),
+            Modal::MissionControl => return self.render_mission_control_dialog(max_h, cx),
             Modal::Accounts => return self.render_accounts_card(max_h, cx),
             Modal::Clone => return self.render_clone_dialog(max_h, cx),
             Modal::NewRepo => {
@@ -18720,8 +18793,10 @@ impl OxideGitApp {
                                     }))
                                     .child(div().flex().items_center().gap(px(6.0))
                                         .child(icon("icons/branch.svg", 12.0, if b.is_remote { p.accent } else { p.text_muted }))
-                                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)))
-                                    .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Merge"))
+                                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name.clone())))
+                                    .child(div().flex().items_center().gap(px(8.0))
+                                        .child(self.render_preflight_badge(&b.name, &p))
+                                        .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Merge")))
                             })).into_any_element()
                         },
                     ).into_any_element(),
@@ -18770,8 +18845,10 @@ impl OxideGitApp {
                                 }))
                                 .child(div().flex().items_center().gap(px(6.0))
                                     .child(icon("icons/branch.svg", 12.0, if b.is_remote { p.accent } else { p.text_muted }))
-                                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)))
-                                .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Rebase"))
+                                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name.clone())))
+                                .child(div().flex().items_center().gap(px(8.0))
+                                    .child(self.render_preflight_badge(&b.name, &p))
+                                    .child(div().text_size(px(10.5)).text_color(rgb(p.accent)).child("Rebase")))
                         })).into_any_element()
                     },
                 ).into_any_element();
@@ -23894,6 +23971,7 @@ impl OxideGitApp {
 }
 
 include!("settings_dialog_impl.rs");
+include!("superpowers_impl.rs");
 
 impl Render for OxideGitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
