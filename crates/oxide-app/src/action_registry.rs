@@ -4,6 +4,7 @@ pub enum ToolCategory {
     Repository,
     BranchesAndTags,
     History,
+    Ai,
     StashAndWorktrees,
     SyncAndRemotes,
     Integrations,
@@ -12,10 +13,11 @@ pub enum ToolCategory {
 }
 
 impl ToolCategory {
-    pub const ALL: [ToolCategory; 8] = [
+    pub const ALL: [ToolCategory; 9] = [
         ToolCategory::Repository,
         ToolCategory::BranchesAndTags,
         ToolCategory::History,
+        ToolCategory::Ai,
         ToolCategory::StashAndWorktrees,
         ToolCategory::SyncAndRemotes,
         ToolCategory::Integrations,
@@ -28,6 +30,7 @@ impl ToolCategory {
             Self::Repository => "Repository",
             Self::BranchesAndTags => "Branches and Tags",
             Self::History => "History",
+            Self::Ai => "AI Assistant",
             Self::StashAndWorktrees => "Stash and Worktrees",
             Self::SyncAndRemotes => "Sync and Remotes",
             Self::Integrations => "Integrations",
@@ -41,6 +44,7 @@ impl ToolCategory {
             Self::Repository => "icons/folder.svg",
             Self::BranchesAndTags => "icons/branch.svg",
             Self::History => "icons/history.svg",
+            Self::Ai => "icons/sparkles.svg",
             Self::StashAndWorktrees => "icons/archive.svg",
             Self::SyncAndRemotes => "icons/refresh.svg",
             Self::Integrations => "icons/cloud.svg",
@@ -96,15 +100,16 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
     ActionSpec { id: "hist_undo_tl", category: ToolCategory::History, label: "Undo Timeline…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_time_machine", category: ToolCategory::History, label: "Git Time Machine (Rescue)…", shortcut: "", icon: "icons/history.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_export_html", category: ToolCategory::History, label: "Export Commit as HTML Diff…", shortcut: "", icon: "icons/download.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_suggest_commit", category: ToolCategory::History, label: "AI: Generate Commit Message", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_review_staged", category: ToolCategory::History, label: "AI: Review Staged Changes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_explain_diff", category: ToolCategory::History, label: "AI: Explain Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_explain_commit", category: ToolCategory::History, label: "AI: Explain Selected Commit…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_ask_diff", category: ToolCategory::History, label: "AI: Ask About Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_changelog", category: ToolCategory::History, label: "AI: Generate Release Notes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_split_commits", category: ToolCategory::History, label: "AI: Split Changes into Commits…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
-    ActionSpec { id: "ai_bisect_rebase", category: ToolCategory::History, label: "AI: Rebase / Bisect Assistant…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_fix", category: ToolCategory::History, label: "Fix a Mistake…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
+    // 4. AI Assistant
+    ActionSpec { id: "ai_suggest_commit", category: ToolCategory::Ai, label: "Generate Commit Message", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_review_staged", category: ToolCategory::Ai, label: "Review Staged Changes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_explain_diff", category: ToolCategory::Ai, label: "Explain Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_explain_commit", category: ToolCategory::Ai, label: "Explain Selected Commit…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_ask_diff", category: ToolCategory::Ai, label: "Ask About Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_changelog", category: ToolCategory::Ai, label: "Generate Release Notes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_split_commits", category: ToolCategory::Ai, label: "Split Changes into Commits…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_bisect_rebase", category: ToolCategory::Ai, label: "Rebase / Bisect Assistant…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     // 4. Stash and Worktrees
     ActionSpec { id: "st_view", category: ToolCategory::StashAndWorktrees, label: "View: Stashes", shortcut: "Ctrl+3", icon: "icons/archive.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "st_quick", category: ToolCategory::StashAndWorktrees, label: "Quick Stash All Changes", shortcut: "", icon: "icons/archive.svg", needs_repo: true, needs_remote: false },
