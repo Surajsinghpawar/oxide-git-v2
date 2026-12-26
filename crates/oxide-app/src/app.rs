@@ -1312,7 +1312,7 @@ impl OxideGitApp {
         let settings_ai_base_url_input = cx.new(|cx| TextInput::new(cx, "Optional override URL", palette));
         let settings_ai_fast_model_input = cx.new(|cx| TextInput::new(cx, "Default fast model", palette));
         let settings_ai_smart_model_input = cx.new(|cx| TextInput::new(cx, "Default smart model", palette));
-        let settings_ai_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (stored in Credential Manager)", palette).with_password(true));
+        let settings_ai_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key…", palette).with_password(true));
         let settings_ai_style_input = cx.new(|cx| TextInput::new(cx, "e.g. Prefix subjects with PROJ-123: and omit emojis", palette));
         let ai_ask_input = cx.new(|cx| TextInput::new(cx, "Ask a question about this diff…", palette));
         let settings_search_input = cx.new(|cx| TextInput::new(cx, "Search settings…", palette));
