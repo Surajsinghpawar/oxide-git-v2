@@ -6043,8 +6043,23 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        let has_staged = !staged_paths.is_empty();
+        let unstaged_paths: Vec<String> = self.status.unstaged.iter().map(|e| e.path.clone()).collect();
+        let active_op_name = (self.status.active_op != ActiveGitOp::None)
+            .then(|| self.status.active_op.label().to_string());
+        let (effective_paths, use_cached) = if has_staged {
+            (staged_paths, true)
+        } else if self.status.has_conflicts || active_op_name.is_some() {
+            (unstaged_paths, false)
+        } else if !unstaged_paths.is_empty() {
+            (unstaged_paths, false)
+        } else {
+            self.set_toast("Modify or stage a file first so AI has changes to summarize.", false);
+            cx.notify();
+            return;
+        };
         if !self.config.ai.is_enabled() {
-            if let Some(msg) = oxide_core::service::suggest_commit_message(&staged_paths) {
+            if let Some(msg) = oxide_core::service::suggest_commit_message(&effective_paths) {
                 self.commit_summary_input.update(cx, |i, cx| i.set_value(msg, cx));
                 self.save_current_draft(cx);
                 self.set_toast("Used local heuristic (enable AI in Settings → AI for smarter drafts)", false);
@@ -6066,13 +6081,30 @@ impl OxideGitApp {
         self.ai_busy = true;
         self.set_toast(format!("Drafting commit message with {}…", cfg.provider.short_label()), false);
         std::thread::spawn(move || {
-            let diff = git_ops::run_git(&repo, &["diff", "--cached", "--no-color"]).unwrap_or_default();
+            let mut diff = if use_cached {
+                git_ops::run_git(&repo, &["diff", "--cached", "--no-color"]).unwrap_or_default()
+            } else {
+                let mut d = git_ops::run_git(&repo, &["diff", "--no-color"]).unwrap_or_default();
+                if d.trim().is_empty() {
+                    d = git_ops::run_git(&repo, &["diff", "--cached", "--no-color"]).unwrap_or_default();
+                }
+                if let Some(op) = active_op_name.as_deref() {
+                    let merge_msg = std::fs::read_to_string(repo.join(".git/MERGE_MSG")).unwrap_or_default();
+                    if !merge_msg.trim().is_empty() {
+                        d = format!("Active operation: {op}\nMERGE_MSG:\n{merge_msg}\n\n{d}");
+                    }
+                }
+                d
+            };
+            if diff.trim().is_empty() && !effective_paths.is_empty() {
+                diff = format!("Changed files:\n{}", effective_paths.join("\n"));
+            }
             let recent: Vec<String> = git_ops::run_git(&repo, &["log", "-n", "8", "--format=%s"])
                 .unwrap_or_default()
                 .lines()
                 .map(|l| l.to_string())
                 .collect();
-            let (sys, user) = oxide_core::ai::build_commit_message_prompt(&staged_paths, &diff, &recent, &branch);
+            let (sys, user) = oxide_core::ai::build_commit_message_prompt(&effective_paths, &diff, &recent, &branch);
             let res = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), Some(&repo_key), false, &sys, &user)
                 .map(|reply| {
                     let (summary, body) = oxide_core::ai::parse_commit_suggestion(&reply.text);
@@ -10121,6 +10153,10 @@ impl OxideGitApp {
             "hist_undo_tl" => self.modal = Some(Modal::UndoTimeline),
             "hist_time_machine" => self.open_time_machine(cx),
             "hist_export_html" => self.do_export_selected_commit_html(cx),
+            "ai_suggest_commit" => {
+                let st_paths: Vec<String> = self.status.staged.iter().map(|e| e.path.clone()).collect();
+                self.do_ai_suggest_commit(st_paths, cx);
+            }
             "ai_review_staged" => self.do_ai_review_staged(cx),
             "ai_explain_diff" => self.do_ai_explain_selected_diff(cx),
             "ai_explain_commit" => self.do_ai_explain_selected_commit(cx),
@@ -11612,33 +11648,66 @@ impl OxideGitApp {
                                                     }))
                                                     .child("Recent"),
                                             )
-                                            .when(staged_n > 0, |d| {
-                                                let st_paths: Vec<String> = self.status.staged.iter().map(|e| e.path.clone()).collect();
-                                                d.child(
+                                            .child(
+                                                div()
+                                                    .id("btn_suggest_msg")
+                                                    .px(px(6.0))
+                                                    .py(px(1.5))
+                                                    .rounded(px(R_SM))
+                                                    .bg(rgb(p.accent_bg))
+                                                    .border_1()
+                                                    .border_color(rgb(p.accent))
+                                                    .hover(|s| s.opacity(0.9))
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(p.accent))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let st_paths: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
+                                                        this.do_ai_suggest_commit(st_paths, cx);
+                                                    }))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
+                                                    .when(self.config.ai.is_enabled(), |dd| dd.child(icon("icons/sparkles.svg", 10.0, p.accent)))
+                                                    .child(if self.ai_busy {
+                                                        "Drafting…"
+                                                    } else if self.config.ai.is_enabled() {
+                                                        "AI commit"
+                                                    } else {
+                                                        "Suggest"
+                                                    }),
+                                            )
+                                            .when(staged_n > 0 && self.config.ai.is_enabled(), |dd| {
+                                                dd.child(
                                                     div()
-                                                        .id("btn_suggest_msg")
+                                                        .id("btn_ai_review_staged")
                                                         .px(px(6.0))
                                                         .py(px(1.5))
                                                         .rounded(px(R_SM))
-                                                        .bg(rgb(p.accent_bg))
+                                                        .bg(rgb(p.bg_elevated))
                                                         .border_1()
-                                                        .border_color(rgb(p.accent))
+                                                        .border_color(rgb(p.border))
+                                                        .hover(|s| s.bg(rgb(p.bg_hover)))
                                                         .text_size(px(10.5))
-                                                        .text_color(rgb(p.accent))
+                                                        .text_color(rgb(p.text_pri))
                                                         .cursor_pointer()
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.do_ai_suggest_commit(st_paths.clone(), cx);
-                                                        }))
                                                         .flex()
                                                         .items_center()
                                                         .gap(px(4.0))
-                                                        .when(self.config.ai.is_enabled(), |dd| dd.child(icon("icons/sparkles.svg", 10.0, p.accent)))
-                                                        .child(if self.ai_busy { "Drafting…" } else { "Suggest" }),
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.do_ai_review_staged(cx);
+                                                        }))
+                                                        .child(icon("icons/sparkles.svg", 10.0, p.accent))
+                                                        .child("Review"),
                                                 )
-                                                .when(self.config.ai.is_enabled(), |dd| {
-                                                    dd.child(
+                                            })
+                                            .when(
+                                                self.config.ai.is_enabled()
+                                                    && self.status.staged.len() + self.status.unstaged.len() >= 2,
+                                                |ddd| {
+                                                    ddd.child(
                                                         div()
-                                                            .id("btn_ai_review_staged")
+                                                            .id("btn_ai_split_commits")
                                                             .px(px(6.0))
                                                             .py(px(1.5))
                                                             .rounded(px(R_SM))
@@ -11653,37 +11722,13 @@ impl OxideGitApp {
                                                             .items_center()
                                                             .gap(px(4.0))
                                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.do_ai_review_staged(cx);
+                                                                this.do_ai_split_commits(cx);
                                                             }))
                                                             .child(icon("icons/sparkles.svg", 10.0, p.accent))
-                                                            .child("Review"),
+                                                            .child("Split"),
                                                     )
-                                                    .when(self.status.staged.len() + self.status.unstaged.len() >= 2, |ddd| {
-                                                        ddd.child(
-                                                            div()
-                                                                .id("btn_ai_split_commits")
-                                                                .px(px(6.0))
-                                                                .py(px(1.5))
-                                                                .rounded(px(R_SM))
-                                                                .bg(rgb(p.bg_elevated))
-                                                                .border_1()
-                                                                .border_color(rgb(p.border))
-                                                                .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                                .text_size(px(10.5))
-                                                                .text_color(rgb(p.text_pri))
-                                                                .cursor_pointer()
-                                                                .flex()
-                                                                .items_center()
-                                                                .gap(px(4.0))
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.do_ai_split_commits(cx);
-                                                                }))
-                                                                .child(icon("icons/sparkles.svg", 10.0, p.accent))
-                                                                .child("Split"),
-                                                        )
-                                                    })
-                                                })
-                                            }),
+                                                },
+                                            ),
                                     ),
                             )
                             .when(self.show_templates_strip, |d| {
@@ -12654,7 +12699,7 @@ impl OxideGitApp {
                                                                     .text_size(px(FONT_XS))
                                                                     .text_color(rgb(p.text_pri))
                                                                     .whitespace_normal()
-                                                                    .child(format!("AI: {ai_exp}")),
+                                                                    .child(format!("AI: {}", strip_inline_md(&ai_exp))),
                                                             )
                                                         }),
                                                 )

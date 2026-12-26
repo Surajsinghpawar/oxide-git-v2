@@ -96,6 +96,7 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
     ActionSpec { id: "hist_undo_tl", category: ToolCategory::History, label: "Undo Timeline…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_time_machine", category: ToolCategory::History, label: "Git Time Machine (Rescue)…", shortcut: "", icon: "icons/history.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_export_html", category: ToolCategory::History, label: "Export Commit as HTML Diff…", shortcut: "", icon: "icons/download.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_suggest_commit", category: ToolCategory::History, label: "AI: Generate Commit Message", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "ai_review_staged", category: ToolCategory::History, label: "AI: Review Staged Changes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "ai_explain_diff", category: ToolCategory::History, label: "AI: Explain Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "ai_explain_commit", category: ToolCategory::History, label: "AI: Explain Selected Commit…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
