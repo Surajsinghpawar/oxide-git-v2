@@ -1,0 +1,978 @@
+//! Pluggable, zero-bloat AI assistant core for OxideGit.
+//!
+//! Uses ONE OpenAI-compatible `/chat/completions` adapter (covering GitHub Models,
+//! OpenAI/ChatGPT, Google Gemini's OpenAI endpoint, Ollama, LM Studio, OpenRouter,
+//! Groq, Azure, vLLM, and corporate gateways) plus a tiny native Anthropic Claude
+//! `/v1/messages` adapter. API keys live exclusively in Windows Credential Manager.
+
+use crate::accounts::{delete_named_secret, read_named_secret, save_named_secret};
+use crate::github::current_network_options;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub const MAX_DIFF_PROMPT_CHARS: usize = 12_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AiProviderKind {
+    #[default]
+    Off,
+    GitHubModels,
+    OpenAi,
+    Gemini,
+    Claude,
+    Ollama,
+    LmStudio,
+    CustomOpenAi,
+}
+
+impl AiProviderKind {
+    pub const ALL: &'static [AiProviderKind] = &[
+        Self::Off,
+        Self::GitHubModels,
+        Self::OpenAi,
+        Self::Gemini,
+        Self::Claude,
+        Self::Ollama,
+        Self::LmStudio,
+        Self::CustomOpenAi,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::GitHubModels => "GitHub Models",
+            Self::OpenAi => "OpenAI",
+            Self::Gemini => "Google Gemini",
+            Self::Claude => "Anthropic Claude",
+            Self::Ollama => "Ollama (local)",
+            Self::LmStudio => "LM Studio (local)",
+            Self::CustomOpenAi => "Custom OpenAI-compatible",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::GitHubModels => "GitHub",
+            Self::OpenAi => "OpenAI",
+            Self::Gemini => "Gemini",
+            Self::Claude => "Claude",
+            Self::Ollama => "Ollama",
+            Self::LmStudio => "LM Studio",
+            Self::CustomOpenAi => "Custom",
+        }
+    }
+
+    pub const fn key_id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::GitHubModels => "github-models",
+            Self::OpenAi => "openai",
+            Self::Gemini => "gemini",
+            Self::Claude => "claude",
+            Self::Ollama => "ollama",
+            Self::LmStudio => "lmstudio",
+            Self::CustomOpenAi => "custom",
+        }
+    }
+
+    pub const fn default_endpoint(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::GitHubModels => "https://models.inference.ai.azure.com/chat/completions",
+            Self::OpenAi => "https://api.openai.com/v1/chat/completions",
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+            Self::Claude => "https://api.anthropic.com/v1/messages",
+            Self::Ollama => "http://localhost:11434/v1/chat/completions",
+            Self::LmStudio => "http://localhost:1234/v1/chat/completions",
+            Self::CustomOpenAi => "",
+        }
+    }
+
+    pub const fn default_fast_model(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::GitHubModels => "gpt-4o-mini",
+            Self::OpenAi => "gpt-4o-mini",
+            Self::Gemini => "gemini-2.5-flash",
+            Self::Claude => "claude-3-5-haiku-latest",
+            Self::Ollama => "llama3.2",
+            Self::LmStudio => "local-model",
+            Self::CustomOpenAi => "gpt-4o-mini",
+        }
+    }
+
+    pub const fn default_smart_model(self) -> &'static str {
+        match self {
+            Self::Off => "",
+            Self::GitHubModels => "gpt-4o",
+            Self::OpenAi => "gpt-4o",
+            Self::Gemini => "gemini-2.5-pro",
+            Self::Claude => "claude-sonnet-4-20250514",
+            Self::Ollama => "qwen2.5-coder:14b",
+            Self::LmStudio => "local-model",
+            Self::CustomOpenAi => "gpt-4o",
+        }
+    }
+
+    pub const fn is_local(self) -> bool {
+        matches!(self, Self::Ollama | Self::LmStudio)
+    }
+
+    pub const fn uses_github_token(self) -> bool {
+        matches!(self, Self::GitHubModels)
+    }
+
+    pub const fn needs_api_key(self) -> bool {
+        matches!(self, Self::OpenAi | Self::Gemini | Self::Claude | Self::CustomOpenAi)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub provider: AiProviderKind,
+    /// Optional endpoint override (full `/chat/completions` URL or base URL ending in `/v1`).
+    pub base_url: String,
+    pub fast_model: String,
+    pub smart_model: String,
+    /// Redact common API keys, tokens, private keys, and `.env` secrets before sending.
+    pub redact_secrets: bool,
+    /// Per-repository privacy list where cloud AI providers are blocked.
+    pub local_only_repos: Vec<String>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider: AiProviderKind::Off,
+            base_url: String::new(),
+            fast_model: String::new(),
+            smart_model: String::new(),
+            redact_secrets: true,
+            local_only_repos: Vec::new(),
+        }
+    }
+}
+
+impl AiConfig {
+    pub fn is_enabled(&self) -> bool {
+        self.provider != AiProviderKind::Off
+    }
+
+    pub fn effective_endpoint(&self) -> String {
+        let custom = self.base_url.trim().trim_end_matches('/');
+        if custom.is_empty() {
+            return self.provider.default_endpoint().to_string();
+        }
+        if self.provider == AiProviderKind::Claude {
+            if custom.ends_with("/messages") {
+                custom.to_string()
+            } else {
+                format!("{custom}/v1/messages")
+            }
+        } else if custom.ends_with("/chat/completions") {
+            custom.to_string()
+        } else if custom.ends_with("/v1") || custom.ends_with("/openai") {
+            format!("{custom}/chat/completions")
+        } else {
+            format!("{custom}/v1/chat/completions")
+        }
+    }
+
+    pub fn effective_model(&self, smart: bool) -> String {
+        let chosen = if smart {
+            self.smart_model.trim()
+        } else {
+            self.fast_model.trim()
+        };
+        if !chosen.is_empty() {
+            chosen.to_string()
+        } else if smart {
+            self.provider.default_smart_model().to_string()
+        } else {
+            self.provider.default_fast_model().to_string()
+        }
+    }
+
+    pub fn is_repo_cloud_blocked(&self, repo_key: &str) -> bool {
+        let norm = repo_key.trim().to_ascii_lowercase().replace('\\', "/");
+        !norm.is_empty()
+            && self
+                .local_only_repos
+                .iter()
+                .any(|r| r.trim().to_ascii_lowercase().replace('\\', "/") == norm)
+    }
+
+    pub fn check_repo_allowed(&self, repo_key: Option<&str>) -> Result<(), String> {
+        if !self.is_enabled() {
+            return Err("AI assistant is off — enable a provider in Settings → AI.".to_string());
+        }
+        if !self.provider.is_local() {
+            if let Some(rk) = repo_key {
+                if self.is_repo_cloud_blocked(rk) {
+                    return Err(
+                        "Cloud AI is blocked for this repository (privacy setting in Settings → AI). Switch to Ollama/LM Studio or allow cloud AI for this repo.".to_string(),
+                    );
+                }
+            }
+        }
+        if self.effective_endpoint().is_empty() {
+            return Err("Set an endpoint URL for the selected AI provider in Settings → AI.".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiReply {
+    pub text: String,
+    pub model: String,
+    pub elapsed_ms: u128,
+    pub redacted_count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalAiProbe {
+    pub kind: AiProviderKind,
+    pub endpoint: String,
+    pub models: Vec<String>,
+}
+
+fn secret_target(kind: AiProviderKind) -> String {
+    format!("oxide-git-ai:{}", kind.key_id())
+}
+
+pub fn save_provider_key(kind: AiProviderKind, key: &str) -> Result<(), String> {
+    let trimmed = key.trim();
+    if trimmed.is_empty() {
+        return delete_provider_key(kind);
+    }
+    save_named_secret(&secret_target(kind), trimmed)
+}
+
+pub fn read_provider_key(kind: AiProviderKind) -> Option<String> {
+    read_named_secret(&secret_target(kind)).filter(|s| !s.trim().is_empty())
+}
+
+pub fn delete_provider_key(kind: AiProviderKind) -> Result<(), String> {
+    let _ = delete_named_secret(&secret_target(kind));
+    Ok(())
+}
+
+pub fn has_provider_key(kind: AiProviderKind) -> bool {
+    read_provider_key(kind).is_some()
+}
+
+/// Resolves the bearer/API token for `kind`, preferring a dedicated saved AI key and
+/// falling back to the user's signed-in GitHub token for `GitHubModels`.
+pub fn resolve_auth_token(kind: AiProviderKind, github_token: Option<&str>) -> Option<String> {
+    if let Some(k) = read_provider_key(kind) {
+        return Some(k);
+    }
+    if kind.uses_github_token() {
+        return github_token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+    }
+    None
+}
+
+// ============================================================================
+// PRIVACY: SECRET REDACTION & DIFF COMPRESSION
+// ============================================================================
+
+const SECRET_PREFIXES: &[&str] = &[
+    "github_pat_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "sk-ant-",
+    "sk-proj-",
+    "sk-",
+    "AIza",
+    "AKIA",
+    "xoxb-",
+    "xoxp-",
+];
+
+fn redact_token_prefixes(line: &str, count: &mut usize) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    'outer: while !rest.is_empty() {
+        let mut earliest: Option<(usize, &str)> = None;
+        for &pfx in SECRET_PREFIXES {
+            if let Some(pos) = rest.find(pfx) {
+                match earliest {
+                    None => earliest = Some((pos, pfx)),
+                    Some((best, _)) if pos < best => earliest = Some((pos, pfx)),
+                    _ => {}
+                }
+            }
+        }
+        let Some((pos, pfx)) = earliest else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + pfx.len()..];
+        let tok_len = after
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-')
+            .count();
+        if tok_len >= 12 {
+            out.push_str(pfx);
+            out.push_str("[REDACTED]");
+            *count += 1;
+            rest = &after[tok_len..];
+        } else {
+            out.push_str(pfx);
+            rest = after;
+            continue 'outer;
+        }
+    }
+    out
+}
+
+fn is_sensitive_assignment_line(trimmed: &str) -> bool {
+    let body = trimmed
+        .strip_prefix('+')
+        .or_else(|| trimmed.strip_prefix('-'))
+        .unwrap_or(trimmed)
+        .trim_start();
+    let Some((lhs, rhs)) = body.split_once('=').or_else(|| body.split_once(':')) else {
+        return false;
+    };
+    let key = lhs.trim().to_ascii_uppercase();
+    let val = rhs.trim().trim_matches(|c| c == '"' || c == '\'' || c == ',');
+    if val.len() < 6 || val.starts_with('[') || val.starts_with("env(") || val.starts_with('$') {
+        return false;
+    }
+    let sensitive_names = [
+        "PASSWORD",
+        "PASSWD",
+        "SECRET",
+        "API_KEY",
+        "APIKEY",
+        "ACCESS_KEY",
+        "PRIVATE_KEY",
+        "AUTH_TOKEN",
+        "ACCESS_TOKEN",
+        "CLIENT_SECRET",
+    ];
+    sensitive_names.iter().any(|name| key.ends_with(name))
+}
+
+/// Redacts common credentials, private keys, and `.env`-style secret assignments.
+pub fn redact_secrets(input: &str) -> (String, usize) {
+    let mut out = String::with_capacity(input.len());
+    let mut count = 0usize;
+    let mut in_private_key = false;
+
+    for (i, line) in input.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let check = line
+            .strip_prefix('+')
+            .or_else(|| line.strip_prefix('-'))
+            .unwrap_or(line);
+        if check.contains("PRIVATE KEY-----") {
+            if check.contains("BEGIN ") {
+                in_private_key = true;
+                count += 1;
+                out.push_str("[REDACTED PRIVATE KEY]");
+                continue;
+            } else if check.contains("END ") {
+                in_private_key = false;
+                continue;
+            }
+        }
+        if in_private_key {
+            continue;
+        }
+        if is_sensitive_assignment_line(line) {
+            if let Some(pos) = line.find(['=', ':']) {
+                out.push_str(&line[..=pos]);
+                out.push_str(" [REDACTED]");
+                count += 1;
+                continue;
+            }
+        }
+        out.push_str(&redact_token_prefixes(line, &mut count));
+    }
+    (out, count)
+}
+
+fn is_noisy_diff_path(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    low.ends_with("cargo.lock")
+        || low.ends_with("package-lock.json")
+        || low.ends_with("yarn.lock")
+        || low.ends_with("pnpm-lock.yaml")
+        || low.ends_with(".min.js")
+        || low.ends_with(".min.css")
+        || low.ends_with(".svg")
+        || low.ends_with(".map")
+}
+
+/// Compresses a unified diff for LLM prompts by omitting lockfile/minified bodies
+/// and capping total length on a clean line boundary.
+pub fn compress_diff_for_prompt(diff: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut skip_file = false;
+    let mut truncated = false;
+
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git ") {
+            let file_part = rest.split_whitespace().last().unwrap_or("");
+            skip_file = is_noisy_diff_path(file_part);
+            let header = if skip_file {
+                format!("{line}\n[omitted generated/lockfile body]\n")
+            } else {
+                format!("{line}\n")
+            };
+            if out.len() + header.len() > max_chars {
+                truncated = true;
+                break;
+            }
+            out.push_str(&header);
+            continue;
+        }
+        if skip_file {
+            continue;
+        }
+        if out.len() + line.len() + 1 > max_chars {
+            truncated = true;
+            break;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    if truncated {
+        out.push_str("... [diff truncated to fit token budget]\n");
+    }
+    out
+}
+
+// ============================================================================
+// PROMPT BUILDERS & RESPONSE PARSERS
+// ============================================================================
+
+pub fn build_commit_message_prompt(
+    staged_paths: &[String],
+    staged_diff: &str,
+    recent_subjects: &[String],
+    branch_name: &str,
+) -> (String, String) {
+    let sys = "You write crisp Git commit messages. Return ONLY plain text: line 1 is a single subject under 72 chars matching the repository's style (Conventional Commits if used). Optionally add a blank line and 1-3 short '- ' bullet points explaining why. No quotes, no markdown code fences.";
+    let files = staged_paths.iter().take(30).cloned().collect::<Vec<_>>().join("\n");
+    let recent = recent_subjects.iter().take(8).cloned().collect::<Vec<_>>().join("\n");
+    let diff = compress_diff_for_prompt(staged_diff, MAX_DIFF_PROMPT_CHARS);
+    let user = format!(
+        "Branch: {branch_name}\n\nRecent commit subjects:\n{recent}\n\nStaged files:\n{files}\n\nStaged diff:\n{diff}"
+    );
+    (sys.to_string(), user)
+}
+
+pub fn build_pr_draft_prompt(
+    head_ref: &str,
+    base_ref: &str,
+    commit_subjects: &[String],
+    changed_files: &[String],
+    diff_excerpt: &str,
+) -> (String, String) {
+    let sys = "You write clear GitHub pull request titles and descriptions. Respond strictly in this format:\nTITLE: <concise PR title under 72 chars>\nBODY:\n## Summary\n- <bullet>\n\n## Test plan\n- <check>";
+    let commits = commit_subjects.iter().take(20).cloned().collect::<Vec<_>>().join("\n");
+    let files = changed_files.iter().take(40).cloned().collect::<Vec<_>>().join("\n");
+    let diff = compress_diff_for_prompt(diff_excerpt, MAX_DIFF_PROMPT_CHARS);
+    let user = format!(
+        "Branches: {head_ref} -> {base_ref}\n\nCommits:\n{commits}\n\nChanged files:\n{files}\n\nDiff excerpt:\n{diff}"
+    );
+    (sys.to_string(), user)
+}
+
+pub fn build_conflict_merge_prompt(
+    file_path: &str,
+    ours_label: &str,
+    theirs_label: &str,
+    ours: &str,
+    base: &str,
+    theirs: &str,
+) -> (String, String) {
+    let sys = "You resolve a single Git merge conflict block. Return ONLY the final merged code lines with NO conflict markers (<<<<<<<, =======, >>>>>>>), NO explanation, and NO markdown code fences. Preserve both sides' intent when they do not contradict.";
+    let mut user = format!(
+        "File: {file_path}\n\n=== YOURS ({ours_label}) ===\n{ours}\n"
+    );
+    if !base.trim().is_empty() {
+        user.push_str(&format!("\n=== BASE ===\n{base}\n"));
+    }
+    user.push_str(&format!("\n=== INCOMING ({theirs_label}) ===\n{theirs}\n"));
+    (sys.to_string(), user)
+}
+
+pub fn build_conflict_explain_prompt(
+    file_path: &str,
+    ours_label: &str,
+    theirs_label: &str,
+    ours: &str,
+    base: &str,
+    theirs: &str,
+) -> (String, String) {
+    let sys = "Explain this Git merge conflict in 2-3 short, plain-English sentences for a developer. Say what Yours changed, what Incoming changed, and recommend Yours, Incoming, or Both.";
+    let mut user = format!(
+        "File: {file_path}\n\nYours ({ours_label}):\n{ours}\n"
+    );
+    if !base.trim().is_empty() {
+        user.push_str(&format!("\nBase:\n{base}\n"));
+    }
+    user.push_str(&format!("\nIncoming ({theirs_label}):\n{theirs}\n"));
+    (sys.to_string(), user)
+}
+
+/// Removes outer ```lang ... ``` markdown fences if a model wraps its output.
+pub fn strip_code_fences(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some(rest) = t.strip_prefix("```") {
+        let after_lang = rest.find('\n').map(|i| &rest[i + 1..]).unwrap_or(rest);
+        if let Some(inner) = after_lang.strip_suffix("```") {
+            return inner.trim_end_matches(['\r', '\n']).to_string();
+        }
+    }
+    t.to_string()
+}
+
+pub fn parse_commit_suggestion(raw: &str) -> (String, String) {
+    let cleaned = strip_code_fences(raw);
+    let mut lines = cleaned.lines();
+    let summary = lines.next().unwrap_or("").trim().trim_matches('"').to_string();
+    let rest: Vec<&str> = lines.skip_while(|l| l.trim().is_empty()).collect();
+    let body = rest.join("\n").trim().to_string();
+    (summary, body)
+}
+
+pub fn parse_pr_draft(raw: &str) -> (String, String) {
+    let cleaned = strip_code_fences(raw);
+    let mut title = String::new();
+    let mut body_lines = Vec::new();
+    let mut in_body = false;
+
+    for line in cleaned.lines() {
+        let t = line.trim();
+        if !in_body {
+            if let Some(rest) = t.strip_prefix("TITLE:") {
+                title = rest.trim().to_string();
+                continue;
+            }
+            if t == "BODY:" || t.starts_with("BODY:") {
+                in_body = true;
+                let after = t.strip_prefix("BODY:").unwrap_or("").trim();
+                if !after.is_empty() {
+                    body_lines.push(after.to_string());
+                }
+                continue;
+            }
+        } else {
+            body_lines.push(line.to_string());
+        }
+    }
+    if title.is_empty() {
+        let (s, b) = parse_commit_suggestion(&cleaned);
+        return (s, b);
+    }
+    (title, body_lines.join("\n").trim().to_string())
+}
+
+pub fn parse_openai_response(body: &str) -> Result<String, String> {
+    let v: Value = serde_json::from_str(body)
+        .map_err(|e| format!("Invalid AI response JSON: {e}"))?;
+    if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+        return Err(err.to_string());
+    }
+    v.get("choices")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("message"))
+        .and_then(|m| m.get("content"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "AI response did not include message content.".to_string())
+}
+
+pub fn parse_claude_response(body: &str) -> Result<String, String> {
+    let v: Value = serde_json::from_str(body)
+        .map_err(|e| format!("Invalid Claude response JSON: {e}"))?;
+    if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+        return Err(err.to_string());
+    }
+    v.get("content")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("text"))
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "Claude response did not include text content.".to_string())
+}
+
+// ============================================================================
+// HTTP EXECUTION (REUSES SYSTEM curl.exe + PROXY / CA BUNDLE)
+// ============================================================================
+
+fn escape_curl_val(s: &str) -> String {
+    s.replace(['\r', '\n'], "")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+fn curl_post_json(
+    url: &str,
+    headers: &[(&str, &str)],
+    json_body: &str,
+    timeout_secs: u64,
+) -> Result<(u16, String), String> {
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cfg = format!(
+        "url = \"{}\"\nrequest = \"POST\"\nsilent\nshow-error\nlocation\nconnect-timeout = 10\nmax-time = {timeout_secs}\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\n",
+        escape_curl_val(url)
+    );
+    let (proxy, ca) = current_network_options();
+    if !proxy.is_empty() {
+        cfg.push_str(&format!("proxy = \"{}\"\n", escape_curl_val(&proxy)));
+    }
+    if !ca.is_empty() {
+        cfg.push_str(&format!("cacert = \"{}\"\n", escape_curl_val(&ca.replace('\\', "/"))));
+    }
+    for (k, v) in headers {
+        cfg.push_str(&format!("header = \"{k}: {}\"\n", escape_curl_val(v)));
+    }
+
+    let tmp_body = std::env::temp_dir().join(format!(
+        "oxide-ai-body-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp_body, json_body).map_err(|e| e.to_string())?;
+    cfg.push_str(&format!(
+        "data-binary = \"@{}\"\n",
+        tmp_body.to_string_lossy().replace('\\', "/")
+    ));
+
+    let mut cmd = Command::new(curl_bin);
+    cmd.args(["--config", "-", "--write-out", "\n%{http_code}"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+
+    let res = (|| -> Result<(u16, String), String> {
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed invoking {curl_bin}: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(cfg.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let raw = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if raw.is_empty() {
+                "AI request failed (check endpoint, network, or local server).".to_string()
+            } else {
+                raw
+            });
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        let (body, code_str) = stdout.rsplit_once('\n').unwrap_or((&stdout, "0"));
+        let code: u16 = code_str.trim().parse().unwrap_or(0);
+        Ok((code, body.to_string()))
+    })();
+    let _ = std::fs::remove_file(&tmp_body);
+    res
+}
+
+fn curl_get_fast(url: &str) -> Option<String> {
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cmd = Command::new(curl_bin);
+    cmd.args([
+        "--silent",
+        "--connect-timeout",
+        "1",
+        "--max-time",
+        "2",
+        url,
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::null());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
+    }
+}
+
+/// Probes `localhost:11434` (Ollama) and `localhost:1234` (LM Studio) quickly.
+pub fn detect_local_providers() -> Vec<LocalAiProbe> {
+    let mut found = Vec::new();
+    if let Some(raw) = curl_get_fast("http://localhost:11434/api/tags") {
+        let models = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("models")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+                    .into()
+            })
+            .unwrap_or_default();
+        found.push(LocalAiProbe {
+            kind: AiProviderKind::Ollama,
+            endpoint: AiProviderKind::Ollama.default_endpoint().to_string(),
+            models,
+        });
+    }
+    if let Some(raw) = curl_get_fast("http://localhost:1234/v1/models") {
+        let models = serde_json::from_str::<Value>(&raw)
+            .ok()
+            .and_then(|v| {
+                v.get("data")?
+                    .as_array()?
+                    .iter()
+                    .filter_map(|m| m.get("id").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+                    .into()
+            })
+            .unwrap_or_default();
+        found.push(LocalAiProbe {
+            kind: AiProviderKind::LmStudio,
+            endpoint: AiProviderKind::LmStudio.default_endpoint().to_string(),
+            models,
+        });
+    }
+    found
+}
+
+pub fn invoke_ai_chat(
+    cfg: &AiConfig,
+    auth_token: Option<&str>,
+    repo_key: Option<&str>,
+    use_smart_model: bool,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<AiReply, String> {
+    cfg.check_repo_allowed(repo_key)?;
+    let endpoint = cfg.effective_endpoint();
+    let model = cfg.effective_model(use_smart_model);
+    if model.is_empty() {
+        return Err("Set a model name in Settings → AI.".to_string());
+    }
+    if cfg.provider.needs_api_key() && auth_token.is_none_or(|t| t.trim().is_empty()) {
+        return Err(format!(
+            "Add an API key for {} in Settings → AI.",
+            cfg.provider.label()
+        ));
+    }
+    if cfg.provider.uses_github_token() && auth_token.is_none_or(|t| t.trim().is_empty()) {
+        return Err(
+            "Sign in to GitHub (or add a GitHub Models key in Settings → AI) to use GitHub Models.".to_string(),
+        );
+    }
+
+    let (safe_user, redacted_count) = if cfg.redact_secrets && !cfg.provider.is_local() {
+        redact_secrets(user_prompt)
+    } else {
+        (user_prompt.to_string(), 0)
+    };
+
+    let t0 = Instant::now();
+    let (code, raw_body, text_res) = if cfg.provider == AiProviderKind::Claude {
+        let key = auth_token.unwrap_or_default();
+        let body = json!({
+            "model": model,
+            "max_tokens": 1024,
+            "system": system_prompt,
+            "messages": [{"role": "user", "content": safe_user}],
+        })
+        .to_string();
+        let headers = [("x-api-key", key), ("anthropic-version", "2023-06-01")];
+        let (c, b) = curl_post_json(&endpoint, &headers, &body, 45)?;
+        let parsed = if (200..300).contains(&c) {
+            parse_claude_response(&b)
+        } else {
+            Err(parse_claude_response(&b).err().unwrap_or_else(|| format!("HTTP {c}")))
+        };
+        (c, b, parsed)
+    } else {
+        let body = json!({
+            "model": model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": safe_user}
+            ],
+        })
+        .to_string();
+        let auth_hdr = auth_token
+            .filter(|t| !t.trim().is_empty())
+            .map(|t| format!("Bearer {}", t.trim()));
+        let mut headers = Vec::new();
+        if let Some(ref ah) = auth_hdr {
+            headers.push(("Authorization", ah.as_str()));
+        }
+        let (c, b) = curl_post_json(&endpoint, &headers, &body, 45)?;
+        let parsed = if (200..300).contains(&c) {
+            parse_openai_response(&b)
+        } else {
+            Err(parse_openai_response(&b).err().unwrap_or_else(|| format!("HTTP {c}")))
+        };
+        (c, b, parsed)
+    };
+
+    let elapsed_ms = t0.elapsed().as_millis();
+    match text_res {
+        Ok(text) => Ok(AiReply {
+            text,
+            model,
+            elapsed_ms,
+            redacted_count,
+        }),
+        Err(msg) => {
+            let short_hint = match code {
+                401 => "Unauthorized — check your API key or GitHub token.",
+                403 => "Access denied — verify model access or token scopes.",
+                404 => "Endpoint or model not found — check Base URL and model name.",
+                429 => "Rate limit reached — wait a moment or switch to a smaller model.",
+                _ => "",
+            };
+            let _ = raw_body;
+            if short_hint.is_empty() {
+                Err(format!("{} error: {msg}", cfg.provider.label()))
+            } else {
+                Err(format!("{} HTTP {code}: {short_hint} ({msg})", cfg.provider.label()))
+            }
+        }
+    }
+}
+
+pub fn test_connection(cfg: &AiConfig, auth_token: Option<&str>) -> Result<String, String> {
+    let reply = invoke_ai_chat(
+        cfg,
+        auth_token,
+        None,
+        false,
+        "Reply with the single word OK.",
+        "Ping",
+    )?;
+    Ok(format!(
+        "Connected to {} ({}) in {} ms — replied: {}",
+        cfg.provider.label(),
+        reply.model,
+        reply.elapsed_ms,
+        reply.text.trim().chars().take(40).collect::<String>()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_tokens_private_keys_and_env_assignments() {
+        let sample = concat!(
+            "+const gh = \"ghp_1234567890abcdefghijklmnop\";\n",
+            "+const oa = \"sk-proj-abcdefghijklmnopqrstuvwxyz1234\";\n",
+            "+PASSWORD=supersecretvalue123\n",
+            "+-----BEGIN RSA PRIVATE KEY-----\n",
+            "+MIIEowIBAAKCAQEA\n",
+            "+-----END RSA PRIVATE KEY-----\n",
+            "+let normal = 42;\n"
+        );
+        let (redacted, n) = redact_secrets(sample);
+        assert!(n >= 4, "expected >=4 redactions, got {n}");
+        assert!(!redacted.contains("1234567890abcdefghijklmnop"));
+        assert!(!redacted.contains("abcdefghijklmnopqrstuvwxyz1234"));
+        assert!(!redacted.contains("supersecretvalue123"));
+        assert!(!redacted.contains("MIIEowIBAAKCAQEA"));
+        assert!(redacted.contains("let normal = 42;"));
+    }
+
+    #[test]
+    fn compresses_lockfiles_and_truncates_cleanly() {
+        let diff = "diff --git a/Cargo.lock b/Cargo.lock\n+huge-lock-line-1\n+huge-lock-line-2\ndiff --git a/src/lib.rs b/src/lib.rs\n+pub fn ok() {}\n";
+        let out = compress_diff_for_prompt(diff, 200);
+        assert!(out.contains("Cargo.lock"));
+        assert!(out.contains("omitted generated/lockfile body"));
+        assert!(!out.contains("huge-lock-line-1"));
+        assert!(out.contains("pub fn ok() {}"));
+
+        let big = format!("diff --git a/a.rs b/a.rs\n{}", "+line\n".repeat(200));
+        let capped = compress_diff_for_prompt(&big, 80);
+        assert!(capped.contains("truncated"));
+    }
+
+    #[test]
+    fn resolves_endpoints_and_parses_responses() {
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::Ollama,
+            base_url: "http://localhost:11434".to_string(),
+            ..AiConfig::default()
+        };
+        assert_eq!(
+            cfg.effective_endpoint(),
+            "http://localhost:11434/v1/chat/completions"
+        );
+        cfg.base_url = "https://openrouter.ai/api/v1".to_string();
+        cfg.provider = AiProviderKind::CustomOpenAi;
+        assert_eq!(
+            cfg.effective_endpoint(),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+
+        let oa = r#"{"choices":[{"message":{"content":"feat: add ai helper\n\n- wires core"}}]}"#;
+        let msg = parse_openai_response(oa).unwrap();
+        let (sum, body) = parse_commit_suggestion(&msg);
+        assert_eq!(sum, "feat: add ai helper");
+        assert_eq!(body, "- wires core");
+
+        let cl = r#"{"content":[{"type":"text","text":"```rust\nfn x() {}\n```"}]}"#;
+        assert_eq!(strip_code_fences(&parse_claude_response(cl).unwrap()), "fn x() {}");
+    }
+
+    #[test]
+    fn parses_pr_draft_and_blocks_cloud_repos() {
+        let raw = "TITLE: feat(ai): add pluggable AI assistant\nBODY:\n## Summary\n- One adapter\n\n## Test plan\n- cargo test";
+        let (t, b) = parse_pr_draft(raw);
+        assert_eq!(t, "feat(ai): add pluggable AI assistant");
+        assert!(b.contains("## Summary"));
+        assert!(b.contains("## Test plan"));
+
+        let cfg = AiConfig {
+            provider: AiProviderKind::OpenAi,
+            local_only_repos: vec![r"F:\Work\secret-repo".to_string()],
+            ..AiConfig::default()
+        };
+        assert!(cfg.check_repo_allowed(Some("f:/work/secret-repo")).is_err());
+        assert!(cfg.check_repo_allowed(Some("f:/personal/demo")).is_ok());
+
+        let local_cfg = AiConfig {
+            provider: AiProviderKind::Ollama,
+            local_only_repos: vec![r"F:\Work\secret-repo".to_string()],
+            ..AiConfig::default()
+        };
+        assert!(local_cfg.check_repo_allowed(Some("f:/work/secret-repo")).is_ok());
+    }
+}

@@ -489,6 +489,15 @@ enum WorkerEvent {
     PrConversationLoaded(u64, Result<Vec<PrTimelineItem>, String>),
     PrCommitsLoaded(u64, Result<Vec<PrCommitItem>, String>),
     PrInlineCommentsLoaded(u64, Result<Vec<github::PrReviewComment>, String>),
+    AiCommitSuggested(Result<(String, String, oxide_core::AiReply), String>),
+    AiPrDrafted(Result<(String, String, oxide_core::AiReply), String>),
+    AiConflictDrafted {
+        block_idx: usize,
+        explain_only: bool,
+        result: Result<oxide_core::AiReply, String>,
+    },
+    AiSettingsTestDone(Result<String, String>),
+    AiLocalDetected(Vec<oxide_core::LocalAiProbe>),
     PrMetaLoaded {
         req_gen: u64,
         labels: Vec<String>,
@@ -1076,6 +1085,14 @@ pub struct OxideGitApp {
     settings_template_input: Entity<TextInput>,
     settings_proxy_input: Entity<TextInput>,
     settings_ca_input: Entity<TextInput>,
+    settings_ai_base_url_input: Entity<TextInput>,
+    settings_ai_fast_model_input: Entity<TextInput>,
+    settings_ai_smart_model_input: Entity<TextInput>,
+    settings_ai_key_input: Entity<TextInput>,
+    settings_ai_status_msg: Option<(bool, String)>,
+    ai_busy: bool,
+    ai_local_probes: Vec<oxide_core::LocalAiProbe>,
+    conflict_ai_explanation: Option<String>,
     settings_search_input: Entity<TextInput>,
     settings_protected_input: Entity<TextInput>,
     settings_category: SettingsCategory,
@@ -1244,6 +1261,10 @@ impl OxideGitApp {
         });
         let settings_proxy_input = cx.new(|cx| TextInput::new(cx, "http://proxy.corp:8080 (optional)", palette));
         let settings_ca_input = cx.new(|cx| TextInput::new(cx, "C:\\certs\\corp-ca.pem (optional)", palette));
+        let settings_ai_base_url_input = cx.new(|cx| TextInput::new(cx, "Optional override URL", palette));
+        let settings_ai_fast_model_input = cx.new(|cx| TextInput::new(cx, "Default fast model", palette));
+        let settings_ai_smart_model_input = cx.new(|cx| TextInput::new(cx, "Default smart model", palette));
+        let settings_ai_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (stored in Credential Manager)", palette).with_password(true));
         let settings_search_input = cx.new(|cx| TextInput::new(cx, "Search settings…", palette));
         let settings_protected_input = cx.new(|cx| TextInput::new(cx, "Add branch pattern (e.g. release/*)", palette));
         let device_client_id_input = cx.new(|cx| TextInput::new(cx, "OAuth App Client ID (optional)", palette));
@@ -1300,6 +1321,10 @@ impl OxideGitApp {
             &settings_terminal_input,
             &settings_proxy_input,
             &settings_ca_input,
+            &settings_ai_base_url_input,
+            &settings_ai_fast_model_input,
+            &settings_ai_smart_model_input,
+            &settings_ai_key_input,
         ] {
             cx.subscribe(inp, |this, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Changed(_) => cx.notify(),
@@ -1843,6 +1868,14 @@ impl OxideGitApp {
             settings_template_input,
             settings_proxy_input,
             settings_ca_input,
+            settings_ai_base_url_input,
+            settings_ai_fast_model_input,
+            settings_ai_smart_model_input,
+            settings_ai_key_input,
+            settings_ai_status_msg: None,
+            ai_busy: false,
+            ai_local_probes: Vec::new(),
+            conflict_ai_explanation: None,
             settings_search_input,
             settings_protected_input,
             settings_category: SettingsCategory::General,
@@ -2996,6 +3029,7 @@ impl OxideGitApp {
                                 self.timing.record("conflict_parse", "fs", ms, n, false, false, cf.path.clone());
                                 self.conflict_error = None;
                                 self.conflict_active_idx = 0;
+                                self.conflict_ai_explanation = None;
                                 self.conflict_choices = vec![ConflictBlockChoice::Unresolved; n];
                                 self.conflict_results = vec![String::new(); n];
                                 self.conflict_undo_stack.clear();
@@ -3135,6 +3169,94 @@ impl OxideGitApp {
                             self.pr_inline_comments = items;
                         }
                     }
+                }
+                WorkerEvent::AiCommitSuggested(res) => {
+                    self.ai_busy = false;
+                    match res {
+                        Ok((summary, body, reply)) => {
+                            if !summary.is_empty() {
+                                self.commit_summary_input.update(cx, |i, cx| i.set_value(summary, cx));
+                            }
+                            if !body.is_empty() {
+                                self.commit_desc_input.update(cx, |i, cx| i.set_value(body, cx));
+                            }
+                            self.save_current_draft(cx);
+                            let red = if reply.redacted_count > 0 {
+                                format!(" · {} secret(s) redacted", reply.redacted_count)
+                            } else {
+                                String::new()
+                            };
+                            self.set_toast(format!("Commit drafted by {} ({} ms){red}", reply.model, reply.elapsed_ms), false);
+                        }
+                        Err(e) => self.show_error(e),
+                    }
+                }
+                WorkerEvent::AiPrDrafted(res) => {
+                    self.ai_busy = false;
+                    match res {
+                        Ok((title, body, reply)) => {
+                            if !title.is_empty() {
+                                self.pr_create_title_input.update(cx, |i, cx| i.set_value(title, cx));
+                            }
+                            if !body.is_empty() {
+                                self.pr_create_body_input.update(cx, |i, cx| i.set_value(body, cx));
+                            }
+                            let red = if reply.redacted_count > 0 {
+                                format!(" · {} secret(s) redacted", reply.redacted_count)
+                            } else {
+                                String::new()
+                            };
+                            self.set_toast(format!("PR drafted by {} ({} ms){red}", reply.model, reply.elapsed_ms), false);
+                        }
+                        Err(e) => self.show_error(e),
+                    }
+                }
+                WorkerEvent::AiConflictDrafted { block_idx, explain_only, result } => {
+                    self.ai_busy = false;
+                    match result {
+                        Ok(reply) => {
+                            if explain_only {
+                                self.conflict_ai_explanation = Some(reply.text.trim().to_string());
+                                self.set_toast(format!("Explained conflict via {} ({} ms)", reply.model, reply.elapsed_ms), false);
+                            } else if block_idx < self.conflict_choices.len() {
+                                let merged = oxide_core::ai::strip_code_fences(&reply.text);
+                                if self.conflict_undo_stack.len() >= 64 {
+                                    self.conflict_undo_stack.remove(0);
+                                }
+                                self.conflict_undo_stack.push((
+                                    block_idx,
+                                    self.conflict_choices[block_idx],
+                                    self.conflict_results[block_idx].clone(),
+                                ));
+                                self.conflict_active_idx = block_idx;
+                                self.conflict_choices[block_idx] = ConflictBlockChoice::Manual;
+                                self.conflict_results[block_idx] = merged;
+                                if let (Some(repo), Some(cf)) = (self.repo_path.as_ref(), self.current_conflict.as_ref()) {
+                                    git_ops::save_conflict_draft(repo, &cf.path, &self.conflict_results.join("\n<<<OXIDE_BLK>>>\n"));
+                                }
+                                self.sync_result_input_from_active(cx);
+                                self.rebuild_file_items();
+                                self.set_toast(format!("Drafted merge via {} ({} ms) — review Result before Mark Resolved", reply.model, reply.elapsed_ms), false);
+                            }
+                        }
+                        Err(e) => self.show_error(e),
+                    }
+                }
+                WorkerEvent::AiSettingsTestDone(res) => {
+                    self.settings_ai_status_msg = match res {
+                        Ok(msg) => Some((true, msg)),
+                        Err(e) => Some((false, e)),
+                    };
+                }
+                WorkerEvent::AiLocalDetected(probes) => {
+                    let n = probes.len();
+                    self.ai_local_probes = probes;
+                    self.settings_ai_status_msg = if n == 0 {
+                        Some((false, "No local Ollama (11434) or LM Studio (1234) server detected.".to_string()))
+                    } else {
+                        let w = if n == 1 { "server" } else { "servers" };
+                        Some((true, format!("Detected {n} local AI {w} — click Use below.")))
+                    };
                 }
                 WorkerEvent::PrMetaLoaded { req_gen, labels, reviewers, assignees } => {
                     if req_gen == self.pr_files_req_gen.load(Ordering::Relaxed) {
@@ -3876,6 +3998,7 @@ impl OxideGitApp {
         let next = (self.conflict_active_idx as isize + delta).clamp(0, max_i) as usize;
         if next != self.conflict_active_idx {
             self.conflict_active_idx = next;
+            self.conflict_ai_explanation = None;
             self.sync_result_input_from_active(cx);
             cx.notify();
         }
@@ -5654,6 +5777,14 @@ impl OxideGitApp {
         let ca_val = self.config.ca_bundle_path.clone();
         self.settings_proxy_input.update(cx, |i, cx| i.set_value(px_val, cx));
         self.settings_ca_input.update(cx, |i, cx| i.set_value(ca_val, cx));
+        let ai_bu = self.config.ai.base_url.clone();
+        let ai_fm = self.config.ai.fast_model.clone();
+        let ai_sm = self.config.ai.smart_model.clone();
+        self.settings_ai_base_url_input.update(cx, |i, cx| i.set_value(ai_bu, cx));
+        self.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value(ai_fm, cx));
+        self.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value(ai_sm, cx));
+        self.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
+        self.settings_ai_status_msg = None;
         if let Some(ref repo) = self.repo_path {
             let (ln, le) = git_ops::get_local_identity(repo);
             self.repo_id_name_input.update(cx, |i, cx| i.set_value(ln, cx));
@@ -5667,6 +5798,159 @@ impl OxideGitApp {
         self.settings_confirm_reset_all = false;
         self.settings_net_test_msg = None;
         self.modal = Some(Modal::Settings);
+        cx.notify();
+    }
+
+    fn active_ai_auth_token(&self) -> Option<String> {
+        let gh_tok = self.active_auth().1;
+        oxide_core::ai::resolve_auth_token(self.config.ai.provider, gh_tok.as_deref())
+    }
+
+    fn do_ai_suggest_commit(&mut self, staged_paths: Vec<String>, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        if !self.config.ai.is_enabled() {
+            if let Some(msg) = oxide_core::service::suggest_commit_message(&staged_paths) {
+                self.commit_summary_input.update(cx, |i, cx| i.set_value(msg, cx));
+                self.save_current_draft(cx);
+                self.set_toast("Used local heuristic (enable AI in Settings → AI for smarter drafts)", false);
+            }
+            cx.notify();
+            return;
+        }
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let branch = self.status.branch.clone();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Drafting commit message with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let diff = git_ops::run_git(&repo, &["diff", "--cached", "--no-color"]).unwrap_or_default();
+            let recent: Vec<String> = git_ops::run_git(&repo, &["log", "-n", "8", "--format=%s"])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.to_string())
+                .collect();
+            let (sys, user) = oxide_core::ai::build_commit_message_prompt(&staged_paths, &diff, &recent, &branch);
+            let res = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), Some(&repo_key), false, &sys, &user)
+                .map(|reply| {
+                    let (summary, body) = oxide_core::ai::parse_commit_suggestion(&reply.text);
+                    (summary, body, reply)
+                });
+            let _ = tx.send(WorkerEvent::AiCommitSuggested(res));
+        });
+        cx.notify();
+    }
+
+    fn do_ai_draft_pr(&mut self, head_ref: String, base_ref: String, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Drafting PR description with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let base = if base_ref.trim().is_empty() { "main" } else { base_ref.trim() };
+            let range = format!("{base}..{head_ref}");
+            let three_dot = format!("{base}...{head_ref}");
+            let commits: Vec<String> = git_ops::run_git(&repo, &["log", &range, "--format=%s"])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.to_string())
+                .collect();
+            let files: Vec<String> = git_ops::run_git(&repo, &["diff", "--name-only", &three_dot])
+                .unwrap_or_default()
+                .lines()
+                .map(|l| l.to_string())
+                .collect();
+            let diff = git_ops::run_git(&repo, &["diff", "--no-color", &three_dot]).unwrap_or_default();
+            let (sys, user) = oxide_core::ai::build_pr_draft_prompt(&head_ref, base, &commits, &files, &diff);
+            let res = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), Some(&repo_key), false, &sys, &user)
+                .map(|reply| {
+                    let (title, body) = oxide_core::ai::parse_pr_draft(&reply.text);
+                    (title, body, reply)
+                });
+            let _ = tx.send(WorkerEvent::AiPrDrafted(res));
+        });
+        cx.notify();
+    }
+
+    fn do_ai_conflict_action(&mut self, explain_only: bool, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let Some(ref cf) = self.current_conflict else { return };
+        let idx = self.conflict_active_idx.min(cf.blocks.len().saturating_sub(1));
+        let Some(blk) = cf.blocks.get(idx) else { return };
+        let (sys, user) = if explain_only {
+            oxide_core::ai::build_conflict_explain_prompt(
+                &cf.path,
+                &git_ops::short_conflict_label(&blk.ours_label),
+                &git_ops::short_conflict_label(&blk.theirs_label),
+                &blk.ours,
+                &blk.base,
+                &blk.theirs,
+            )
+        } else {
+            oxide_core::ai::build_conflict_merge_prompt(
+                &cf.path,
+                &git_ops::short_conflict_label(&blk.ours_label),
+                &git_ops::short_conflict_label(&blk.theirs_label),
+                &blk.ours,
+                &blk.base,
+                &blk.theirs,
+            )
+        };
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(
+            if explain_only {
+                format!("Explaining conflict with {}…", cfg.provider.short_label())
+            } else {
+                format!("Drafting merge with {}…", cfg.provider.short_label())
+            },
+            false,
+        );
+        std::thread::spawn(move || {
+            let result = oxide_core::ai::invoke_ai_chat(
+                &cfg,
+                tok.as_deref(),
+                repo_key.as_deref(),
+                !explain_only,
+                &sys,
+                &user,
+            );
+            let _ = tx.send(WorkerEvent::AiConflictDrafted {
+                block_idx: idx,
+                explain_only,
+                result,
+            });
+        });
         cx.notify();
     }
 
@@ -7638,6 +7922,10 @@ impl OxideGitApp {
             &self.settings_terminal_input,
             &self.settings_proxy_input,
             &self.settings_ca_input,
+            &self.settings_ai_base_url_input,
+            &self.settings_ai_fast_model_input,
+            &self.settings_ai_smart_model_input,
+            &self.settings_ai_key_input,
             &self.remote_name_input,
             &self.remote_url_input,
             &self.acc_host_input,
@@ -10467,13 +10755,13 @@ impl OxideGitApp {
                                                         .text_color(rgb(p.accent))
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            if let Some(msg) = oxide_core::service::suggest_commit_message(&st_paths) {
-                                                                this.commit_summary_input.update(cx, |i, cx| i.set_value(msg, cx));
-                                                                this.save_current_draft(cx);
-                                                            }
-                                                            cx.notify();
+                                                            this.do_ai_suggest_commit(st_paths.clone(), cx);
                                                         }))
-                                                        .child("Suggest"),
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(4.0))
+                                                        .when(self.config.ai.is_enabled(), |dd| dd.child(icon("icons/sparkles.svg", 10.0, p.accent)))
+                                                        .child(if self.ai_busy { "Drafting…" } else { "Suggest" }),
                                                 )
                                             }),
                                     ),
@@ -11432,34 +11720,104 @@ impl OxideGitApp {
                                                                 .text_color(rgb(p.text_sec))
                                                                 .whitespace_normal()
                                                                 .child(diag.detail.clone()),
-                                                        ),
+                                                        )
+                                                        .when_some(self.conflict_ai_explanation.clone(), |dd, ai_exp| {
+                                                            dd.child(
+                                                                div()
+                                                                    .mt(px(4.0))
+                                                                    .px(px(8.0))
+                                                                    .py(px(5.0))
+                                                                    .rounded(px(R_SM))
+                                                                    .bg(rgb(p.bg_panel))
+                                                                    .border_1()
+                                                                    .border_color(rgb(p.border_subtle))
+                                                                    .text_size(px(FONT_XS))
+                                                                    .text_color(rgb(p.text_pri))
+                                                                    .whitespace_normal()
+                                                                    .child(format!("AI: {ai_exp}")),
+                                                            )
+                                                        }),
                                                 )
-                                                .when(rec_both, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .id("cf_diag_accept_both")
-                                                            .flex_shrink_0()
-                                                            .h(px(26.0))
-                                                            .px(px(10.0))
-                                                            .rounded(px(R_MD))
-                                                            .bg(rgb(p.bg_elevated))
-                                                            .border_1()
-                                                            .border_color(rgb(p.mod_fg))
-                                                            .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(5.0))
-                                                            .cursor_pointer()
-                                                            .text_size(px(FONT_XS))
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(rgb(p.mod_fg))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.apply_conflict_choice(ConflictBlockChoice::Both, cx);
-                                                            }))
-                                                            .child(icon("icons/sparkles.svg", 11.0, p.mod_fg))
-                                                            .child("Accept Both"),
-                                                    )
-                                                }),
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(5.0))
+                                                        .when(rec_both, |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .id("cf_diag_accept_both")
+                                                                    .flex_shrink_0()
+                                                                    .h(px(26.0))
+                                                                    .px(px(10.0))
+                                                                    .rounded(px(R_MD))
+                                                                    .bg(rgb(p.bg_elevated))
+                                                                    .border_1()
+                                                                    .border_color(rgb(p.mod_fg))
+                                                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(5.0))
+                                                                    .cursor_pointer()
+                                                                    .text_size(px(FONT_XS))
+                                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                                    .text_color(rgb(p.mod_fg))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.apply_conflict_choice(ConflictBlockChoice::Both, cx);
+                                                                    }))
+                                                                    .child(icon("icons/sparkles.svg", 11.0, p.mod_fg))
+                                                                    .child("Accept Both"),
+                                                            )
+                                                        })
+                                                        .when(self.config.ai.is_enabled(), |d| {
+                                                            d.child(
+                                                                div()
+                                                                    .id("cf_ai_explain")
+                                                                    .h(px(26.0))
+                                                                    .px(px(8.0))
+                                                                    .rounded(px(R_MD))
+                                                                    .bg(rgb(p.bg_elevated))
+                                                                    .border_1()
+                                                                    .border_color(rgb(p.border))
+                                                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(4.0))
+                                                                    .cursor_pointer()
+                                                                    .text_size(px(FONT_XS))
+                                                                    .text_color(rgb(p.text_pri))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.do_ai_conflict_action(true, cx);
+                                                                    }))
+                                                                    .child(icon("icons/info.svg", 11.0, p.accent))
+                                                                    .child("Explain"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .id("cf_ai_merge")
+                                                                    .h(px(26.0))
+                                                                    .px(px(8.0))
+                                                                    .rounded(px(R_MD))
+                                                                    .bg(rgb(p.accent_bg))
+                                                                    .border_1()
+                                                                    .border_color(rgb(p.accent))
+                                                                    .hover(|s| s.opacity(0.9))
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(4.0))
+                                                                    .cursor_pointer()
+                                                                    .text_size(px(FONT_XS))
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(rgb(p.accent))
+                                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                                        this.do_ai_conflict_action(false, cx);
+                                                                    }))
+                                                                    .child(icon("icons/sparkles.svg", 11.0, p.accent))
+                                                                    .child(if self.ai_busy { "Drafting…" } else { "Draft merge" }),
+                                                            )
+                                                        }),
+                                                ),
                                         )
                                         .into_any_element()
                                 } else {
@@ -21366,8 +21724,25 @@ impl OxideGitApp {
             }
             Modal::CreatePr { head_ref, draft } => {
                 let h_ok = head_ref.clone();
+                let h_ai = head_ref.clone();
                 dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create Pull Request"))
+                    .child(
+                        div().flex().items_center().justify_between().gap(px(8.0))
+                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create Pull Request"))
+                            .child(
+                                div().id("cpr_ai_draft")
+                                    .h(px(24.0)).px(px(8.0)).rounded(px(R_SM))
+                                    .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
+                                    .flex().items_center().gap(px(4.0)).cursor_pointer()
+                                    .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let base = this.pr_create_base_input.read(cx).value();
+                                        this.do_ai_draft_pr(h_ai.clone(), base.to_string(), cx);
+                                    }))
+                                    .child(icon("icons/sparkles.svg", 10.5, p.accent))
+                                    .child(if self.ai_busy { "Drafting…" } else { "Draft with AI" }),
+                            ),
+                    )
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!("From branch: {head_ref}")))
                     .child(div().flex().flex_col().gap(px(4.0))
                         .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Base branch"))

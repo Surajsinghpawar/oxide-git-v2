@@ -195,6 +195,14 @@ pub fn set_network_options(http_proxy: &str, ca_bundle_path: &str) {
     }
 }
 
+/// Returns the currently configured `(http_proxy, ca_bundle_path)` pair.
+pub fn current_network_options() -> (String, String) {
+    NET_OPTS
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 fn friendly_network_error(raw: &str) -> String {
     let low = raw.to_ascii_lowercase();
     if low.contains("timed out") || low.contains("operation timed out") || low.contains("(28)") {

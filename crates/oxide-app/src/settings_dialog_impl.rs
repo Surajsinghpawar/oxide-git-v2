@@ -782,6 +782,333 @@ impl OxideGitApp {
                     );
                 }
 
+                SettingsCategory::Ai => {
+                    use oxide_core::ai::{self, AiProviderKind};
+                    let prov = self.config.ai.provider;
+                    let has_key = ai::has_provider_key(prov);
+                    let has_gh = self.active_auth().1.is_some();
+
+                    let mut prov_row = div().flex().flex_wrap().gap(px(5.0)).max_w(px(360.0)).justify_end();
+                    for (ix, &kind) in AiProviderKind::ALL.iter().enumerate() {
+                        let active = prov == kind;
+                        prov_row = prov_row.child(
+                            div()
+                                .id(("s_ai_prov", ix))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(R_SM))
+                                .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                .border_1()
+                                .border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                .hover(|s| s.bg(rgb(if active { p.accent_bg } else { p.bg_hover })))
+                                .text_size(px(10.5))
+                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.config.ai.provider = kind;
+                                    this.config.ai.base_url.clear();
+                                    this.config.ai.fast_model.clear();
+                                    this.config.ai.smart_model.clear();
+                                    this.settings_ai_base_url_input.update(cx, |i, cx| i.set_value("", cx));
+                                    this.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value("", cx));
+                                    this.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value("", cx));
+                                    this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
+                                    this.settings_ai_status_msg = None;
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                }))
+                                .child(kind.short_label()),
+                        );
+                    }
+                    content = content.child(settings_row(
+                        "AI provider",
+                        "One OpenAI-compatible core covers GitHub Models, OpenAI, Gemini, Ollama, LM Studio, and custom gateways.",
+                        false,
+                        None,
+                        prov_row.into_any_element(),
+                        None,
+                        p,
+                    ));
+
+                    // Contextual note about authentication & privacy
+                    let info_txt = match prov {
+                        AiProviderKind::Off => "AI is off — zero network calls and zero overhead. Pick a provider above to enable commit, PR, and conflict drafting.".to_string(),
+                        AiProviderKind::GitHubModels if has_gh => "Ready to use your signed-in GitHub account token (or enter a dedicated key below).".to_string(),
+                        AiProviderKind::GitHubModels => "Sign in to GitHub in Accounts (or enter a GitHub token below) to use GitHub Models.".to_string(),
+                        AiProviderKind::Ollama | AiProviderKind::LmStudio => "Runs 100% locally on your machine — no API key needed and code never leaves your computer.".to_string(),
+                        _ if has_key => format!("API key saved in Windows Credential Manager for {}.", prov.label()),
+                        _ => format!("Enter an API key for {} below — stored securely in Windows Credential Manager.", prov.label()),
+                    };
+                    content = content.child(
+                        div()
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .rounded(px(R_MD))
+                            .bg(rgb(if prov.is_local() || (prov == AiProviderKind::GitHubModels && has_gh) || has_key {
+                                p.add_bg
+                            } else {
+                                p.bg_panel
+                            }))
+                            .border_1()
+                            .border_color(rgb(p.border_subtle))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .text_size(px(11.0))
+                            .text_color(rgb(p.text_sec))
+                            .child(icon("icons/info.svg", 12.5, if prov == AiProviderKind::Off { p.text_muted } else { p.accent }))
+                            .child(info_txt),
+                    );
+
+                    if prov != AiProviderKind::Off {
+                        if !prov.is_local() {
+                            let key_badge = if has_key { "Saved" } else if prov.uses_github_token() && has_gh { "Using GitHub" } else { "Not set" };
+                            content = content.child(settings_row(
+                                "API key",
+                                &format!("Stored in Windows Credential Manager ({key_badge}) — never written to config.json."),
+                                false,
+                                None,
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .w(px(330.0))
+                                    .child(div().flex_1().min_w_0().child(self.settings_ai_key_input.clone()))
+                                    .child(secondary_btn("s_ai_save_key", "Save", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                        let v = this.settings_ai_key_input.read(cx).value().to_string();
+                                        match ai::save_provider_key(prov, &v) {
+                                            Ok(()) => {
+                                                this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
+                                                let msg = if v.trim().is_empty() {
+                                                    "Removed saved API key.".to_string()
+                                                } else {
+                                                    format!("Saved {} API key in Windows Credential Manager.", prov.label())
+                                                };
+                                                this.settings_ai_status_msg = Some((true, msg));
+                                                this.settings_saved_at = Some(Instant::now());
+                                            }
+                                            Err(e) => this.settings_ai_status_msg = Some((false, e)),
+                                        }
+                                        cx.notify();
+                                    })))
+                                    .when(has_key, |d| {
+                                        d.child(secondary_btn("s_ai_clr_key", "Clear", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            let _ = ai::delete_provider_key(prov);
+                                            this.settings_ai_status_msg = Some((true, "Removed saved API key.".to_string()));
+                                            cx.notify();
+                                        })))
+                                    })
+                                    .into_any_element(),
+                                None,
+                                p,
+                            ));
+                        }
+
+                        content = content.child(settings_row(
+                            "Endpoint URL override",
+                            &format!("Leave blank for default: {}", if prov.default_endpoint().is_empty() { "required for custom" } else { prov.default_endpoint() }),
+                            false,
+                            None,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .w(px(330.0))
+                                .child(div().flex_1().child(self.settings_ai_base_url_input.clone()))
+                                .child(secondary_btn("s_ai_save_url", "Apply", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.base_url = this.settings_ai_base_url_input.read(cx).value().trim().to_string();
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    this.settings_ai_status_msg = Some((true, "Saved endpoint override.".to_string()));
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                            None,
+                            p,
+                        ));
+
+                        content = content.child(settings_row(
+                            "Fast model",
+                            &format!("Commit messages, PR drafts & explanations (default: {}).", prov.default_fast_model()),
+                            false,
+                            None,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .w(px(290.0))
+                                .child(div().flex_1().child(self.settings_ai_fast_model_input.clone()))
+                                .child(secondary_btn("s_ai_save_fast", "Apply", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.fast_model = this.settings_ai_fast_model_input.read(cx).value().trim().to_string();
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                            None,
+                            p,
+                        ));
+
+                        content = content.child(settings_row(
+                            "Smart model",
+                            &format!("Merge conflict drafting (default: {}).", prov.default_smart_model()),
+                            false,
+                            None,
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .w(px(290.0))
+                                .child(div().flex_1().child(self.settings_ai_smart_model_input.clone()))
+                                .child(secondary_btn("s_ai_save_smart", "Apply", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.smart_model = this.settings_ai_smart_model_input.read(cx).value().trim().to_string();
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                            None,
+                            p,
+                        ));
+
+                        let redact = self.config.ai.redact_secrets;
+                        content = content.child(settings_row(
+                            "Redact secrets before sending",
+                            "Strips API keys, GitHub tokens, private keys, and .env secrets before calling cloud AI.",
+                            false,
+                            None,
+                            settings_toggle("s_ai_redact", redact, p)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.redact_secrets = !this.config.ai.redact_secrets;
+                                    this.config.save();
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            None,
+                            p,
+                        ));
+
+                        if let Some(repo_key) = self.repo_path.as_ref().map(|rp| rp.to_string_lossy().into_owned()) {
+                            let blocked = self.config.ai.is_repo_cloud_blocked(&repo_key);
+                            let rk_click = repo_key.clone();
+                            content = content.child(settings_row(
+                                "Block cloud AI on this repository",
+                                "Keeps diffs from the open repo strictly local (Ollama/LM Studio remain allowed).",
+                                false,
+                                None,
+                                settings_toggle("s_ai_block_repo", blocked, p)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let norm = rk_click.to_ascii_lowercase().replace('\\', "/");
+                                        if let Some(pos) = this.config.ai.local_only_repos.iter().position(|r| r.to_ascii_lowercase().replace('\\', "/") == norm) {
+                                            this.config.ai.local_only_repos.remove(pos);
+                                        } else {
+                                            this.config.ai.local_only_repos.push(rk_click.clone());
+                                        }
+                                        this.config.save();
+                                        this.settings_saved_at = Some(Instant::now());
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                                None,
+                                p,
+                            ));
+                        }
+                    }
+
+                    // Action row: Detect local AI + Test connection
+                    let ai_status = self.settings_ai_status_msg.clone();
+                    let local_probes = self.ai_local_probes.clone();
+                    content = content.child(
+                        div()
+                            .pt(px(8.0))
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(secondary_btn("s_ai_detect", "Detect local AI", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                let tx = this.tx.clone();
+                                this.settings_ai_status_msg = Some((true, "Checking localhost for Ollama and LM Studio…".to_string()));
+                                std::thread::spawn(move || {
+                                    let found = ai::detect_local_providers();
+                                    let _ = tx.send(WorkerEvent::AiLocalDetected(found));
+                                });
+                                cx.notify();
+                            })))
+                            .when(prov != AiProviderKind::Off, |d| {
+                                d.child(secondary_btn("s_ai_test", "Test connection", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    let mut cfg = this.config.ai.clone();
+                                    let bu = this.settings_ai_base_url_input.read(cx).value().trim().to_string();
+                                    let fm = this.settings_ai_fast_model_input.read(cx).value().trim().to_string();
+                                    let sm = this.settings_ai_smart_model_input.read(cx).value().trim().to_string();
+                                    if !bu.is_empty() { cfg.base_url = bu; }
+                                    if !fm.is_empty() { cfg.fast_model = fm; }
+                                    if !sm.is_empty() { cfg.smart_model = sm; }
+                                    let tok = this.active_ai_auth_token();
+                                    let tx = this.tx.clone();
+                                    this.settings_ai_status_msg = Some((true, format!("Testing {}…", cfg.provider.label())));
+                                    std::thread::spawn(move || {
+                                        let res = ai::test_connection(&cfg, tok.as_deref());
+                                        let _ = tx.send(WorkerEvent::AiSettingsTestDone(res));
+                                    });
+                                    cx.notify();
+                                })))
+                            }),
+                    );
+                    if let Some((ok, msg)) = ai_status {
+                        content = content.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_size(px(11.0))
+                                .text_color(rgb(if ok { p.add_fg } else { p.del_fg }))
+                                .child(icon(if ok { "icons/check-circle.svg" } else { "icons/alert.svg" }, 12.0, if ok { p.add_fg } else { p.del_fg }))
+                                .child(msg),
+                        );
+                    }
+                    if !local_probes.is_empty() {
+                        content = content.child(settings_section_header("Detected local servers", p));
+                        for (ix, probe) in local_probes.into_iter().enumerate() {
+                            let pk = probe.kind;
+                            let first_model = probe.models.first().cloned().unwrap_or_default();
+                            let sub = if probe.models.is_empty() {
+                                probe.endpoint.clone()
+                            } else {
+                                format!("{} · {} model(s): {}", probe.endpoint, probe.models.len(), probe.models.iter().take(3).cloned().collect::<Vec<_>>().join(", "))
+                            };
+                            content = content.child(
+                                div()
+                                    .id(("s_ai_loc", ix))
+                                    .px(px(10.0)).py(px(7.0)).rounded(px(R_MD))
+                                    .bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                    .flex().items_center().justify_between().gap(px(8.0))
+                                    .child(div().flex().flex_col().min_w_0()
+                                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(pk.label()))
+                                        .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).truncate().child(sub)))
+                                    .child(secondary_btn(("s_ai_use_loc", ix), "Use", p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.config.ai.provider = pk;
+                                        this.config.ai.base_url.clear();
+                                        if !first_model.is_empty() {
+                                            this.config.ai.fast_model = first_model.clone();
+                                            this.config.ai.smart_model = first_model.clone();
+                                            let fm = first_model.clone();
+                                            let sm = first_model.clone();
+                                            this.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value(fm, cx));
+                                            this.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value(sm, cx));
+                                        }
+                                        this.config.save();
+                                        this.settings_saved_at = Some(Instant::now());
+                                        this.settings_ai_status_msg = Some((true, format!("Switched to {}.", pk.label())));
+                                        cx.notify();
+                                    }))),
+                            );
+                        }
+                    }
+                }
+
                 SettingsCategory::Accounts => {
                     let accs = self.config.accounts.clone();
                     content = content.child(

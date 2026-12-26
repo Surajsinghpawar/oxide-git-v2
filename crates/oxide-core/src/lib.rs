@@ -1,4 +1,5 @@
 pub mod accounts;
+pub mod ai;
 pub mod config;
 pub mod git_ops;
 pub mod github;
@@ -11,6 +12,7 @@ pub mod timing;
 pub mod watcher;
 
 pub use accounts::{DetectedIdentity, GitAccount};
+pub use ai::{AiConfig, AiProviderKind, AiReply, LocalAiProbe};
 pub use config::{AppConfig, CoAuthor, UiMode, Workspace};
 pub use github::GitHubRemote;
 pub use graph::{compute_graph, GraphEdge, GraphRow};
