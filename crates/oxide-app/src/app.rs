@@ -8957,6 +8957,7 @@ impl OxideGitApp {
             "hist_bisect" => self.open_bisect_modal(),
             "hist_undo_tl" => self.modal = Some(Modal::UndoTimeline),
             "hist_time_machine" => self.open_time_machine(cx),
+            "hist_export_html" => self.do_export_selected_commit_html(cx),
             "hist_fix" => self.modal = Some(Modal::FixMistake),
             "st_view" => {
                 self.active_tab = ActiveTab::Stashes;
@@ -14395,6 +14396,9 @@ impl OxideGitApp {
                                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(ref_msg_copy.clone()));
                                                     this.set_toast("Copied short hash + subject", false);
                                                     cx.notify();
+                                                })))
+                                                .child(secondary_btn("cd_export_html", "Export HTML", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                    this.do_export_selected_commit_html(cx);
                                                 })))
                                         })
                                         .child(
@@ -20300,85 +20304,142 @@ impl OxideGitApp {
                     .into_any_element()
             }
             Modal::Insights { data, loading, error } => {
-                dialog_card(size_for_width(620.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0))
-                        .child(icon("icons/branch.svg", 16.0, p.accent))
-                        .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Repository Insights & Maintenance")))
-                    .child(if loading {
-                        div().py(px(24.0)).text_size(px(FONT_SM)).text_color(rgb(p.text_muted)).child("Analyzing repository…").into_any_element()
-                    } else if let Some(err) = error {
-                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err).into_any_element()
-                    } else if let Some(ref info) = data {
-                        let max_c = info.contributors.iter().map(|c| c.commits).max().unwrap_or(1).max(1);
-                        div().flex().flex_col().gap(px(12.0))
-                            .child(
-                                div().flex().gap(px(8.0))
-                                    .children([
-                                        ("COMMITS", format!("{}", info.total_commits)),
-                                        ("LOOSE OBJS", format!("{} ({})", info.loose_objects, info.object_size)),
-                                        ("PACKS", format!("{} ({})", info.pack_count, info.pack_size)),
-                                    ].into_iter().map(|(k, v)| {
-                                        div().flex_1().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                            .flex().flex_col().gap(px(2.0))
-                                            .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(k))
-                                            .child(div().font_family("Cascadia Mono").text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(v))
-                                    })),
-                            )
-                            .child(
-                                div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                    .flex().flex_col().gap(px(6.0))
-                                    .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("TOP CONTRIBUTORS"))
-                                    .children(info.contributors.iter().take(8).map(|c| {
-                                        let pct = ((c.commits as f32 / max_c as f32) * 100.0).clamp(4.0, 100.0);
-                                        div().flex().items_center().gap(px(8.0))
-                                            .child(div().w(px(150.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).truncate().child(c.name.clone()))
-                                            .child(div().flex_1().h(px(6.0)).rounded(px(3.0)).bg(rgb(p.bg_elevated))
-                                                .child(div().h_full().w(gpui::relative(pct / 100.0)).rounded(px(3.0)).bg(rgb(p.accent))))
-                                            .child(div().w(px(46.0)).text_right().font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_muted)).child(format!("{}", c.commits)))
-                                    })),
-                            )
-                            .into_any_element()
-                    } else {
-                        div().into_any_element()
+                let mut body: Vec<gpui::AnyElement> = Vec::new();
+                if loading {
+                    body.push(render_diff_empty_state("icons/clock.svg", "Analyzing repository…", "Scanning commits, contributors, file churn hotspots, and bus factor.", p.accent, &p));
+                } else if let Some(err) = error {
+                    body.push(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err).into_any_element());
+                } else if let Some(ref info) = data {
+                    let max_c = info.contributors.iter().map(|c| c.commits).max().unwrap_or(1).max(1);
+                    let max_hs = info.hotspots.iter().map(|h| h.commits).max().unwrap_or(1).max(1);
+                    let risky_n = info.hotspots.iter().filter(|h| h.bus_factor_risk).count();
+                    body.push(
+                        div().flex().gap(px(8.0))
+                            .children([
+                                ("COMMITS", format!("{}", info.total_commits)),
+                                ("LOOSE OBJECTS", format!("{} ({})", info.loose_objects, info.object_size)),
+                                ("PACKS", format!("{} ({})", info.pack_count, info.pack_size)),
+                                ("BUS-FACTOR RISKS", format!("{risky_n}")),
+                            ].into_iter().map(|(k, v)| {
+                                div().flex_1().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                    .flex().flex_col().gap(px(2.0))
+                                    .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(k))
+                                    .child(div().font_family("Cascadia Mono").text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if k == "BUS-FACTOR RISKS" && risky_n > 0 { p.mod_fg } else { p.text_pri })).child(v))
+                            }))
+                            .into_any_element(),
+                    );
+                    if !info.hotspots.is_empty() {
+                        body.push(
+                            div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                .flex().flex_col().gap(px(6.0))
+                                .child(
+                                    div().flex().items_center().justify_between()
+                                        .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("FILE HOTSPOTS & BUS FACTOR (RECENT 400 COMMITS)"))
+                                        .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child("Click History to inspect file")),
+                                )
+                                .children(info.hotspots.iter().take(10).enumerate().map(|(ix, h)| {
+                                    let ratio = (h.commits as f32 / max_hs as f32).clamp(0.06, 1.0);
+                                    let bar_col = if ratio >= 0.75 { p.del_fg } else if ratio >= 0.45 { p.mod_fg } else { p.accent };
+                                    let hp = h.path.clone();
+                                    div().id(("hs_row", ix)).py(px(3.0)).flex().items_center().gap(px(8.0))
+                                        .child(div().w(px(200.0)).font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_pri)).truncate().child(h.path.clone()))
+                                        .child(div().w(px(100.0)).h(px(6.0)).rounded(px(3.0)).bg(rgb(p.bg_elevated)).flex_shrink_0()
+                                            .child(div().h_full().w(gpui::relative(ratio)).rounded(px(3.0)).bg(rgb(bar_col))))
+                                        .child(div().w(px(64.0)).font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("{}x (+{}/-{})", h.commits, h.adds, h.dels)))
+                                        .child(div().flex_1().min_w_0().truncate().text_size(px(10.0)).text_color(rgb(p.text_sec)).child(format!("{} ({}%)", h.primary_owner, h.owner_share_pct)))
+                                        .child(if h.bus_factor_risk {
+                                            pill_badge("Bus factor: 1", p.mod_fg, p.mod_bg)
+                                        } else {
+                                            let aw = if h.unique_authors == 1 { "author" } else { "authors" };
+                                            pill_badge(format!("{} {aw}", h.unique_authors), p.add_fg, p.add_bg)
+                                        })
+                                        .child(secondary_btn(("hs_hist", ix), "History", &p).h(px(20.0)).px(px(6.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_file_history(hp.clone());
+                                            cx.notify();
+                                        })))
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                    body.push(
+                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .flex().flex_col().gap(px(6.0))
+                            .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("TOP CONTRIBUTORS"))
+                            .children(info.contributors.iter().take(6).map(|c| {
+                                let pct = ((c.commits as f32 / max_c as f32) * 100.0).clamp(4.0, 100.0);
+                                div().flex().items_center().gap(px(8.0))
+                                    .child(div().w(px(150.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).truncate().child(c.name.clone()))
+                                    .child(div().flex_1().h(px(6.0)).rounded(px(3.0)).bg(rgb(p.bg_elevated))
+                                        .child(div().h_full().w(gpui::relative(pct / 100.0)).rounded(px(3.0)).bg(rgb(p.accent))))
+                                    .child(div().w(px(46.0)).text_right().font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_muted)).child(format!("{}", c.commits)))
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                let extra_left = div().flex().items_center().gap(px(6.0))
+                    .when_some(data.as_ref(), |d, info| {
+                        let rep = format!(
+                            "OxideGit Insights\nCommits: {}\nLoose objects: {} ({})\nPacks: {} ({})\nTop hotspots: {}\nTop contributors: {}",
+                            info.total_commits,
+                            info.loose_objects,
+                            info.object_size,
+                            info.pack_count,
+                            info.pack_size,
+                            info.hotspots.iter().take(5).map(|h| format!("{} ({}x, {} {}%)", h.path, h.commits, h.primary_owner, h.owner_share_pct)).collect::<Vec<_>>().join(", "),
+                            info.contributors.iter().take(5).map(|c| format!("{} ({})", c.name, c.commits)).collect::<Vec<_>>().join(", "),
+                        );
+                        d.child(secondary_btn("ins_copy", "Copy report", &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(rep.clone()));
+                            this.set_toast("Copied insights report", false);
+                            cx.notify();
+                        })))
                     })
-                    .child(div().flex().items_center().justify_between().gap(px(8.0))
-                        .child(div().flex().gap(px(8.0))
-                            .when_some(data.as_ref(), |d, info| {
-                                let rep = format!(
-                                    "OxideGit Insights\nCommits: {}\nLoose objects: {} ({})\nPacks: {} ({})\nTop contributors: {}",
-                                    info.total_commits,
-                                    info.loose_objects,
-                                    info.object_size,
-                                    info.pack_count,
-                                    info.pack_size,
-                                    info.contributors.iter().take(5).map(|c| format!("{} ({})", c.name, c.commits)).collect::<Vec<_>>().join(", "),
-                                );
-                                d.child(secondary_btn("ins_copy", "Copy Report", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(rep.clone()));
-                                    this.set_toast("Copied insights report", false);
-                                    cx.notify();
-                                })))
-                            })
-                            .child(secondary_btn("ins_gc", "Run git gc --auto", &p).on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(repo) = this.repo_path.clone() {
-                                    this.run_write_action(WriteAction::OptimizeSpeed, "Running git gc...", move || {
-                                        git_ops::run_repo_gc(&repo)?;
-                                        Ok("Ran git gc --auto".to_string())
-                                    }, false);
-                                }
-                                cx.notify();
-                            })))
-                            .child(secondary_btn("ins_prune", "Prune Unreachable", &p).on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(repo) = this.repo_path.clone() {
-                                    this.run_write_action(WriteAction::OptimizeSpeed, "Pruning objects...", move || {
-                                        git_ops::run_repo_prune(&repo)?;
-                                        Ok("Pruned unreachable objects".to_string())
-                                    }, false);
-                                }
-                                cx.notify();
-                            }))))
-                        .child(secondary_btn("ins_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))))
-                    .into_any_element()
+                    .child(secondary_btn("ins_gc", "Run git gc", &p).h(px(30.0)).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(repo) = this.repo_path.clone() {
+                            this.run_write_action(WriteAction::OptimizeSpeed, "Running git gc…", move || {
+                                git_ops::run_repo_gc(&repo)?;
+                                Ok("Ran git gc --auto".to_string())
+                            }, false);
+                        }
+                        cx.notify();
+                    })))
+                    .child(secondary_btn("ins_prune", "Prune", &p).h(px(30.0)).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(repo) = this.repo_path.clone() {
+                            this.run_write_action(WriteAction::OptimizeSpeed, "Pruning objects…", move || {
+                                git_ops::run_repo_prune(&repo)?;
+                                Ok("Pruned unreachable objects".to_string())
+                            }, false);
+                        }
+                        cx.notify();
+                    })))
+                    .into_any_element();
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "Repository insights & hotspots".into(),
+                        description: Some("File churn hotspots, bus-factor ownership risks, contributor activity, and maintenance tools.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(extra_left),
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::Bisect { status, good_ref, last_output } => {
                 let good_start = good_ref.clone();

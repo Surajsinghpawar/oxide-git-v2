@@ -660,3 +660,30 @@ impl OxideGitApp {
         )
     }
 }
+
+impl OxideGitApp {
+    fn do_export_selected_commit_html(&mut self, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo_path.clone() else {
+            self.show_error("Open a repository first.".to_string());
+            return;
+        };
+        let (hash, title, author, date) = if let Some(det) = self.selected_commit_detail.as_ref() {
+            (det.hash.clone(), det.subject.clone(), det.author.clone(), det.local_date.clone())
+        } else if let Some(c) = self.commits.first() {
+            (c.hash.clone(), c.subject.clone(), c.author.clone(), c.relative_time.clone())
+        } else {
+            self.show_error("Select a commit in History first.".to_string());
+            return;
+        };
+        match git_ops::export_commit_html_diff(&repo, &hash, &title, &author, &date) {
+            Ok(out_path) => {
+                let p_str = out_path.to_string_lossy().to_string();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(p_str.clone()));
+                let _ = git_ops::open_url(&p_str);
+                self.set_toast(format!("Exported offline HTML diff (copied path): {}", out_path.file_name().and_then(|n| n.to_str()).unwrap_or("diff.html")), false);
+            }
+            Err(e) => self.show_error(e),
+        }
+        cx.notify();
+    }
+}

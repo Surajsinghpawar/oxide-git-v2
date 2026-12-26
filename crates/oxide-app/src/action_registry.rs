@@ -95,6 +95,7 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
     ActionSpec { id: "hist_bisect", category: ToolCategory::History, label: "Git Bisect…", shortcut: "", icon: "icons/search.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_undo_tl", category: ToolCategory::History, label: "Undo Timeline…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_time_machine", category: ToolCategory::History, label: "Git Time Machine (Rescue)…", shortcut: "", icon: "icons/history.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "hist_export_html", category: ToolCategory::History, label: "Export Commit as HTML Diff…", shortcut: "", icon: "icons/download.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_fix", category: ToolCategory::History, label: "Fix a Mistake…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
     // 4. Stash and Worktrees
     ActionSpec { id: "st_view", category: ToolCategory::StashAndWorktrees, label: "View: Stashes", shortcut: "Ctrl+3", icon: "icons/archive.svg", needs_repo: true, needs_remote: false },
