@@ -134,6 +134,27 @@ impl AiProviderKind {
     pub const fn needs_api_key(self) -> bool {
         matches!(self, Self::OpenAi | Self::Gemini | Self::Claude | Self::CustomOpenAi)
     }
+
+    /// Official page where the user can create or copy an API key/token for this provider.
+    pub const fn api_key_url(self) -> Option<&'static str> {
+        match self {
+            Self::GitHubModels => Some("https://github.com/settings/tokens"),
+            Self::OpenAi => Some("https://platform.openai.com/api-keys"),
+            Self::Gemini => Some("https://aistudio.google.com/apikey"),
+            Self::Claude => Some("https://console.anthropic.com/settings/keys"),
+            _ => None,
+        }
+    }
+
+    pub const fn api_key_link_label(self) -> &'static str {
+        match self {
+            Self::GitHubModels => "Get GitHub token ↗",
+            Self::OpenAi => "Get OpenAI API key ↗",
+            Self::Gemini => "Get Gemini API key ↗",
+            Self::Claude => "Get Claude API key ↗",
+            _ => "Get API key ↗",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -538,6 +559,58 @@ pub fn build_conflict_explain_prompt(
     }
     user.push_str(&format!("\nIncoming ({theirs_label}):\n{theirs}\n"));
     (sys.to_string(), user)
+}
+
+pub fn build_error_explain_prompt(
+    error_text: &str,
+    branch: &str,
+    active_op: &str,
+) -> (String, String) {
+    let sys = "You help developers understand and fix Git or GitHub errors inside a GUI client. Explain what went wrong in 1-2 plain-English sentences, then list 1-3 safe steps to fix it. Keep it concise and practical.";
+    let user = format!(
+        "Branch: {branch}\nActive operation: {active_op}\n\nError:\n{error_text}"
+    );
+    (sys.to_string(), user)
+}
+
+pub fn build_code_review_prompt(scope_label: &str, diff: &str) -> (String, String) {
+    let sys = "You are a sharp, concise code reviewer. Review the diff for real bugs, logic errors, missing error handling, security/secret leaks, and risky edge cases. Output short bullet points prefixed with [Bug], [Risk], [Security], or [Style], citing file/function names when visible. If nothing important is wrong, reply 'Looks good — no significant issues found.'";
+    let body = compress_diff_for_prompt(diff, MAX_DIFF_PROMPT_CHARS);
+    let user = format!("Scope: {scope_label}\n\nDiff:\n{body}");
+    (sys.to_string(), user)
+}
+
+pub fn build_diff_explain_prompt(file_path: &str, diff: &str) -> (String, String) {
+    let sys = "Summarize what changed in this file diff in 3-5 concise bullet points using plain English. Focus on behavior and intent rather than repeating every line.";
+    let body = compress_diff_for_prompt(diff, MAX_DIFF_PROMPT_CHARS);
+    let user = format!("File: {file_path}\n\nDiff:\n{body}");
+    (sys.to_string(), user)
+}
+
+pub fn build_changelog_prompt(range_label: &str, commit_subjects: &[String]) -> (String, String) {
+    let sys = "Write clean Markdown release notes from these commit subjects. Group under '## Features', '## Fixes', and '## Other' (skip empty sections). Rewrite cryptic prefixes into friendly user-facing bullets. Keep it crisp.";
+    let list = commit_subjects
+        .iter()
+        .take(60)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user = format!("Range: {range_label}\n\nCommits:\n{list}");
+    (sys.to_string(), user)
+}
+
+pub fn build_nl_history_prompt(query: &str) -> (String, String) {
+    let sys = "Convert this natural-language Git commit search into the single best short substring keyword (1-3 words max) to match commit messages, authors, or hashes. Return ONLY the plain search term with no quotes, flags, or explanation.";
+    (sys.to_string(), query.trim().to_string())
+}
+
+pub fn parse_nl_history_filter(raw: &str) -> String {
+    strip_code_fences(raw)
+        .lines()
+        .map(|l| l.trim().trim_matches(|c| c == '"' || c == '\'' || c == '`'))
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Removes outer ```lang ... ``` markdown fences if a model wraps its output.
@@ -974,5 +1047,35 @@ mod tests {
             ..AiConfig::default()
         };
         assert!(local_cfg.check_repo_allowed(Some("f:/work/secret-repo")).is_ok());
+    }
+
+    #[test]
+    fn exposes_key_urls_and_phase2_prompt_helpers() {
+        assert_eq!(
+            AiProviderKind::OpenAi.api_key_url(),
+            Some("https://platform.openai.com/api-keys")
+        );
+        assert_eq!(
+            AiProviderKind::Gemini.api_key_url(),
+            Some("https://aistudio.google.com/apikey")
+        );
+        assert_eq!(
+            AiProviderKind::Claude.api_key_url(),
+            Some("https://console.anthropic.com/settings/keys")
+        );
+        assert_eq!(
+            AiProviderKind::GitHubModels.api_key_url(),
+            Some("https://github.com/settings/tokens")
+        );
+        assert_eq!(AiProviderKind::Ollama.api_key_url(), None);
+
+        assert_eq!(parse_nl_history_filter("`\"conflict resolver\"`\n"), "conflict resolver");
+        let (esys, euser) = build_error_explain_prompt("index.lock exists", "main", "Merge");
+        assert!(esys.contains("Git"));
+        assert!(euser.contains("index.lock exists"));
+        let (_, ruser) = build_code_review_prompt("Staged", "diff --git a/x.rs b/x.rs\n+fn a() {}\n");
+        assert!(ruser.contains("Staged"));
+        let (_, cuser) = build_changelog_prompt("v1..HEAD", &["feat: ai".to_string()]);
+        assert!(cuser.contains("feat: ai"));
     }
 }

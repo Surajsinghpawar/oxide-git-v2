@@ -387,6 +387,11 @@ pub enum Modal {
         rel_path: String,
         content: String,
     },
+    AiResult {
+        title: String,
+        subtitle: String,
+        content: String,
+    },
     SecurityAlerts {
         items: Vec<github::SecurityAlert>,
         loading: bool,
@@ -498,6 +503,12 @@ enum WorkerEvent {
     },
     AiSettingsTestDone(Result<String, String>),
     AiLocalDetected(Vec<oxide_core::LocalAiProbe>),
+    AiTextResult {
+        title: String,
+        subtitle: String,
+        result: Result<oxide_core::AiReply, String>,
+    },
+    AiHistoryFilter(Result<(String, oxide_core::AiReply), String>),
     PrMetaLoaded {
         req_gen: u64,
         labels: Vec<String>,
@@ -3258,6 +3269,42 @@ impl OxideGitApp {
                         Some((true, format!("Detected {n} local AI {w} — click Use below.")))
                     };
                 }
+                WorkerEvent::AiTextResult { title, subtitle, result } => {
+                    self.ai_busy = false;
+                    match result {
+                        Ok(reply) => {
+                            let red = if reply.redacted_count > 0 {
+                                format!(" · {} secret(s) redacted", reply.redacted_count)
+                            } else {
+                                String::new()
+                            };
+                            let full_sub = format!("{subtitle} · {} ({} ms){red}", reply.model, reply.elapsed_ms);
+                            self.modal = Some(Modal::AiResult {
+                                title,
+                                subtitle: full_sub,
+                                content: reply.text.trim().to_string(),
+                            });
+                        }
+                        Err(e) => self.show_error(e),
+                    }
+                }
+                WorkerEvent::AiHistoryFilter(res) => {
+                    self.ai_busy = false;
+                    match res {
+                        Ok((term, reply)) => {
+                            if term.is_empty() {
+                                self.set_toast("AI could not derive a filter keyword — try rephrasing.", false);
+                            } else {
+                                self.history_filter_input.update(cx, |i, cx| i.set_value(term.clone(), cx));
+                                self.last_history_filter = term.clone();
+                                self.apply_history_filter();
+                                self.history_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                self.set_toast(format!("AI filter: \"{term}\" ({} ms)", reply.elapsed_ms), false);
+                            }
+                        }
+                        Err(e) => self.show_error(e),
+                    }
+                }
                 WorkerEvent::PrMetaLoaded { req_gen, labels, reviewers, assignees } => {
                     if req_gen == self.pr_files_req_gen.load(Ordering::Relaxed) {
                         self.pr_labels = labels;
@@ -5950,6 +5997,228 @@ impl OxideGitApp {
                 explain_only,
                 result,
             });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_explain_error(&mut self, error_text: String, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let branch = self.status.branch.clone();
+        let op = format!("{:?}", self.status.active_op);
+        let (sys, user) = oxide_core::ai::build_error_explain_prompt(&error_text, &branch, &op);
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Explaining error with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: "AI Error Explanation".to_string(),
+                subtitle: "Suggested cause and safe next steps".to_string(),
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_review_staged(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Reviewing staged changes with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let diff = git_ops::run_git(&repo, &["diff", "--cached", "--no-color"]).unwrap_or_default();
+            if diff.trim().is_empty() {
+                let _ = tx.send(WorkerEvent::AiTextResult {
+                    title: "AI Pre-Commit Review".to_string(),
+                    subtitle: "Staged changes".to_string(),
+                    result: Err("Stage at least one file before running AI review.".to_string()),
+                });
+                return;
+            }
+            let (sys, user) = oxide_core::ai::build_code_review_prompt("Staged changes", &diff);
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), Some(&repo_key), true, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: "AI Pre-Commit Review".to_string(),
+                subtitle: "Staged changes".to_string(),
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_review_pr(&mut self, pr_num: u64, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let mut combined = String::new();
+        for f in self.pr_files.iter().take(40) {
+            if let Some(ref patch) = f.patch {
+                combined.push_str(&format!("diff --git a/{0} b/{0}\n{patch}\n", f.filename));
+            }
+        }
+        if combined.trim().is_empty() {
+            self.show_error("No PR diff patches loaded yet — wait for PR files to load and retry.".to_string());
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Reviewing PR #{pr_num} with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let scope = format!("Pull request #{pr_num}");
+            let (sys, user) = oxide_core::ai::build_code_review_prompt(&scope, &combined);
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), true, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: format!("AI Review — PR #{pr_num}"),
+                subtitle: "Automated findings from PR diff".to_string(),
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_explain_selected_diff(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(diff) = self.current_diff.as_ref() else {
+            self.show_error("Select a changed file first so AI can explain its diff.".to_string());
+            cx.notify();
+            return;
+        };
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let path = diff.path.clone();
+        let mut raw = format!("diff --git a/{path} b/{path}\n");
+        for l in &diff.lines {
+            raw.push_str(&l.text);
+            raw.push('\n');
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Explaining {path} with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let (sys, user) = oxide_core::ai::build_diff_explain_prompt(&path, &raw);
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: format!("AI Diff Summary — {path}"),
+                subtitle: "Plain-English summary of changes".to_string(),
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_generate_changelog(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Generating release notes with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let last_tag = git_ops::run_git(&repo, &["describe", "--tags", "--abbrev=0"])
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let (range_label, log_out) = if let Some(tag) = last_tag {
+                let r = format!("{tag}..HEAD");
+                let out = git_ops::run_git(&repo, &["log", &r, "--format=%s"]).unwrap_or_default();
+                (r, out)
+            } else {
+                let out = git_ops::run_git(&repo, &["log", "-n", "30", "--format=%s"]).unwrap_or_default();
+                ("Latest 30 commits".to_string(), out)
+            };
+            let subjects: Vec<String> = log_out.lines().map(|l| l.to_string()).collect();
+            if subjects.is_empty() {
+                let _ = tx.send(WorkerEvent::AiTextResult {
+                    title: "AI Release Notes".to_string(),
+                    subtitle: range_label,
+                    result: Err("No commits found in range for release notes.".to_string()),
+                });
+                return;
+            }
+            let (sys, user) = oxide_core::ai::build_changelog_prompt(&range_label, &subjects);
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), Some(&repo_key), false, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: "AI Release Notes (Markdown)".to_string(),
+                subtitle: range_label,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_history_filter(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let query = self.history_filter_input.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            self.set_toast("Type a plain-English question in the History search box first (e.g. 'conflict fixes').", false);
+            cx.notify();
+            return;
+        }
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Translating search with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let (sys, user) = oxide_core::ai::build_nl_history_prompt(&query);
+            let res = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user)
+                .map(|reply| (oxide_core::ai::parse_nl_history_filter(&reply.text), reply));
+            let _ = tx.send(WorkerEvent::AiHistoryFilter(res));
         });
         cx.notify();
     }
@@ -9256,6 +9525,9 @@ impl OxideGitApp {
             "hist_undo_tl" => self.modal = Some(Modal::UndoTimeline),
             "hist_time_machine" => self.open_time_machine(cx),
             "hist_export_html" => self.do_export_selected_commit_html(cx),
+            "ai_review_staged" => self.do_ai_review_staged(cx),
+            "ai_explain_diff" => self.do_ai_explain_selected_diff(cx),
+            "ai_changelog" => self.do_ai_generate_changelog(cx),
             "hist_fix" => self.modal = Some(Modal::FixMistake),
             "st_view" => {
                 self.active_tab = ActiveTab::Stashes;
@@ -10763,6 +11035,30 @@ impl OxideGitApp {
                                                         .when(self.config.ai.is_enabled(), |dd| dd.child(icon("icons/sparkles.svg", 10.0, p.accent)))
                                                         .child(if self.ai_busy { "Drafting…" } else { "Suggest" }),
                                                 )
+                                                .when(self.config.ai.is_enabled(), |dd| {
+                                                    dd.child(
+                                                        div()
+                                                            .id("btn_ai_review_staged")
+                                                            .px(px(6.0))
+                                                            .py(px(1.5))
+                                                            .rounded(px(R_SM))
+                                                            .bg(rgb(p.bg_elevated))
+                                                            .border_1()
+                                                            .border_color(rgb(p.border))
+                                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                            .text_size(px(10.5))
+                                                            .text_color(rgb(p.text_pri))
+                                                            .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(4.0))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.do_ai_review_staged(cx);
+                                                            }))
+                                                            .child(icon("icons/sparkles.svg", 10.0, p.accent))
+                                                            .child("Review"),
+                                                    )
+                                                })
                                             }),
                                     ),
                             )
@@ -12159,6 +12455,30 @@ impl OxideGitApp {
                                         }))
                                         .child(icon("icons/copy.svg", 12.0, p.text_sec)),
                                 )
+                                .when(self.config.ai.is_enabled(), |dd| {
+                                    dd.child(
+                                        div()
+                                            .id("diff_ai_explain_btn")
+                                            .h(px(26.0))
+                                            .px(px(7.0))
+                                            .rounded(px(R_MD))
+                                            .bg(rgb(p.accent_bg))
+                                            .border_1()
+                                            .border_color(rgb(p.accent))
+                                            .hover(|s| s.opacity(0.9))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(p.accent))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.do_ai_explain_selected_diff(cx);
+                                            }))
+                                            .child(icon("icons/sparkles.svg", 11.0, p.accent))
+                                            .child("Explain"),
+                                    )
+                                })
                             })
                             .child(
                                 div()
@@ -14310,32 +14630,62 @@ impl OxideGitApp {
                                         div()
                                             .flex()
                                             .items_center()
+                                            .justify_between()
                                             .gap(px(6.0))
                                             .child(
                                                 div()
-                                                    .text_size(px(FONT_XS))
-                                                    .text_color(rgb(if self.history_loading { p.accent } else { p.text_muted }))
-                                                    .child(list_status),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(FONT_XS))
+                                                            .text_color(rgb(if self.history_loading { p.accent } else { p.text_muted }))
+                                                            .child(list_status),
+                                                    )
+                                                    .when(self.history_loading, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id("hist_cancel_btn")
+                                                                .px(px(5.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(R_SM))
+                                                                .bg(rgb(p.del_bg))
+                                                                .border_1()
+                                                                .border_color(rgb(p.del_fg))
+                                                                .text_size(px(10.0))
+                                                                .text_color(rgb(p.del_fg))
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.history_cancel.store(true, Ordering::Relaxed);
+                                                                    this.history_loading = false;
+                                                                    cx.notify();
+                                                                }))
+                                                                .child("Cancel"),
+                                                        )
+                                                    }),
                                             )
-                                            .when(self.history_loading, |d| {
+                                            .when(self.config.ai.is_enabled(), |d| {
                                                 d.child(
                                                     div()
-                                                        .id("hist_cancel_btn")
-                                                        .px(px(5.0))
-                                                        .py(px(1.0))
+                                                        .id("hist_ai_filter")
+                                                        .px(px(6.0))
+                                                        .py(px(1.5))
                                                         .rounded(px(R_SM))
-                                                        .bg(rgb(p.del_bg))
+                                                        .bg(rgb(p.accent_bg))
                                                         .border_1()
-                                                        .border_color(rgb(p.del_fg))
+                                                        .border_color(rgb(p.accent))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(3.0))
                                                         .text_size(px(10.0))
-                                                        .text_color(rgb(p.del_fg))
+                                                        .text_color(rgb(p.accent))
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.history_cancel.store(true, Ordering::Relaxed);
-                                                            this.history_loading = false;
-                                                            cx.notify();
+                                                            this.do_ai_history_filter(cx);
                                                         }))
-                                                        .child("Cancel"),
+                                                        .child(icon("icons/sparkles.svg", 9.5, p.accent))
+                                                        .child(if self.ai_busy { "…" } else { "Ask AI" }),
                                                 )
                                             }),
                                     )
@@ -18129,7 +18479,20 @@ impl OxideGitApp {
                                                                         .text_color(rgb(if pr_tree { p.accent } else { p.text_muted }))
                                                                         .cursor_pointer()
                                                                         .on_click(cx.listener(|this, _, _, cx| { this.pr_files_tree_view = true; cx.notify(); }))
-                                                                        .child("Tree")),
+                                                                        .child("Tree"))
+                                                                    .when(self.config.ai.is_enabled(), |d| {
+                                                                        d.child(
+                                                                            div().id("prf_ai_rev").px(px(6.0)).py(px(1.0)).rounded(px(R_SM))
+                                                                                .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
+                                                                                .text_color(rgb(p.accent)).cursor_pointer()
+                                                                                .flex().items_center().gap(px(3.0))
+                                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                    this.do_ai_review_pr(pr_num, cx);
+                                                                                }))
+                                                                                .child(icon("icons/sparkles.svg", 9.5, p.accent))
+                                                                                .child("Review"),
+                                                                        )
+                                                                    }),
                                                             ),
                                                     ),
                                             )
@@ -18955,6 +19318,7 @@ impl OxideGitApp {
             | Modal::MissionControl
             | Modal::BranchDiff { .. }
             | Modal::FilePreview { .. }
+            | Modal::AiResult { .. }
             | Modal::SecurityAlerts { .. }
             | Modal::Actions { .. }
             | Modal::SubmodulesLfs { .. }
@@ -22792,6 +23156,51 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
+            Modal::AiResult { title, subtitle, content } => {
+                let cp_txt = content.clone();
+                dialog_card(size_for_width(680.0), max_h, &p)
+                    .child(
+                        div().flex().items_start().justify_between().gap(px(8.0))
+                            .child(
+                                div().flex().items_center().gap(px(8.0))
+                                    .child(icon("icons/sparkles.svg", 16.0, p.accent))
+                                    .child(
+                                        div().flex().flex_col().gap(px(1.0))
+                                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(title))
+                                            .child(div().text_size(px(11.0)).text_color(rgb(p.text_muted)).child(subtitle)),
+                                    ),
+                            )
+                            .child(
+                                div().flex().items_center().gap(px(6.0))
+                                    .child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
+                                        this.set_toast("Copied AI result to clipboard", false);
+                                        cx.notify();
+                                    })))
+                                    .child(secondary_btn("air_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                        this.modal = None;
+                                        cx.notify();
+                                    }))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("air_body_scroll")
+                            .max_h(px((max_h - 140.0).max(200.0)))
+                            .overflow_y_scroll()
+                            .p(px(12.0))
+                            .rounded(px(R_MD))
+                            .bg(rgb(p.bg_panel))
+                            .border_1()
+                            .border_color(rgb(p.border_subtle))
+                            .text_size(px(FONT_XS + 0.5))
+                            .font_family("Cascadia Mono")
+                            .text_color(rgb(p.text_pri))
+                            .whitespace_normal()
+                            .child(content),
+                    )
+                    .into_any_element()
+            }
             Modal::FilePreview { rel_path, content } => {
                 let kind = oxide_core::service::detect_preview_kind(&rel_path);
                 let is_csv = matches!(kind, Some(oxide_core::service::PreviewKind::Csv));
@@ -23161,7 +23570,16 @@ impl OxideGitApp {
                                                             cx.notify();
                                                         })).into_any_element()
                                                     }
-                                                })),
+                                                }))
+                                                .when(entry.kind == ToastKind::Error && self.config.ai.is_enabled(), |dd| {
+                                                    let err_cp = cp.clone();
+                                                    dd.child(
+                                                        secondary_btn(("ntai", ix), "Explain", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.modal = None;
+                                                            this.do_ai_explain_error(err_cp.clone(), cx);
+                                                        })),
+                                                    )
+                                                }),
                                         )
                                 })).into_any_element()
                             },
@@ -24725,7 +25143,16 @@ impl OxideGitApp {
                                                                 cx.notify();
                                                             })).into_any_element()
                                                         }
-                                                    })),
+                                                    }))
+                                                    .when(toast.kind == ToastKind::Error && self.config.ai.is_enabled(), |dd| {
+                                                        let err_cp = copy_full.clone();
+                                                        dd.child(
+                                                            secondary_btn(("tstai", ix), "Explain", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.toast_stack.retain(|t| t.id != tid);
+                                                                this.do_ai_explain_error(err_cp.clone(), cx);
+                                                            })),
+                                                        )
+                                                    }),
                                             )
                                         }),
                                 ),

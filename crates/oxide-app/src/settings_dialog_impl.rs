@@ -865,6 +865,8 @@ impl OxideGitApp {
                     if prov != AiProviderKind::Off {
                         if !prov.is_local() {
                             let key_badge = if has_key { "Saved" } else if prov.uses_github_token() && has_gh { "Using GitHub" } else { "Not set" };
+                            let key_url = prov.api_key_url();
+                            let key_link_lbl = prov.api_key_link_label();
                             content = content.child(settings_row(
                                 "API key",
                                 &format!("Stored in Windows Credential Manager ({key_badge}) — never written to config.json."),
@@ -872,33 +874,62 @@ impl OxideGitApp {
                                 None,
                                 div()
                                     .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
+                                    .flex_col()
+                                    .items_end()
+                                    .gap(px(4.0))
                                     .w(px(330.0))
-                                    .child(div().flex_1().min_w_0().child(self.settings_ai_key_input.clone()))
-                                    .child(secondary_btn("s_ai_save_key", "Save", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                        let v = this.settings_ai_key_input.read(cx).value().to_string();
-                                        match ai::save_provider_key(prov, &v) {
-                                            Ok(()) => {
-                                                this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
-                                                let msg = if v.trim().is_empty() {
-                                                    "Removed saved API key.".to_string()
-                                                } else {
-                                                    format!("Saved {} API key in Windows Credential Manager.", prov.label())
-                                                };
-                                                this.settings_ai_status_msg = Some((true, msg));
-                                                this.settings_saved_at = Some(Instant::now());
-                                            }
-                                            Err(e) => this.settings_ai_status_msg = Some((false, e)),
-                                        }
-                                        cx.notify();
-                                    })))
-                                    .when(has_key, |d| {
-                                        d.child(secondary_btn("s_ai_clr_key", "Clear", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                            let _ = ai::delete_provider_key(prov);
-                                            this.settings_ai_status_msg = Some((true, "Removed saved API key.".to_string()));
-                                            cx.notify();
-                                        })))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .w_full()
+                                            .child(div().flex_1().min_w_0().child(self.settings_ai_key_input.clone()))
+                                            .child(secondary_btn("s_ai_save_key", "Save", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                let v = this.settings_ai_key_input.read(cx).value().to_string();
+                                                match ai::save_provider_key(prov, &v) {
+                                                    Ok(()) => {
+                                                        this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
+                                                        let msg = if v.trim().is_empty() {
+                                                            "Removed saved API key.".to_string()
+                                                        } else {
+                                                            format!("Saved {} API key in Windows Credential Manager.", prov.label())
+                                                        };
+                                                        this.settings_ai_status_msg = Some((true, msg));
+                                                        this.settings_saved_at = Some(Instant::now());
+                                                    }
+                                                    Err(e) => this.settings_ai_status_msg = Some((false, e)),
+                                                }
+                                                cx.notify();
+                                            })))
+                                            .when(has_key, |d| {
+                                                d.child(secondary_btn("s_ai_clr_key", "Clear", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                    let _ = ai::delete_provider_key(prov);
+                                                    this.settings_ai_status_msg = Some((true, "Removed saved API key.".to_string()));
+                                                    cx.notify();
+                                                })))
+                                            }),
+                                    )
+                                    .when_some(key_url, |d, url| {
+                                        d.child(
+                                            div()
+                                                .id("s_ai_get_key_link")
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(p.accent))
+                                                .cursor_pointer()
+                                                .hover(|s| s.opacity(0.8))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Err(e) = oxide_core::git_ops::open_url(url) {
+                                                        this.settings_ai_status_msg = Some((false, e));
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(icon("icons/external.svg", 10.5, p.accent))
+                                                .child(key_link_lbl),
+                                        )
                                     })
                                     .into_any_element(),
                                 None,
