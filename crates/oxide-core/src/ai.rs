@@ -108,7 +108,7 @@ impl AiProviderKind {
             Self::Off | Self::CliBridge => "",
             Self::GitHubModels => "gpt-4o-mini",
             Self::OpenAi => "gpt-4o-mini",
-            Self::Gemini => "gemini-2.5-flash",
+            Self::Gemini => "gemini-3.1-flash-lite",
             Self::Claude => "claude-3-5-haiku-latest",
             Self::Ollama => "llama3.2",
             Self::LmStudio => "local-model",
@@ -121,7 +121,7 @@ impl AiProviderKind {
             Self::Off | Self::CliBridge => "",
             Self::GitHubModels => "gpt-4o",
             Self::OpenAi => "gpt-4o",
-            Self::Gemini => "gemini-2.5-pro",
+            Self::Gemini => "gemini-3.5-flash",
             Self::Claude => "claude-sonnet-4-20250514",
             Self::Ollama => "qwen2.5-coder:14b",
             Self::LmStudio => "local-model",
@@ -880,23 +880,42 @@ pub fn fetch_available_models(cfg: &AiConfig, auth_token: Option<&str>) -> Resul
             })
             .unwrap_or_default()
     } else {
-        v.get("data")
-            .and_then(|a| a.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|m| m.get("id").and_then(|n| n.as_str()).map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default()
+        parse_openai_models(&v)
     };
     models.sort();
     models.dedup();
-    models.truncate(30);
+    models.truncate(40);
     if models.is_empty() {
         Err("No models returned by endpoint.".to_string())
     } else {
         Ok(models)
     }
+}
+
+fn parse_openai_models(v: &Value) -> Vec<String> {
+    v.get("data")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| m.get("id").and_then(|n| n.as_str()))
+                .map(|s| s.strip_prefix("models/").unwrap_or(s))
+                .filter(|s| {
+                    let low = s.to_ascii_lowercase();
+                    !low.contains("-tts")
+                        && !low.contains("-image")
+                        && !low.contains("embedding")
+                        && !low.contains("nano-banana")
+                        && !low.contains("native-audio")
+                        && !low.contains("-live")
+                        && !low.contains("transcribe")
+                        && !low.contains("computer-use")
+                        && !low.contains("robotics")
+                        && !low.starts_with("lyria-")
+                })
+                .map(|s| s.to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Invokes an AI chat request with live cancellation and optional SSE streaming callbacks
@@ -1736,5 +1755,36 @@ mod tests {
         let fix = "Try this:\n```rust\nlet x = value.unwrap_or_default();\n```\nDone.";
         assert_eq!(extract_first_code_block(fix).as_deref(), Some("let x = value.unwrap_or_default();"));
         assert_eq!(extract_first_code_block("no code here"), None);
+    }
+
+    #[test]
+    fn gemini_defaults_and_model_list_normalization() {
+        assert_eq!(AiProviderKind::Gemini.default_fast_model(), "gemini-3.1-flash-lite");
+        assert_eq!(AiProviderKind::Gemini.default_smart_model(), "gemini-3.5-flash");
+        assert_ne!(AiProviderKind::Gemini.default_fast_model(), "gemini-2.5-flash");
+        assert_ne!(AiProviderKind::Gemini.default_smart_model(), "gemini-2.5-pro");
+
+        let sample = json!({
+            "data": [
+                {"id": "models/gemini-3.1-flash-lite"},
+                {"id": "models/gemini-3.5-flash"},
+                {"id": "models/gemini-2.5-flash-native-audio-latest"},
+                {"id": "models/gemini-3.5-live-translate-preview"},
+                {"id": "models/gemini-3.5-transcribe"},
+                {"id": "models/gemini-embedding-001"},
+                {"id": "models/gemini-2.5-flash-preview-tts"},
+                {"id": "models/gemini-2.5-flash-image"},
+                {"id": "models/nano-banana-pro"},
+                {"id": "models/lyria-3.5"},
+                {"id": "models/gemini-robotics-er-2-preview"},
+                {"id": "models/gemini-2.5-computer-use-preview-10-2025"},
+                {"id": "gpt-4o-mini"}
+            ]
+        });
+        let parsed = parse_openai_models(&sample);
+        assert_eq!(
+            parsed,
+            vec!["gemini-3.1-flash-lite", "gemini-3.5-flash", "gpt-4o-mini"]
+        );
     }
 }
