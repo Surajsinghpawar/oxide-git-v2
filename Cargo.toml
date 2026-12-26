@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/oxide-core",
+    "crates/oxide-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"

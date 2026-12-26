@@ -1,0 +1,11 @@
+[package]
+name = "oxide-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "OxideGit native desktop Git client built with GPUI 0.3.0 + oxide-core"
+
+[dependencies]
+oxide-core = { path = "../oxide-core" }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
