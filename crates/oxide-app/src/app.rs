@@ -1084,6 +1084,8 @@ pub struct OxideGitApp {
     clone_shallow: bool,
     clone_partial: bool,
     clone_sparse: bool,
+    clone_show_advanced: bool,
+    has_fetched_repo: bool,
     sub_url_input: Entity<TextInput>,
     sub_path_input: Entity<TextInput>,
     image_diff_cache: HashMap<String, (Option<PathBuf>, Option<PathBuf>, Option<u64>, Option<u64>)>,
@@ -1841,6 +1843,8 @@ impl OxideGitApp {
             clone_shallow: false,
             clone_partial: false,
             clone_sparse: false,
+            clone_show_advanced: false,
+            has_fetched_repo: false,
             sub_url_input,
             sub_path_input,
             image_diff_cache: HashMap::new(),
@@ -2383,6 +2387,14 @@ impl OxideGitApp {
                                     self.current_diff = None;
                                     self.diff_rows.clear();
                                 }
+                            } else if let Some(first) = self
+                                .all_rows
+                                .iter()
+                                .find(|e| e.status == FileStatusKind::Conflict)
+                                .or_else(|| self.all_rows.first())
+                                .cloned()
+                            {
+                                self.select_file(first, cx);
                             }
                         }
                         Err(e) => {
@@ -3351,6 +3363,9 @@ impl OxideGitApp {
                     });
                     if !keep_undo {
                         let lower_m = message.to_ascii_lowercase();
+                        if lower_m.starts_with("fetched ") || lower_m.contains("up to date") {
+                            self.has_fetched_repo = true;
+                        }
                         if lower_m.starts_with("fetched ") && lower_m.contains("new commit") {
                             self.push_toast(
                                 ToastKind::Info,
@@ -4160,24 +4175,22 @@ impl OxideGitApp {
         if let Some(acc) = self.config.active_account() {
             return (acc.display_handle(), acc.initials(), acc.has_token);
         }
-        let name = if !self.local_name.is_empty() {
-            self.local_name.as_str()
-        } else if !self.detected.global_name.is_empty() {
-            self.detected.global_name.as_str()
-        } else {
-            "Sign in"
-        };
-        let mut init = String::new();
-        for part in name.split_whitespace().take(2) {
-            if let Some(c) = part.chars().next() {
+        if let Some((_, login)) = self
+            .detected
+            .gcm_accounts
+            .first()
+            .or_else(|| self.detected.gh_accounts.first())
+        {
+            let mut init = String::new();
+            for c in login.chars().filter(|c| c.is_alphanumeric()).take(2) {
                 init.push(c.to_ascii_uppercase());
             }
+            if init.is_empty() {
+                init = "GH".to_string();
+            }
+            return (format!("@{login}"), init, true);
         }
-        if init.is_empty() {
-            init.push('?');
-        }
-        let ok = !self.detected.gcm_accounts.is_empty() || !self.detected.gh_accounts.is_empty();
-        (name.to_string(), init, ok)
+        ("Sign in".to_string(), "?".to_string(), false)
     }
 
     fn save_current_repo_ui_state(&mut self, cx: &Context<Self>) {
@@ -4254,6 +4267,7 @@ impl OxideGitApp {
         }
         self.repo_path = Some(root.clone());
         self.pending_root_focus = true;
+        self.has_fetched_repo = false;
         self.index_lock_age_secs = git_ops::detect_index_lock(&root).map(|(_, age)| age);
         self.selected_file = None;
         self.current_diff = None;
@@ -9229,7 +9243,11 @@ impl OxideGitApp {
         let sync_txt = if self.remotes.is_empty() {
             "Local only".to_string()
         } else if self.status.ahead == 0 && self.status.behind == 0 {
-            "Up to date".to_string()
+            if self.has_fetched_repo {
+                "Up to date".to_string()
+            } else {
+                "Not fetched yet".to_string()
+            }
         } else if self.status.behind > 0 && self.status.ahead > 0 {
             format!("{} to pull · {} to push", self.status.behind, self.status.ahead)
         } else if self.status.behind > 0 {
@@ -9301,7 +9319,9 @@ impl OxideGitApp {
                                 .child(pill_badge(self.busy_label.clone(), p.accent, p.accent_bg)),
                         )
                     })
-                    .child(div().child("git-cli · gix"))
+                    .when(self.config.ui_mode == UiMode::Advanced, |d| {
+                        d.child(div().child("git-cli · gix"))
+                    })
                     .when((self.config.ui_zoom - 1.0).abs() > 0.01, |d| {
                         let pct = (self.config.ui_zoom * 100.0).round() as i32;
                         d.child(
@@ -9663,7 +9683,10 @@ impl OxideGitApp {
                                         })
                                         .when(!discard_entries.is_empty(), |b| {
                                             b.child(
-                                                danger_btn("ms_dsc", format!("Discard ({})", discard_entries.len()), &p).h(px(20.0))
+                                                secondary_btn("ms_dsc", format!("Discard ({})", discard_entries.len()), &p)
+                                                    .h(px(20.0))
+                                                    .text_color(rgb(p.del_fg))
+                                                    .border_color(rgb(p.del_bg))
                                                     .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                                                         this.set_hover_tooltip(TooltipId::SelectDiscardBulk, String::new(), false, *hov, cx);
                                                     }))
@@ -11204,7 +11227,7 @@ impl OxideGitApp {
                                         .flex()
                                         .child(
                                             div().flex_1().min_w_0().flex().flex_col()
-                                                .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(if active_choice == ConflictBlockChoice::Ours { p.add_bg } else { p.bg_panel })).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.add_fg)).child(format!("OURS ({})", blk.ours_label)))
+                                                .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(if active_choice == ConflictBlockChoice::Ours { p.add_bg } else { p.bg_panel })).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.add_fg)).child(format!("Yours ({})", blk.ours_label)))
                                                 .child(render_code_lines(ours_raw, p.bg_canvas, p.text_pri)),
                                         )
                                         .when(show_base, |d| {
@@ -11222,7 +11245,7 @@ impl OxideGitApp {
                                         .child(div().w(px(1.0)).bg(rgb(p.border_subtle)))
                                         .child(
                                             div().flex_1().min_w_0().flex().flex_col()
-                                                .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(if active_choice == ConflictBlockChoice::Theirs { p.accent_bg } else { p.bg_panel })).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent)).child(format!("THEIRS ({})", blk.theirs_label)))
+                                                .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(if active_choice == ConflictBlockChoice::Theirs { p.accent_bg } else { p.bg_panel })).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent)).child(format!("Incoming ({})", blk.theirs_label)))
                                                 .child(render_code_lines(theirs_raw, p.bg_canvas, p.text_pri)),
                                         ),
                                 )
@@ -11256,7 +11279,9 @@ impl OxideGitApp {
                                                             if active_choice == ConflictBlockChoice::Unresolved { p.bg_elevated } else { p.add_bg },
                                                         )),
                                                 )
-                                                .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("parsed in {:.1} ms", self.conflict_parse_ms))),
+                                                .when(self.config.ui_mode == UiMode::Advanced, |d| {
+                                                    d.child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("parsed in {:.1} ms", self.conflict_parse_ms)))
+                                                }),
                                         )
                                         .child(div().p(px(6.0)).child(self.conflict_result_input.clone())),
                                 )
@@ -12011,6 +12036,43 @@ impl OxideGitApp {
                             })),
                         ),
                 )
+                .child({
+                    let (acc_handle, _, acc_ok) = self.active_account_summary();
+                    div()
+                        .pt(px(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(if acc_ok {
+                            div()
+                                .id("dash_signed_in")
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .bg(rgb(p.add_bg))
+                                .text_size(px(FONT_XS))
+                                .text_color(rgb(p.add_fg))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.modal = Some(Modal::Accounts);
+                                    cx.notify();
+                                }))
+                                .child(icon("icons/check-circle.svg", 12.0, p.add_fg))
+                                .child(format!("GitHub: {acc_handle}"))
+                                .into_any_element()
+                        } else {
+                            secondary_btn("dash_signin", "Sign in to GitHub…", &p)
+                                .h(px(26.0))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.modal = Some(Modal::Accounts);
+                                    cx.notify();
+                                }))
+                                .into_any_element()
+                        })
+                })
                 .when(!self.config.recent_repos.is_empty(), |d| {
                     let recents: Vec<String> = self.config.recent_repos.iter().take(6).cloned().collect();
                     d.child(
@@ -12113,7 +12175,7 @@ impl OxideGitApp {
                             .gap(px(SPACE_2))
                             .child(div().text_size(px(FONT_LG + 3.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(name))
                             .child(pill_badge(
-                                if is_clone { "CLONE" } else { "LOCAL" },
+                                if is_clone { "REMOTE" } else { "LOCAL" },
                                 if is_clone { p.accent } else { p.text_muted },
                                 if is_clone { p.accent_bg } else { p.bg_elevated },
                             ))
@@ -16300,7 +16362,7 @@ impl OxideGitApp {
                                                             div().flex().items_center().gap(px(8.0)).min_w_0().flex_1()
                                                                 .child(div().truncate().text_size(px(FONT_SM)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(name))
                                                                 .child(pill_badge(
-                                                                    if is_clone { "CLONE" } else { "LOCAL" },
+                                                                    if is_clone { "REMOTE" } else { "LOCAL" },
                                                                     if is_clone { p.accent } else { p.text_muted },
                                                                     if is_clone { p.accent_bg } else { p.bg_elevated },
                                                                 )),
@@ -16930,6 +16992,8 @@ impl OxideGitApp {
                 div().flex_1().min_h_0().overflow_hidden().child(
                     if self.prs_loading {
                         render_diff_empty_state("icons/clock.svg", "Loading pull requests…", "", p.accent, &p)
+                    } else if self.github_remote.is_none() {
+                        render_diff_empty_state("icons/branch.svg", "Connect a remote", "GitHub or Enterprise remote required.", p.text_muted, &p)
                     } else if let Some(ref err) = self.prs_error {
                         render_diff_empty_state("icons/alert.svg", "Cannot load pull requests", err, p.mod_fg, &p)
                     } else if pr_count == 0 {
@@ -17016,15 +17080,23 @@ impl OxideGitApp {
             .flex()
             .flex_col()
             .child(match selected_pr_obj {
-                None => div().flex_1().child(
+                None => div().flex_1().flex().flex_col().items_center().justify_center().gap(px(SPACE_2)).child(
                     if self.github_remote.is_none() {
-                        render_diff_empty_state(
-                            "icons/branch.svg",
-                            "No GitHub remote",
-                            "Add a GitHub or GitHub Enterprise remote to view Pull Requests, Actions, and submit reviews.",
-                            p.text_muted,
-                            &p,
-                        )
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(SPACE_3))
+                            .max_w(px(420.0))
+                            .px(px(24.0))
+                            .child(icon("icons/branch.svg", 24.0, p.text_muted))
+                            .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("No GitHub remote configured"))
+                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).whitespace_normal().text_center().child("Add a GitHub or GitHub Enterprise remote to view Pull Requests, Actions, and submit reviews."))
+                            .child(primary_btn("pr_add_remote_cta", "Add GitHub remote…", true, &p).on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_category = SettingsCategory::Git;
+                                this.open_settings_modal(cx);
+                            })))
+                            .into_any_element()
                     } else {
                         render_diff_empty_state(
                             "icons/branch.svg",
@@ -18233,7 +18305,7 @@ impl OxideGitApp {
 
         let card = match modal {
             Modal::CommandPalette => div().into_any_element(),
-            Modal::Accounts => self.render_accounts_card(max_h, cx).into_any_element(),
+            Modal::Accounts => return self.render_accounts_card(max_h, cx),
             Modal::Clone => return self.render_clone_dialog(max_h, cx),
             Modal::NewRepo => {
                 let ent_c = cx.entity().clone();
@@ -19741,68 +19813,87 @@ impl OxideGitApp {
                     ("F5 / Ctrl+R", "Refresh repository"),
                     ("Ctrl+/", "Keyboard shortcut cheat sheet"),
                     ("[ / ] or Alt+↑/↓", "Previous / next conflict block"),
-                    ("Ctrl+Shift+O / T / B", "Accept Ours / Theirs / Both conflict"),
+                    ("Ctrl+Shift+O / T / B", "Accept Yours / Incoming / Both conflict"),
                     ("Ctrl+Shift+Z", "Undo last conflict choice"),
                     ("Esc", "Close dialog / popover / menu"),
                 ];
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/command.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Keyboard Shortcuts")))
-                            .child(div().flex().items_center().gap(px(6.0))
-                                .child({
-                                    let txt = rows.iter().map(|(k, d)| format!("{k}: {d}")).collect::<Vec<_>>().join("\n");
-                                    secondary_btn("sc_copy", "Copy All", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt.clone()));
-                                        this.set_toast("Copied keyboard shortcuts", false);
-                                        cx.notify();
-                                    }))
-                                })
-                                .child(secondary_btn("sc_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child(
-                        div().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().children(
-                            rows.into_iter().enumerate().map(|(ix, (k, d))| {
-                                let shown_k = self.config.custom_shortcuts.get(d).cloned().unwrap_or_else(|| k.to_string());
-                                div().id(("scr", ix)).px(px(12.0)).py(px(7.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                    .flex().items_center().justify_between().gap(px(12.0)).text_size(px(FONT_XS))
-                                    .child(div().text_color(rgb(p.text_sec)).child(d))
-                                    .child(pill_badge(shown_k, p.accent, p.bg_elevated))
-                            }),
-                        ),
-                    )
-                    .when(!self.config.custom_shortcuts.is_empty(), |d| {
-                        d.child(div().flex().items_center().justify_between().text_size(px(10.5))
+                let copy_txt = rows.iter().map(|(k, d)| format!("{k}: {d}")).collect::<Vec<_>>().join("\n");
+                let mut body: Vec<gpui::AnyElement> = vec![
+                    div().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().children(
+                        rows.into_iter().enumerate().map(|(ix, (k, d))| {
+                            let shown_k = self.config.custom_shortcuts.get(d).cloned().unwrap_or_else(|| k.to_string());
+                            div().id(("scr", ix)).px(px(12.0)).py(px(7.0)).border_b_1().border_color(rgb(p.border_subtle))
+                                .flex().items_center().justify_between().gap(px(12.0)).text_size(px(FONT_XS))
+                                .child(div().text_color(rgb(p.text_sec)).child(d))
+                                .child(pill_badge(shown_k, p.accent, p.bg_elevated))
+                        }),
+                    ).into_any_element(),
+                ];
+                if !self.config.custom_shortcuts.is_empty() {
+                    body.push(
+                        div().flex().items_center().justify_between().text_size(px(10.5))
                             .child(div().text_color(rgb(p.text_muted)).child(format!("{} custom override(s) in config.json", self.config.custom_shortcuts.len())))
-                            .child(secondary_btn("sc_reset", "Reset Overrides", &p).h(px(22.0)).on_click(cx.listener(|this, _, _, cx| {
+                            .child(secondary_btn("sc_reset", "Reset overrides", &p).h(px(22.0)).on_click(cx.listener(|this, _, _, cx| {
                                 this.config.custom_shortcuts.clear();
                                 this.config.save();
                                 this.set_toast("Reset custom shortcut overrides", false);
                                 cx.notify();
-                            }))))
-                    })
-                    .child(
-                        div().flex().items_center().gap(px(6.0))
-                            .child(div().flex_1().child(self.sc_action_input.clone()))
-                            .child(div().w(px(150.0)).child(self.sc_key_input.clone()))
-                            .child(primary_btn("sc_save_ov", "Save", true, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                let act = this.sc_action_input.read(cx).value().trim().to_string();
-                                let key = this.sc_key_input.read(cx).value().trim().to_string();
-                                if act.is_empty() || key.is_empty() {
-                                    this.show_error("Enter both an action label and a shortcut key.".to_string());
-                                } else {
-                                    this.config.custom_shortcuts.insert(act.clone(), key.clone());
-                                    this.config.save();
-                                    this.sc_action_input.update(cx, |i, cx| i.clear(cx));
-                                    this.sc_key_input.update(cx, |i, cx| i.clear(cx));
-                                    this.set_toast(format!("Saved shortcut '{key}' for {act}"), false);
-                                }
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                            })))
+                            .into_any_element(),
+                    );
+                }
+                body.push(
+                    div().flex().items_center().gap(px(6.0))
+                        .child(div().flex_1().child(self.sc_action_input.clone()))
+                        .child(div().w(px(150.0)).child(self.sc_key_input.clone()))
+                        .child(primary_btn("sc_save_ov", "Save", true, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                            let act = this.sc_action_input.read(cx).value().trim().to_string();
+                            let key = this.sc_key_input.read(cx).value().trim().to_string();
+                            if act.is_empty() || key.is_empty() {
+                                this.show_error("Enter both an action label and a shortcut key.".to_string());
+                            } else {
+                                this.config.custom_shortcuts.insert(act.clone(), key.clone());
+                                this.config.save();
+                                this.sc_action_input.update(cx, |i, cx| i.clear(cx));
+                                this.sc_key_input.update(cx, |i, cx| i.clear(cx));
+                                this.set_toast(format!("Saved shortcut '{key}' for {act}"), false);
+                            }
+                            cx.notify();
+                        })))
+                        .into_any_element(),
+                );
+                let copy_btn = secondary_btn("sc_copy", "Copy all", &p).h(px(30.0)).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_txt.clone()));
+                    this.set_toast("Copied keyboard shortcuts", false);
+                    cx.notify();
+                })).into_any_element();
+                let ent_c = cx.entity().clone();
+                let ent_s = cx.entity().clone();
+                return render_dialog_shell(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/command.svg",
+                        icon_color: p.accent,
+                        title: "Keyboard shortcuts".into(),
+                        description: Some("Quick keys across OxideGit. Add custom overrides below.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(copy_btn),
+                    },
+                    body,
+                    &p,
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::ReportProblem => {
                 let raw_diag = format!(
@@ -23247,44 +23338,64 @@ impl OxideGitApp {
         )
     }
 
-    fn render_accounts_card(&self, max_h: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_accounts_card(&self, max_h: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = self.palette;
         let tabs = [
-            (AccountsTab::Browser, "Browser Sign-In"),
-            (AccountsTab::Saved, "Saved Accounts"),
-            (AccountsTab::Pat, "Manual PAT"),
+            (AccountsTab::Browser, "Browser sign-in"),
+            (AccountsTab::Saved, "Saved accounts"),
+            (AccountsTab::Pat, "Access token"),
         ];
-        dialog_card(DialogSize::Large, max_h, &p)
+        let body = div().flex().gap(px(16.0)).min_h(px(300.0))
             .child(
-                div().flex().items_center().justify_between()
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Accounts"))
-                    .child(secondary_btn("acc_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
+                div().w(px(156.0)).flex_shrink_0().p(px(6.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).flex().flex_col().gap(px(4.0))
+                    .children(tabs.into_iter().enumerate().map(|(ti, (tab, lbl))| {
+                        let active = self.accounts_tab == tab;
+                        div().id(("acctab", ti)).px(px(10.0)).py(px(7.0)).rounded(px(R_MD))
+                            .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                            .text_size(px(FONT_SM))
+                            .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                            .text_color(rgb(if active { p.accent } else { p.text_sec }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| { this.accounts_tab = tab; cx.notify(); }))
+                            .child(lbl)
+                    })),
             )
             .child(
-                div().flex().gap(px(16.0)).min_h(px(300.0))
-                    .child(
-                        div().w(px(156.0)).flex_shrink_0().p(px(6.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).flex().flex_col().gap(px(4.0))
-                            .children(tabs.into_iter().enumerate().map(|(ti, (tab, lbl))| {
-                                let active = self.accounts_tab == tab;
-                                div().id(("acctab", ti)).px(px(10.0)).py(px(7.0)).rounded(px(R_MD))
-                                    .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
-                                    .hover(|s| s.bg(rgb(p.bg_hover)))
-                                    .text_size(px(FONT_SM))
-                                    .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
-                                    .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| { this.accounts_tab = tab; cx.notify(); }))
-                                    .child(lbl)
-                            })),
-                    )
-                    .child(
-                        div().flex_1().min_w_0().flex().flex_col().gap(px(10.0)).child(match self.accounts_tab {
-                            AccountsTab::Browser => self.render_accounts_browser(cx).into_any_element(),
-                            AccountsTab::Saved => self.render_accounts_saved(cx).into_any_element(),
-                            AccountsTab::Pat => self.render_accounts_pat(cx).into_any_element(),
-                        }),
-                    ),
+                div().flex_1().min_w_0().flex().flex_col().gap(px(10.0)).child(match self.accounts_tab {
+                    AccountsTab::Browser => self.render_accounts_browser(cx).into_any_element(),
+                    AccountsTab::Saved => self.render_accounts_saved(cx).into_any_element(),
+                    AccountsTab::Pat => self.render_accounts_pat(cx).into_any_element(),
+                }),
             )
+            .into_any_element();
+        let ent_c = cx.entity().clone();
+        let ent_s = cx.entity().clone();
+        render_dialog_shell(
+            DialogShellProps {
+                size: DialogSize::Large,
+                kind: DialogKind::Form,
+                icon_path: "icons/users.svg",
+                icon_color: p.accent,
+                title: "Accounts".into(),
+                description: Some("Sign in with GitHub or GitHub Enterprise. Credentials are stored securely in Windows Credential Manager.".into()),
+                primary_tone: DialogTone::Neutral,
+                motion_t: 1.0,
+                max_height_px: max_h,
+                remember_label: None,
+                remember_checked: false,
+                safe_label: "Close".into(),
+                primary_label: None,
+                primary_enabled: false,
+                extra_footer_left: None,
+            },
+            vec![body],
+            &p,
+            move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+            move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+            |_, _| {},
+            None,
+        )
     }
 
     fn render_accounts_browser(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -23408,55 +23519,85 @@ impl OxideGitApp {
                 crate::dialog::dialog_progress_section(0.45, "Cloning repository…", self.busy_label.clone(), &p),
             );
         }
-        body.push(self.clone_url_input.clone().into_any_element());
-        body.push(
+        body.push(crate::dialog::dialog_field_row(
+            "Repository URL",
+            self.clone_url_input.clone().into_any_element(),
+            None,
+            &p,
+        ));
+        body.push(crate::dialog::dialog_field_row(
+            "Save in folder",
             div().flex().gap(px(8.0))
                 .child(div().flex_1().child(self.clone_parent_input.clone()))
                 .child(secondary_btn("cl_browse", "Browse…", &p).on_click(cx.listener(|this, _, _, cx| this.pick_folder_for("clone_parent", cx))))
                 .into_any_element(),
-        );
-        body.push(self.clone_folder_input.clone().into_any_element());
+            None,
+            &p,
+        ));
+        body.push(crate::dialog::dialog_field_row(
+            "Folder name (optional)",
+            self.clone_folder_input.clone().into_any_element(),
+            None,
+            &p,
+        ));
+        let adv_open = self.clone_show_advanced || self.clone_shallow || self.clone_partial || self.clone_sparse;
         body.push(
-            div().flex().items_center().gap(px(8.0)).flex_wrap()
+            div().flex().flex_col().gap(px(6.0))
                 .child(
-                    div().id("cl_shallow").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                        .bg(rgb(if self.clone_shallow { p.accent_bg } else { p.bg_elevated }))
-                        .border_1().border_color(rgb(if self.clone_shallow { p.accent } else { p.border_subtle }))
-                        .font_family("Cascadia Mono").text_size(px(11.0))
-                        .text_color(rgb(if self.clone_shallow { p.accent } else { p.text_sec }))
-                        .cursor_pointer()
+                    div().id("cl_adv_toggle").flex().items_center().gap(px(5.0)).cursor_pointer()
+                        .text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
+                        .hover(|s| s.text_color(rgb(p.text_pri)))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.clone_shallow = !this.clone_shallow;
+                            this.clone_show_advanced = !this.clone_show_advanced;
                             cx.notify();
                         }))
-                        .child(if self.clone_shallow { "✓ Shallow (--depth=1)" } else { "Shallow (--depth=1)" }),
+                        .child(icon(if adv_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, 11.0, p.text_muted))
+                        .child("Advanced clone options"),
                 )
-                .child(
-                    div().id("cl_partial").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                        .bg(rgb(if self.clone_partial { p.accent_bg } else { p.bg_elevated }))
-                        .border_1().border_color(rgb(if self.clone_partial { p.accent } else { p.border_subtle }))
-                        .font_family("Cascadia Mono").text_size(px(11.0))
-                        .text_color(rgb(if self.clone_partial { p.accent } else { p.text_sec }))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clone_partial = !this.clone_partial;
-                            cx.notify();
-                        }))
-                        .child(if self.clone_partial { "✓ Partial (--filter=blob:none)" } else { "Partial (--filter=blob:none)" }),
-                )
-                .child(
-                    div().id("cl_sparse").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                        .bg(rgb(if self.clone_sparse { p.accent_bg } else { p.bg_elevated }))
-                        .border_1().border_color(rgb(if self.clone_sparse { p.accent } else { p.border_subtle }))
-                        .font_family("Cascadia Mono").text_size(px(11.0))
-                        .text_color(rgb(if self.clone_sparse { p.accent } else { p.text_sec }))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.clone_sparse = !this.clone_sparse;
-                            cx.notify();
-                        }))
-                        .child(if self.clone_sparse { "✓ Sparse (--sparse)" } else { "Sparse (--sparse)" }),
-                )
+                .when(adv_open, |d| {
+                    d.child(
+                        div().flex().items_center().gap(px(8.0)).flex_wrap()
+                            .child(
+                                div().id("cl_shallow").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                                    .bg(rgb(if self.clone_shallow { p.accent_bg } else { p.bg_elevated }))
+                                    .border_1().border_color(rgb(if self.clone_shallow { p.accent } else { p.border_subtle }))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(if self.clone_shallow { p.accent } else { p.text_sec }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clone_shallow = !this.clone_shallow;
+                                        cx.notify();
+                                    }))
+                                    .child(if self.clone_shallow { "✓ Latest commit only (shallow)" } else { "Latest commit only (shallow)" }),
+                            )
+                            .child(
+                                div().id("cl_partial").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                                    .bg(rgb(if self.clone_partial { p.accent_bg } else { p.bg_elevated }))
+                                    .border_1().border_color(rgb(if self.clone_partial { p.accent } else { p.border_subtle }))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(if self.clone_partial { p.accent } else { p.text_sec }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clone_partial = !this.clone_partial;
+                                        cx.notify();
+                                    }))
+                                    .child(if self.clone_partial { "✓ Skip old file contents (partial)" } else { "Skip old file contents (partial)" }),
+                            )
+                            .child(
+                                div().id("cl_sparse").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                                    .bg(rgb(if self.clone_sparse { p.accent_bg } else { p.bg_elevated }))
+                                    .border_1().border_color(rgb(if self.clone_sparse { p.accent } else { p.border_subtle }))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(if self.clone_sparse { p.accent } else { p.text_sec }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clone_sparse = !this.clone_sparse;
+                                        cx.notify();
+                                    }))
+                                    .child(if self.clone_sparse { "✓ Sparse checkout" } else { "Sparse checkout" }),
+                            ),
+                    )
+                })
                 .into_any_element(),
         );
         body.push(
