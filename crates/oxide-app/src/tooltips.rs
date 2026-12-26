@@ -218,20 +218,23 @@ pub fn build_tooltip(id: TooltipId, ctx: &TooltipContext<'_>) -> TooltipSpec {
         ),
         TooltipId::PrimaryAction => {
             if ctx.conflict_count > 0 {
+                let w = if ctx.conflict_count == 1 { "conflict" } else { "conflicts" };
                 TooltipSpec::detailed(
-                    format!("Resolve {} merge conflict(s)", ctx.conflict_count),
+                    format!("Resolve {} merge {w}", ctx.conflict_count),
                     "Opens the inline conflict resolver so you can choose which changes to keep.",
                     None,
                 )
             } else if ctx.behind > 0 {
+                let w = if ctx.behind == 1 { "commit" } else { "commits" };
                 TooltipSpec::detailed(
-                    format!("Pull {} new commit(s) from {rem}/{br}", ctx.behind),
+                    format!("Pull {} new {w} from {rem}/{br}", ctx.behind),
                     "Downloads remote updates and merges them into your local branch.",
                     None,
                 )
             } else if ctx.ahead > 0 {
+                let w = if ctx.ahead == 1 { "commit" } else { "commits" };
                 TooltipSpec::detailed(
-                    format!("Push: send {} commit(s) to {rem}/{br}", ctx.ahead),
+                    format!("Push: send {} {w} to {rem}/{br}", ctx.ahead),
                     "Uploads your local commits so your team can see them.",
                     None,
                 )
@@ -478,8 +481,14 @@ mod tests {
             short_sha: "deadbee",
         };
         let spec = build_tooltip(TooltipId::PrimaryAction, &ctx);
-        assert!(spec.title.contains("3 commit(s)"));
+        assert!(spec.title.contains("3 commits"));
         assert!(spec.title.contains("origin/feat/ui"));
+
+        let mut single_ctx = ctx.clone();
+        single_ctx.conflict_count = 1;
+        let single_spec = build_tooltip(TooltipId::PrimaryAction, &single_ctx);
+        assert!(single_spec.title.contains("1 merge conflict"));
+        assert!(!single_spec.title.contains("(s)"));
 
         let head_co = build_tooltip(TooltipId::CommitCheckout, &ctx);
         assert!(head_co.title.to_ascii_lowercase().contains("already"));
