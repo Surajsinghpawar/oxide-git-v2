@@ -9,9 +9,10 @@ use crate::accounts::{delete_named_secret, read_named_secret, save_named_secret}
 use crate::github::current_network_options;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -174,6 +175,8 @@ pub struct AiConfig {
     pub redact_secrets: bool,
     /// Optional CLI tool name for `CliBridge` (`"claude"`, `"codex"`, `"gemini"`, or `"gh"`).
     pub cli_tool: String,
+    /// Optional team style instructions appended to Commit & PR generation prompts.
+    pub custom_style_prompt: String,
     /// Per-repository privacy list where cloud AI providers are blocked.
     pub local_only_repos: Vec<String>,
 }
@@ -187,6 +190,7 @@ impl Default for AiConfig {
             smart_model: String::new(),
             redact_secrets: true,
             cli_tool: String::new(),
+            custom_style_prompt: String::new(),
             local_only_repos: Vec::new(),
         }
     }
@@ -621,6 +625,461 @@ pub fn parse_nl_history_filter(raw: &str) -> String {
         .to_string()
 }
 
+/// Estimates approximate token count (~4 chars/token) for prompt budgeting.
+pub fn estimate_tokens(text: &str) -> usize {
+    (text.len() + 3) / 4
+}
+
+/// Estimates rough input cost in USD for common cloud models; returns `None` for local/CLI.
+pub fn estimate_input_cost_usd(kind: AiProviderKind, model: &str, input_tokens: usize) -> Option<f64> {
+    if kind.is_local() || kind == AiProviderKind::CliBridge {
+        return None;
+    }
+    let m = model.to_ascii_lowercase();
+    let per_million = if m.contains("mini") || m.contains("flash") || m.contains("haiku") {
+        0.15
+    } else if m.contains("sonnet") || m.contains("gpt-4o") || m.contains("pro") {
+        2.50
+    } else {
+        0.50
+    };
+    Some((input_tokens as f64 / 1_000_000.0) * per_million)
+}
+
+pub fn format_token_cost_badge(kind: AiProviderKind, model: &str, text: &str) -> String {
+    let toks = estimate_tokens(text);
+    match estimate_input_cost_usd(kind, model, toks) {
+        Some(usd) => format!("~{toks} tokens · ~${usd:.4}"),
+        None => format!("~{toks} tokens · local/sub"),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SafeErrorAction {
+    CheckIndexLock,
+    PullWithRebase,
+    ManageAccounts,
+    OpenAiSettings,
+    ViewChanges,
+}
+
+impl SafeErrorAction {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::CheckIndexLock => "Check stale index.lock…",
+            Self::PullWithRebase => "Pull with Rebase",
+            Self::ManageAccounts => "Manage Accounts…",
+            Self::OpenAiSettings => "Open AI Settings…",
+            Self::ViewChanges => "View Changes",
+        }
+    }
+}
+
+/// Suggests safe, deterministic one-click recovery buttons for common Git/GitHub/AI errors.
+pub fn suggest_safe_error_actions(error_text: &str) -> Vec<SafeErrorAction> {
+    let low = error_text.to_ascii_lowercase();
+    let mut out = Vec::new();
+    if low.contains("index.lock") || low.contains("unable to create") && low.contains("lock") {
+        out.push(SafeErrorAction::CheckIndexLock);
+    }
+    if low.contains("non-fast-forward") || low.contains("fetch first") || low.contains("tip of your current branch is behind") {
+        out.push(SafeErrorAction::PullWithRebase);
+    }
+    if low.contains("401") || low.contains("unauthorized") || low.contains("authentication failed") || low.contains("bad credentials") {
+        out.push(SafeErrorAction::ManageAccounts);
+    }
+    if low.contains("api key") || low.contains("ai assistant") || low.contains("429") || low.contains("rate limit") {
+        out.push(SafeErrorAction::OpenAiSettings);
+    }
+    if low.contains("conflict") || low.contains("unmerged") {
+        out.push(SafeErrorAction::ViewChanges);
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitGroup {
+    pub message: String,
+    pub files: Vec<String>,
+}
+
+pub fn build_split_commits_prompt(files: &[String], diff: &str) -> (String, String) {
+    let sys = "Split these changed files into 2-5 logical, atomic commits. Respond ONLY with blocks in this exact format:\nGROUP: <concise commit message>\nFILE: <path>\nFILE: <path>\n\nDo not omit files and do not add commentary.";
+    let flist = files.iter().take(60).cloned().collect::<Vec<_>>().join("\n");
+    let compressed = compress_diff_for_prompt(diff, MAX_DIFF_PROMPT_CHARS);
+    let user = format!("Changed files:\n{flist}\n\nDiff:\n{compressed}");
+    (sys.to_string(), user)
+}
+
+pub fn parse_split_commit_groups(raw: &str) -> Vec<CommitGroup> {
+    let mut groups: Vec<CommitGroup> = Vec::new();
+    for line in strip_code_fences(raw).lines() {
+        let t = line.trim();
+        if let Some(msg) = t.strip_prefix("GROUP:") {
+            let m = msg.trim().to_string();
+            if !m.is_empty() {
+                groups.push(CommitGroup { message: m, files: Vec::new() });
+            }
+        } else if let Some(fp) = t.strip_prefix("FILE:") {
+            let f = fp.trim().trim_matches('`').to_string();
+            if !f.is_empty() {
+                if let Some(last) = groups.last_mut() {
+                    last.files.push(f);
+                }
+            }
+        }
+    }
+    groups.retain(|g| !g.files.is_empty());
+    groups
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewFinding {
+    pub severity: String,
+    pub text: String,
+}
+
+pub fn parse_review_findings(raw: &str) -> Vec<ReviewFinding> {
+    let mut out = Vec::new();
+    for line in strip_code_fences(raw).lines() {
+        let t = line.trim().trim_start_matches(['-', '*', '•']).trim();
+        if t.is_empty() {
+            continue;
+        }
+        let mut sev = "Note";
+        let mut body = t;
+        for (tag, label) in [
+            ("[Bug]", "Bug"),
+            ("[Security]", "Security"),
+            ("[Risk]", "Risk"),
+            ("[Style]", "Style"),
+        ] {
+            if let Some(rest) = t.strip_prefix(tag) {
+                sev = label;
+                body = rest.trim().trim_start_matches(':').trim();
+                break;
+            }
+        }
+        if sev != "Note" || !out.is_empty() || t.len() > 10 {
+            out.push(ReviewFinding {
+                severity: sev.to_string(),
+                text: body.to_string(),
+            });
+        }
+    }
+    out
+}
+
+pub fn build_nl_action_prompt(query: &str, catalog: &[(&str, &str)]) -> (String, String) {
+    let sys = "You map a user's plain-English request to the single best matching OxideGit action ID from the list below. Reply with ONLY the exact action ID (e.g. hist_undo_tl) and nothing else. If none match, reply NONE.";
+    let list = catalog
+        .iter()
+        .map(|(id, lbl)| format!("{id}: {lbl}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user = format!("Actions:\n{list}\n\nRequest: {}", query.trim());
+    (sys.to_string(), user)
+}
+
+pub fn parse_nl_action_id(raw: &str, valid_ids: &[&str]) -> Option<String> {
+    let candidate = strip_code_fences(raw)
+        .lines()
+        .map(|l| l.trim().trim_matches(|c| c == '`' || c == '"' || c == '\''))
+        .find(|l| !l.is_empty())?
+        .to_string();
+    if candidate.eq_ignore_ascii_case("NONE") {
+        return None;
+    }
+    valid_ids
+        .iter()
+        .find(|id| **id == candidate)
+        .map(|s| (*s).to_string())
+}
+
+pub fn build_bisect_rebase_prompt(
+    active_op: &str,
+    branch: &str,
+    recent_log: &str,
+    conflicts: &[String],
+) -> (String, String) {
+    let sys = "You help developers recover from Git rebase, cherry-pick, or bisect situations. Give: (1) Current state in 1 sentence, (2) Safest next steps in 2-3 bullets, and (3) If bisecting, a useful `git bisect run` test command idea.";
+    let c_str = if conflicts.is_empty() {
+        "none".to_string()
+    } else {
+        conflicts.join(", ")
+    };
+    let user = format!(
+        "Operation: {active_op}\nBranch: {branch}\nConflicted files: {c_str}\n\nRecent commits:\n{recent_log}"
+    );
+    (sys.to_string(), user)
+}
+
+/// Fetches available model IDs from the active provider (`/v1/models` or Ollama `/api/tags`).
+pub fn fetch_available_models(cfg: &AiConfig, auth_token: Option<&str>) -> Result<Vec<String>, String> {
+    if cfg.provider == AiProviderKind::Off {
+        return Err("Pick an AI provider first.".to_string());
+    }
+    if cfg.provider == AiProviderKind::CliBridge {
+        return Ok(detect_cli_tools().into_iter().map(|t| format!("cli:{t}")).collect());
+    }
+    if cfg.provider == AiProviderKind::Claude {
+        return Ok(vec![
+            "claude-3-5-haiku-latest".to_string(),
+            "claude-sonnet-4-20250514".to_string(),
+            "claude-3-7-sonnet-latest".to_string(),
+        ]);
+    }
+    let endpoint = cfg.effective_endpoint();
+    let models_url = if cfg.provider == AiProviderKind::Ollama {
+        let base = endpoint.split("/v1/").next().unwrap_or("http://localhost:11434");
+        format!("{base}/api/tags")
+    } else if let Some(base) = endpoint.strip_suffix("/chat/completions") {
+        format!("{base}/models")
+    } else {
+        return Err("Cannot derive models URL from this endpoint.".to_string());
+    };
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cfg_txt = format!(
+        "url = \"{}\"\nsilent\nshow-error\nlocation\nconnect-timeout = 8\nmax-time = 15\n",
+        escape_curl_val(&models_url)
+    );
+    if let Some(tok) = auth_token.filter(|t| !t.trim().is_empty()) {
+        cfg_txt.push_str(&format!("header = \"Authorization: Bearer {}\"\n", escape_curl_val(tok.trim())));
+    }
+    let (proxy, ca) = current_network_options();
+    if !proxy.is_empty() {
+        cfg_txt.push_str(&format!("proxy = \"{}\"\n", escape_curl_val(&proxy)));
+    }
+    if !ca.is_empty() {
+        cfg_txt.push_str(&format!("cacert = \"{}\"\n", escape_curl_val(&ca.replace('\\', "/"))));
+    }
+    let mut cmd = Command::new(curl_bin);
+    cmd.args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| format!("Failed invoking {curl_bin}: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg_txt.as_bytes());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid models response: {e}"))?;
+    let mut models: Vec<String> = if cfg.provider == AiProviderKind::Ollama {
+        v.get("models")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        v.get("data")
+            .and_then(|a| a.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|m| m.get("id").and_then(|n| n.as_str()).map(|s| s.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    models.sort();
+    models.dedup();
+    models.truncate(30);
+    if models.is_empty() {
+        Err("No models returned by endpoint.".to_string())
+    } else {
+        Ok(models)
+    }
+}
+
+/// Invokes an AI chat request with live cancellation and optional SSE streaming callbacks
+/// (OpenAI-compatible providers stream token-by-token; Claude & CLI Bridge deliver full text).
+pub fn invoke_ai_chat_streaming(
+    cfg: &AiConfig,
+    auth_token: Option<&str>,
+    repo_key: Option<&str>,
+    use_smart_model: bool,
+    system_prompt: &str,
+    user_prompt: &str,
+    cancel: Option<&AtomicBool>,
+    mut on_chunk: Option<&mut dyn FnMut(&str)>,
+) -> Result<AiReply, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err("Cancelled.".to_string());
+    }
+    if cfg.provider == AiProviderKind::Claude || cfg.provider == AiProviderKind::CliBridge {
+        let reply = invoke_ai_chat(cfg, auth_token, repo_key, use_smart_model, system_prompt, user_prompt)?;
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("Cancelled.".to_string());
+        }
+        if let Some(cb) = on_chunk.as_mut() {
+            cb(&reply.text);
+        }
+        return Ok(reply);
+    }
+    cfg.check_repo_allowed(repo_key)?;
+    let endpoint = cfg.effective_endpoint();
+    let model = cfg.effective_model(use_smart_model);
+    if model.is_empty() {
+        return Err("Set a model name in Settings → AI.".to_string());
+    }
+    if cfg.provider.needs_api_key() && auth_token.is_none_or(|t| t.trim().is_empty()) {
+        return Err(format!("Add an API key for {} in Settings → AI.", cfg.provider.label()));
+    }
+    if cfg.provider.uses_github_token() && auth_token.is_none_or(|t| t.trim().is_empty()) {
+        return Err("Sign in to GitHub (or add a GitHub Models key in Settings → AI).".to_string());
+    }
+    let (safe_user, redacted_count) = if cfg.redact_secrets && !cfg.provider.is_local() {
+        redact_secrets(user_prompt)
+    } else {
+        (user_prompt.to_string(), 0)
+    };
+    let styled_sys = if cfg.custom_style_prompt.trim().is_empty() {
+        system_prompt.to_string()
+    } else {
+        format!("{system_prompt}\n\nTeam style instructions: {}", cfg.custom_style_prompt.trim())
+    };
+    let body = json!({
+        "model": model,
+        "temperature": 0.2,
+        "stream": true,
+        "messages": [
+            {"role": "system", "content": styled_sys},
+            {"role": "user", "content": safe_user}
+        ],
+    })
+    .to_string();
+    let tmp_body = std::env::temp_dir().join(format!(
+        "oxide-ai-stream-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::write(&tmp_body, &body).map_err(|e| e.to_string())?;
+    let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
+    let mut cfg_txt = format!(
+        "url = \"{}\"\nrequest = \"POST\"\nsilent\nshow-error\nlocation\nno-buffer\nconnect-timeout = 10\nmax-time = 60\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\ndata-binary = \"@{}\"\n",
+        escape_curl_val(&endpoint),
+        tmp_body.to_string_lossy().replace('\\', "/")
+    );
+    if let Some(tok) = auth_token.filter(|t| !t.trim().is_empty()) {
+        cfg_txt.push_str(&format!("header = \"Authorization: Bearer {}\"\n", escape_curl_val(tok.trim())));
+    }
+    let (proxy, ca) = current_network_options();
+    if !proxy.is_empty() {
+        cfg_txt.push_str(&format!("proxy = \"{}\"\n", escape_curl_val(&proxy)));
+    }
+    if !ca.is_empty() {
+        cfg_txt.push_str(&format!("cacert = \"{}\"\n", escape_curl_val(&ca.replace('\\', "/"))));
+    }
+
+    let t0 = Instant::now();
+    let mut cmd = Command::new(curl_bin);
+    cmd.args(["--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_body);
+        format!("Failed invoking {curl_bin}: {e}")
+    })?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(cfg_txt.as_bytes());
+    }
+
+    let mut full_text = String::new();
+    let mut raw_fallback = String::new();
+    let mut cancelled = false;
+    if let Some(stdout) = child.stdout.take() {
+        let reader = BufReader::new(stdout);
+        for line_res in reader.lines() {
+            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+                let _ = child.kill();
+                cancelled = true;
+                break;
+            }
+            let Ok(line) = line_res else { break };
+            if let Some(data) = line.strip_prefix("data:") {
+                let payload = data.trim();
+                if payload == "[DONE]" {
+                    break;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(payload) {
+                    if let Some(delta) = v
+                        .get("choices")
+                        .and_then(|c| c.get(0))
+                        .and_then(|c| c.get("delta"))
+                        .and_then(|d| d.get("content"))
+                        .and_then(|s| s.as_str())
+                    {
+                        full_text.push_str(delta);
+                        if let Some(cb) = on_chunk.as_mut() {
+                            cb(delta);
+                        }
+                    } else if let Some(msg) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+                        let _ = child.kill();
+                        let _ = std::fs::remove_file(&tmp_body);
+                        return Err(format!("{} error: {msg}", cfg.provider.label()));
+                    }
+                }
+            } else if !line.trim().is_empty() {
+                raw_fallback.push_str(&line);
+                raw_fallback.push('\n');
+            }
+        }
+    }
+    if cancelled {
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&tmp_body);
+        return Err("AI request cancelled.".to_string());
+    }
+    // Poll briefly so exit completes cleanly.
+    for _ in 0..20 {
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let _ = child.kill();
+            let _ = std::fs::remove_file(&tmp_body);
+            return Err("AI request cancelled.".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(&tmp_body);
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() { "AI streaming request failed.".to_string() } else { stderr });
+    }
+    if full_text.is_empty() && !raw_fallback.trim().is_empty() {
+        let parsed = parse_openai_response(&raw_fallback)?;
+        if let Some(cb) = on_chunk.as_mut() {
+            cb(&parsed);
+        }
+        full_text = parsed;
+    }
+    if full_text.trim().is_empty() {
+        return Err("AI returned an empty response.".to_string());
+    }
+    Ok(AiReply {
+        text: full_text,
+        model,
+        elapsed_ms: t0.elapsed().as_millis(),
+        redacted_count,
+    })
+}
+
 pub fn build_commit_explain_prompt(
     short_hash: &str,
     subject: &str,
@@ -983,8 +1442,13 @@ pub fn invoke_ai_chat(
     } else {
         (user_prompt.to_string(), 0)
     };
+    let styled_sys = if cfg.custom_style_prompt.trim().is_empty() {
+        system_prompt.to_string()
+    } else {
+        format!("{system_prompt}\n\nTeam style instructions: {}", cfg.custom_style_prompt.trim())
+    };
     if cfg.provider == AiProviderKind::CliBridge {
-        let mut reply = invoke_cli_bridge(&cfg.cli_tool, system_prompt, &safe_user)?;
+        let mut reply = invoke_cli_bridge(&cfg.cli_tool, &styled_sys, &safe_user)?;
         reply.redacted_count = redacted_count;
         return Ok(reply);
     }
@@ -1011,7 +1475,7 @@ pub fn invoke_ai_chat(
         let body = json!({
             "model": model,
             "max_tokens": 1024,
-            "system": system_prompt,
+            "system": styled_sys,
             "messages": [{"role": "user", "content": safe_user}],
         })
         .to_string();
@@ -1028,7 +1492,7 @@ pub fn invoke_ai_chat(
             "model": model,
             "temperature": 0.2,
             "messages": [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": styled_sys},
                 {"role": "user", "content": safe_user}
             ],
         })
@@ -1223,5 +1687,35 @@ mod tests {
             ..AiConfig::default()
         };
         assert!(cli_cfg.check_repo_allowed(None).is_ok());
+    }
+
+    #[test]
+    fn parses_split_groups_findings_actions_and_token_estimates() {
+        let raw_groups = "GROUP: feat(ai): add splitter\nFILE: src/ai.rs\nFILE: src/app.rs\n\nGROUP: test: add unit tests\nFILE: tests/ai.rs\n";
+        let groups = parse_split_commit_groups(raw_groups);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].files, vec!["src/ai.rs", "src/app.rs"]);
+        assert_eq!(groups[1].message, "test: add unit tests");
+
+        let findings = parse_review_findings("- [Bug] src/a.rs:12 potential panic\n- [Security] token logged\n- [Style] rename x");
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings[0].severity, "Bug");
+        assert_eq!(findings[1].severity, "Security");
+        assert_eq!(findings[2].severity, "Style");
+
+        assert_eq!(
+            parse_nl_action_id("`hist_undo_tl`\n", &["hist_undo_tl", "sync_push"]),
+            Some("hist_undo_tl".to_string())
+        );
+        assert_eq!(parse_nl_action_id("NONE", &["sync_push"]), None);
+
+        let acts = suggest_safe_error_actions("fatal: index.lock exists; 401 unauthorized");
+        assert!(acts.contains(&SafeErrorAction::CheckIndexLock));
+        assert!(acts.contains(&SafeErrorAction::ManageAccounts));
+
+        assert!(estimate_tokens("hello world!") >= 3);
+        assert!(estimate_input_cost_usd(AiProviderKind::Ollama, "llama3.2", 1000).is_none());
+        assert!(estimate_input_cost_usd(AiProviderKind::OpenAi, "gpt-4o-mini", 1000).unwrap() > 0.0);
+        assert!(format_token_cost_badge(AiProviderKind::Ollama, "llama3.2", "abcd").contains("local/sub"));
     }
 }

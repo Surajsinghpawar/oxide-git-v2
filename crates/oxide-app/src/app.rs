@@ -140,6 +140,17 @@ pub enum Modal {
     },
     ConfirmForcePush,
     ConfirmDeleteBranch(String),
+    DeleteBranchOptions {
+        name: String,
+        local_exists: bool,
+        remote_exists: bool,
+        is_current: bool,
+        is_default: bool,
+        is_protected: bool,
+        unmerged_commits: usize,
+        del_local: bool,
+        del_remote: bool,
+    },
     ConfirmRemoveAccount {
         id: String,
         label: String,
@@ -391,6 +402,12 @@ pub enum Modal {
         title: String,
         subtitle: String,
         content: String,
+        pr_number: Option<u64>,
+        error_actions: Vec<oxide_core::ai::SafeErrorAction>,
+        is_review: bool,
+    },
+    AiSplitCommits {
+        groups: Vec<oxide_core::ai::CommitGroup>,
     },
     AiAsk {
         context_label: String,
@@ -508,9 +525,20 @@ enum WorkerEvent {
     },
     AiSettingsTestDone(Result<String, String>),
     AiLocalDetected(Vec<oxide_core::LocalAiProbe>),
+    AiClisScanned(Vec<String>),
+    AiModelsFetched(Result<Vec<String>, String>),
+    AiStreamChunk {
+        title: String,
+        chunk: String,
+    },
+    AiSplitCommitsLoaded(Result<Vec<oxide_core::ai::CommitGroup>, String>),
+    AiNlActionMatched(Result<Option<String>, String>),
     AiTextResult {
         title: String,
         subtitle: String,
+        pr_number: Option<u64>,
+        error_actions: Vec<oxide_core::ai::SafeErrorAction>,
+        is_review: bool,
         result: Result<oxide_core::AiReply, String>,
     },
     AiHistoryFilter(Result<(String, oxide_core::AiReply), String>),
@@ -1105,10 +1133,14 @@ pub struct OxideGitApp {
     settings_ai_fast_model_input: Entity<TextInput>,
     settings_ai_smart_model_input: Entity<TextInput>,
     settings_ai_key_input: Entity<TextInput>,
+    settings_ai_style_input: Entity<TextInput>,
     ai_ask_input: Entity<TextInput>,
     settings_ai_status_msg: Option<(bool, String)>,
     ai_busy: bool,
+    ai_cancel: Arc<AtomicBool>,
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
+    ai_detected_clis: Vec<String>,
+    ai_available_models: Vec<String>,
     conflict_ai_explanation: Option<String>,
     settings_search_input: Entity<TextInput>,
     settings_protected_input: Entity<TextInput>,
@@ -1282,6 +1314,7 @@ impl OxideGitApp {
         let settings_ai_fast_model_input = cx.new(|cx| TextInput::new(cx, "Default fast model", palette));
         let settings_ai_smart_model_input = cx.new(|cx| TextInput::new(cx, "Default smart model", palette));
         let settings_ai_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (stored in Credential Manager)", palette).with_password(true));
+        let settings_ai_style_input = cx.new(|cx| TextInput::new(cx, "e.g. Prefix subjects with PROJ-123: and omit emojis", palette));
         let ai_ask_input = cx.new(|cx| TextInput::new(cx, "Ask a question about this diff…", palette));
         let settings_search_input = cx.new(|cx| TextInput::new(cx, "Search settings…", palette));
         let settings_protected_input = cx.new(|cx| TextInput::new(cx, "Add branch pattern (e.g. release/*)", palette));
@@ -1343,6 +1376,7 @@ impl OxideGitApp {
             &settings_ai_fast_model_input,
             &settings_ai_smart_model_input,
             &settings_ai_key_input,
+            &settings_ai_style_input,
         ] {
             cx.subscribe(inp, |this, _, ev: &TextInputEvent, cx| match ev {
                 TextInputEvent::Changed(_) => cx.notify(),
@@ -1890,10 +1924,14 @@ impl OxideGitApp {
             settings_ai_fast_model_input,
             settings_ai_smart_model_input,
             settings_ai_key_input,
+            settings_ai_style_input,
             ai_ask_input,
             settings_ai_status_msg: None,
             ai_busy: false,
+            ai_cancel: Arc::new(AtomicBool::new(false)),
             ai_local_probes: Vec::new(),
+            ai_detected_clis: Vec::new(),
+            ai_available_models: Vec::new(),
             conflict_ai_explanation: None,
             settings_search_input,
             settings_protected_input,
@@ -3282,7 +3320,64 @@ impl OxideGitApp {
                         Some((true, format!("Detected {n} local AI {w} — click Use below.")))
                     };
                 }
-                WorkerEvent::AiTextResult { title, subtitle, result } => {
+                WorkerEvent::AiClisScanned(clis) => {
+                    let n = clis.len();
+                    self.ai_detected_clis = clis;
+                    self.settings_ai_status_msg = if n == 0 {
+                        Some((false, "No AI CLIs found on PATH (claude, codex, gemini, gh).".to_string()))
+                    } else {
+                        let w = if n == 1 { "CLI" } else { "CLIs" };
+                        Some((true, format!("Found {n} AI {w} on PATH.")))
+                    };
+                }
+                WorkerEvent::AiModelsFetched(res) => {
+                    match res {
+                        Ok(models) => {
+                            let n = models.len();
+                            self.ai_available_models = models;
+                            self.settings_ai_status_msg = Some((true, format!("Loaded {n} models — click Fast or Smart on any chip below.")));
+                        }
+                        Err(e) => {
+                            self.settings_ai_status_msg = Some((false, e));
+                        }
+                    }
+                }
+                WorkerEvent::AiStreamChunk { title, chunk } => {
+                    if let Some(Modal::AiResult { title: cur_t, content, .. }) = self.modal.as_mut() {
+                        if *cur_t == title {
+                            if content == "Streaming response…" {
+                                content.clear();
+                            }
+                            content.push_str(&chunk);
+                        }
+                    }
+                }
+                WorkerEvent::AiSplitCommitsLoaded(res) => {
+                    self.ai_busy = false;
+                    match res {
+                        Ok(groups) if !groups.is_empty() => {
+                            self.modal = Some(Modal::AiSplitCommits { groups });
+                        }
+                        Ok(_) => self.set_toast("AI did not return distinct commit groups — try staging more files.", false),
+                        Err(e) => self.show_error(e),
+                    }
+                }
+                WorkerEvent::AiNlActionMatched(res) => {
+                    self.ai_busy = false;
+                    match res {
+                        Ok(Some(id)) => {
+                            if let Some(spec) = crate::action_registry::ACTION_REGISTRY.iter().find(|a| a.id == id) {
+                                self.palette_input.update(cx, |i, cx| i.set_value(spec.label, cx));
+                                self.set_toast(format!("AI matched action: {}", spec.label), false);
+                            } else {
+                                self.set_toast("No matching command found.", false);
+                            }
+                        }
+                        Ok(None) => self.set_toast("AI could not match a command — try rephrasing.", false),
+                        Err(e) => self.show_error(e),
+                    }
+                }
+                WorkerEvent::AiTextResult { title, subtitle, pr_number, error_actions, is_review, result } => {
                     self.ai_busy = false;
                     match result {
                         Ok(reply) => {
@@ -3291,14 +3386,27 @@ impl OxideGitApp {
                             } else {
                                 String::new()
                             };
-                            let full_sub = format!("{subtitle} · {} ({} ms){red}", reply.model, reply.elapsed_ms);
+                            let tok_badge = oxide_core::ai::format_token_cost_badge(
+                                self.config.ai.provider,
+                                &reply.model,
+                                &reply.text,
+                            );
+                            let full_sub = format!("{subtitle} · {} ({} ms) · {tok_badge}{red}", reply.model, reply.elapsed_ms);
                             self.modal = Some(Modal::AiResult {
                                 title,
                                 subtitle: full_sub,
                                 content: reply.text.trim().to_string(),
+                                pr_number,
+                                error_actions,
+                                is_review,
                             });
                         }
-                        Err(e) => self.show_error(e),
+                        Err(e) => {
+                            if matches!(self.modal, Some(Modal::AiResult { content: ref c, .. }) if c == "Streaming response…") {
+                                self.modal = None;
+                            }
+                            self.show_error(e);
+                        }
                     }
                 }
                 WorkerEvent::AiHistoryFilter(res) => {
@@ -5844,6 +5952,8 @@ impl OxideGitApp {
         self.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value(ai_fm, cx));
         self.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value(ai_sm, cx));
         self.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
+        let ai_st = self.config.ai.custom_style_prompt.clone();
+        self.settings_ai_style_input.update(cx, |i, cx| i.set_value(ai_st, cx));
         self.settings_ai_status_msg = None;
         if let Some(ref repo) = self.repo_path {
             let (ln, le) = git_ops::get_local_identity(repo);
@@ -6014,6 +6124,221 @@ impl OxideGitApp {
         cx.notify();
     }
 
+    fn cancel_ai_request(&mut self, cx: &mut Context<Self>) {
+        self.ai_cancel.store(true, Ordering::Relaxed);
+        self.ai_busy = false;
+        self.set_toast("Cancelling AI request…", false);
+        cx.notify();
+    }
+
+    fn open_delete_branch_dialog(&mut self, raw_name: &str, is_remote: bool, cx: &mut Context<Self>) {
+        let Some(ref repo) = self.repo_path else { return };
+        let clean = raw_name
+            .trim()
+            .strip_prefix("origin/")
+            .unwrap_or(raw_name.trim())
+            .to_string();
+        if clean.is_empty() {
+            return;
+        }
+        let local_exists = git_ops::local_branch_exists(repo, &clean);
+        let remote_exists = git_ops::remote_branch_exists(repo, "origin", &clean) || is_remote;
+        let is_current = self.status.branch == clean;
+        let is_default = matches!(clean.as_str(), "main" | "master");
+        let is_protected = self.config.protected_branches.iter().any(|p| p == &clean);
+        let unmerged_commits = if local_exists {
+            git_ops::count_unique_local_commits(repo, &clean)
+        } else {
+            0
+        };
+        let del_local = local_exists && !is_current && !is_default && !is_remote;
+        let del_remote = remote_exists && !is_default && !is_protected && is_remote;
+        self.modal = Some(Modal::DeleteBranchOptions {
+            name: clean,
+            local_exists,
+            remote_exists,
+            is_current,
+            is_default,
+            is_protected,
+            unmerged_commits,
+            del_local,
+            del_remote,
+        });
+        cx.notify();
+    }
+
+    fn do_delete_branch_with_options(
+        &mut self,
+        name: String,
+        del_local: bool,
+        del_remote: bool,
+        force_local: bool,
+    ) {
+        let Some(repo) = self.repo_path.clone() else { return };
+        let gh = self.github_remote.clone();
+        let (_, tok) = self.active_auth();
+        let tx = self.tx.clone();
+        self.modal = None;
+        self.run_write_action(
+            WriteAction::DeleteBranch,
+            "Deleting branch…",
+            move || {
+                let mut done = Vec::new();
+                let mut backup_sha: Option<String> = None;
+                if del_local {
+                    backup_sha = git_ops::rev_parse_branch_sha(&repo, &name);
+                    git_ops::delete_branch(&repo, &name, force_local)?;
+                    done.push("local");
+                }
+                if del_remote {
+                    if let (Some(g), Some(t)) = (gh.as_ref(), tok.as_deref()) {
+                        if github::delete_remote_branch(g, t, &name).is_err() {
+                            git_ops::delete_remote_branch_git(&repo, "origin", &name)?;
+                        }
+                    } else {
+                        git_ops::delete_remote_branch_git(&repo, "origin", &name)?;
+                    }
+                    done.push("remote");
+                }
+                let summary = format!("Deleted branch '{name}' ({})", done.join(" & "));
+                if let Some(sha) = backup_sha {
+                    let _ = tx.send(WorkerEvent::BranchDeletedToast {
+                        message: summary.clone(),
+                        repo: repo.clone(),
+                        branch: name,
+                        sha,
+                    });
+                }
+                Ok(summary)
+            },
+            false,
+        );
+    }
+
+    fn do_ai_split_commits(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let mut files: Vec<String> = self.status.staged.iter().map(|f| f.path.clone()).collect();
+        for f in &self.status.unstaged {
+            if !files.contains(&f.path) {
+                files.push(f.path.clone());
+            }
+        }
+        if files.len() < 2 {
+            self.show_error("Need at least 2 changed files to split into commits.".to_string());
+            cx.notify();
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_cancel.store(false, Ordering::Relaxed);
+        let cancel = self.ai_cancel.clone();
+        self.ai_busy = true;
+        self.set_toast("Grouping changes into atomic commits…", false);
+        std::thread::spawn(move || {
+            let diff = git_ops::run_git(&repo, &["diff", "HEAD", "--no-color"]).unwrap_or_default();
+            let (sys, user) = oxide_core::ai::build_split_commits_prompt(&files, &diff);
+            let res = oxide_core::ai::invoke_ai_chat_streaming(&cfg, tok.as_deref(), Some(&repo_key), true, &sys, &user, Some(&cancel), None)
+                .map(|r| oxide_core::ai::parse_split_commit_groups(&r.text));
+            let _ = tx.send(WorkerEvent::AiSplitCommitsLoaded(res));
+        });
+        cx.notify();
+    }
+
+    fn do_ai_bisect_rebase(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let op = format!("{:?}", self.status.active_op);
+        let branch = self.status.branch.clone();
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_cancel.store(false, Ordering::Relaxed);
+        let cancel = self.ai_cancel.clone();
+        let title = "AI Rebase / Bisect Assistant".to_string();
+        self.ai_busy = true;
+        self.modal = Some(Modal::AiResult {
+            title: title.clone(),
+            subtitle: format!("Analyzing {op} on {branch}…"),
+            content: "Streaming response…".to_string(),
+            pr_number: None,
+            error_actions: Vec::new(),
+            is_review: false,
+        });
+        let title_bg = title.clone();
+        std::thread::spawn(move || {
+            let conflicts = git_ops::list_conflicted_files(&repo).unwrap_or_default();
+            let log_txt = git_ops::run_git(&repo, &["log", "-n", "12", "--oneline"]).unwrap_or_default();
+            let (sys, user) = oxide_core::ai::build_bisect_rebase_prompt(&op, &branch, &log_txt, &conflicts);
+            let mut cb = |chunk: &str| {
+                let _ = tx.send(WorkerEvent::AiStreamChunk { title: title_bg.clone(), chunk: chunk.to_string() });
+            };
+            let result = oxide_core::ai::invoke_ai_chat_streaming(&cfg, tok.as_deref(), Some(&repo_key), false, &sys, &user, Some(&cancel), Some(&mut cb));
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title,
+                subtitle: format!("{op} guidance"),
+                pr_number: None,
+                error_actions: Vec::new(),
+                is_review: false,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_find_palette_action(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let query = self.palette_input.read(cx).value().trim().to_string();
+        if query.is_empty() {
+            self.set_toast("Type what you want to do first (e.g. 'undo my last commit').", false);
+            cx.notify();
+            return;
+        }
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let catalog: Vec<(&'static str, &'static str)> = crate::action_registry::ACTION_REGISTRY
+            .iter()
+            .map(|a| (a.id, a.label))
+            .collect();
+        let valid_ids: Vec<&'static str> = catalog.iter().map(|(id, _)| *id).collect();
+        let (sys, user) = oxide_core::ai::build_nl_action_prompt(&query, &catalog);
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_cancel.store(false, Ordering::Relaxed);
+        let cancel = self.ai_cancel.clone();
+        self.ai_busy = true;
+        std::thread::spawn(move || {
+            let res = oxide_core::ai::invoke_ai_chat_streaming(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user, Some(&cancel), None)
+                .map(|r| oxide_core::ai::parse_nl_action_id(&r.text, &valid_ids));
+            let _ = tx.send(WorkerEvent::AiNlActionMatched(res));
+        });
+        cx.notify();
+    }
+
     fn do_ai_explain_error(&mut self, error_text: String, cx: &mut Context<Self>) {
         if self.ai_busy {
             return;
@@ -6027,16 +6352,34 @@ impl OxideGitApp {
         }
         let branch = self.status.branch.clone();
         let op = format!("{:?}", self.status.active_op);
+        let error_actions = oxide_core::ai::suggest_safe_error_actions(&error_text);
         let (sys, user) = oxide_core::ai::build_error_explain_prompt(&error_text, &branch, &op);
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
+        self.ai_cancel.store(false, Ordering::Relaxed);
+        let cancel = self.ai_cancel.clone();
+        let title = "AI Error Explanation".to_string();
+        let title_bg = title.clone();
         self.ai_busy = true;
-        self.set_toast(format!("Explaining error with {}…", cfg.provider.short_label()), false);
+        self.modal = Some(Modal::AiResult {
+            title: title.clone(),
+            subtitle: "Streaming explanation…".to_string(),
+            content: "Streaming response…".to_string(),
+            pr_number: None,
+            error_actions: error_actions.clone(),
+            is_review: false,
+        });
         std::thread::spawn(move || {
-            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
+            let mut cb = |chunk: &str| {
+                let _ = tx.send(WorkerEvent::AiStreamChunk { title: title_bg.clone(), chunk: chunk.to_string() });
+            };
+            let result = oxide_core::ai::invoke_ai_chat_streaming(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user, Some(&cancel), Some(&mut cb));
             let _ = tx.send(WorkerEvent::AiTextResult {
-                title: "AI Error Explanation".to_string(),
+                title,
                 subtitle: "Suggested cause and safe next steps".to_string(),
+                pr_number: None,
+                error_actions,
+                is_review: false,
                 result,
             });
         });
@@ -6065,6 +6408,9 @@ impl OxideGitApp {
                 let _ = tx.send(WorkerEvent::AiTextResult {
                     title: "AI Pre-Commit Review".to_string(),
                     subtitle: "Staged changes".to_string(),
+                    pr_number: None,
+                    error_actions: Vec::new(),
+                    is_review: false,
                     result: Err("Stage at least one file before running AI review.".to_string()),
                 });
                 return;
@@ -6074,6 +6420,9 @@ impl OxideGitApp {
             let _ = tx.send(WorkerEvent::AiTextResult {
                 title: "AI Pre-Commit Review".to_string(),
                 subtitle: "Staged changes".to_string(),
+                pr_number: None,
+                error_actions: Vec::new(),
+                is_review: true,
                 result,
             });
         });
@@ -6113,6 +6462,9 @@ impl OxideGitApp {
             let _ = tx.send(WorkerEvent::AiTextResult {
                 title: format!("AI Review — PR #{pr_num}"),
                 subtitle: "Automated findings from PR diff".to_string(),
+                pr_number: Some(pr_num),
+                error_actions: Vec::new(),
+                is_review: true,
                 result,
             });
         });
@@ -6151,6 +6503,9 @@ impl OxideGitApp {
             let _ = tx.send(WorkerEvent::AiTextResult {
                 title: format!("AI Diff Summary — {path}"),
                 subtitle: "Plain-English summary of changes".to_string(),
+                pr_number: None,
+                error_actions: Vec::new(),
+                is_review: false,
                 result,
             });
         });
@@ -6206,6 +6561,9 @@ impl OxideGitApp {
             let _ = tx.send(WorkerEvent::AiTextResult {
                 title: format!("AI Answer — {context_label}"),
                 subtitle: question,
+                pr_number: None,
+                error_actions: Vec::new(),
+                is_review: false,
                 result,
             });
         });
@@ -6245,6 +6603,9 @@ impl OxideGitApp {
             let _ = tx.send(WorkerEvent::AiTextResult {
                 title: format!("AI Commit Summary — {short_hash}"),
                 subtitle: subject,
+                pr_number: None,
+                error_actions: Vec::new(),
+                is_review: false,
                 result,
             });
         });
@@ -6285,6 +6646,9 @@ impl OxideGitApp {
                 let _ = tx.send(WorkerEvent::AiTextResult {
                     title: "AI Release Notes".to_string(),
                     subtitle: range_label,
+                    pr_number: None,
+                    error_actions: Vec::new(),
+                    is_review: false,
                     result: Err("No commits found in range for release notes.".to_string()),
                 });
                 return;
@@ -6294,6 +6658,9 @@ impl OxideGitApp {
             let _ = tx.send(WorkerEvent::AiTextResult {
                 title: "AI Release Notes (Markdown)".to_string(),
                 subtitle: range_label,
+                pr_number: None,
+                error_actions: Vec::new(),
+                is_review: false,
                 result,
             });
         });
@@ -8302,6 +8669,7 @@ impl OxideGitApp {
             &self.settings_ai_fast_model_input,
             &self.settings_ai_smart_model_input,
             &self.settings_ai_key_input,
+            &self.settings_ai_style_input,
             &self.ai_ask_input,
             &self.remote_name_input,
             &self.remote_url_input,
@@ -9638,6 +10006,8 @@ impl OxideGitApp {
             "ai_explain_commit" => self.do_ai_explain_selected_commit(cx),
             "ai_ask_diff" => self.open_ai_ask_modal(cx),
             "ai_changelog" => self.do_ai_generate_changelog(cx),
+            "ai_split_commits" => self.do_ai_split_commits(cx),
+            "ai_bisect_rebase" => self.do_ai_bisect_rebase(cx),
             "hist_fix" => self.modal = Some(Modal::FixMistake),
             "st_view" => {
                 self.active_tab = ActiveTab::Stashes;
@@ -11168,6 +11538,30 @@ impl OxideGitApp {
                                                             .child(icon("icons/sparkles.svg", 10.0, p.accent))
                                                             .child("Review"),
                                                     )
+                                                    .when(self.status.staged.len() + self.status.unstaged.len() >= 2, |ddd| {
+                                                        ddd.child(
+                                                            div()
+                                                                .id("btn_ai_split_commits")
+                                                                .px(px(6.0))
+                                                                .py(px(1.5))
+                                                                .rounded(px(R_SM))
+                                                                .bg(rgb(p.bg_elevated))
+                                                                .border_1()
+                                                                .border_color(rgb(p.border))
+                                                                .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                                .text_size(px(10.5))
+                                                                .text_color(rgb(p.text_pri))
+                                                                .cursor_pointer()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(4.0))
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.do_ai_split_commits(cx);
+                                                                }))
+                                                                .child(icon("icons/sparkles.svg", 10.0, p.accent))
+                                                                .child("Split"),
+                                                        )
+                                                    })
                                                 })
                                             }),
                                     ),
@@ -13713,9 +14107,8 @@ impl OxideGitApp {
                                     })))
                                 })
                                 .when(!is_cur && !is_rem, |d| {
-                                    d.child(danger_btn("bt_act_del", "Delete…", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                        this.modal = Some(Modal::ConfirmDeleteBranch(b_del.clone()));
-                                        cx.notify();
+                                    d.child(danger_btn("bt_act_del", "Delete branch…", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_delete_branch_dialog(&b_del, false, cx);
                                     })))
                                 }),
                         ),
@@ -17048,13 +17441,13 @@ impl OxideGitApp {
                             cx.notify();
                         }))))
                     })
-                    .when(!is_cur && !branch.is_remote, |d| {
+                    .when(!matches!(bn_del.as_str(), "main" | "master" | "origin/main" | "origin/master"), |d| {
+                        let is_rem = branch.is_remote;
                         d.child(div().h(px(1.0)).my(px(3.0)).bg(rgb(p.border_subtle)))
-                            .child(item("bm_del", "icons/trash.svg", "Delete…".to_string(), true, Box::new(cx.listener(move |this, _, _, cx| {
+                            .child(item("bm_del", "icons/trash.svg", "Delete branch…".to_string(), true, Box::new(cx.listener(move |this, _, _, cx| {
                                 this.ctx_menu = None;
                                 this.popover = ActivePopover::None;
-                                this.modal = Some(Modal::ConfirmDeleteBranch(bn_del.clone()));
-                                cx.notify();
+                                this.open_delete_branch_dialog(&bn_del, is_rem, cx);
                             }))))
                     });
             }
@@ -17886,8 +18279,7 @@ impl OxideGitApp {
                                                                     cx.stop_propagation();
                                                                     this.tooltip_active = None;
                                                                     this.popover = ActivePopover::None;
-                                                                    this.modal = Some(Modal::ConfirmDeleteBranch(bdel.clone()));
-                                                                    cx.notify();
+                                                                    this.open_delete_branch_dialog(&bdel, false, cx);
                                                                 }))
                                                                 .child(icon("icons/trash.svg", 11.0, p.text_muted)),
                                                         )
@@ -19440,6 +19832,7 @@ impl OxideGitApp {
             | Modal::ConfirmDiscardHunk { .. }
             | Modal::ConfirmForcePush
             | Modal::ConfirmDeleteBranch(_)
+            | Modal::DeleteBranchOptions { .. }
             | Modal::ConfirmRemoveAccount { .. }
             | Modal::ConfirmUndoCommit
             | Modal::ConfirmSwitchDirty { .. }
@@ -19492,6 +19885,7 @@ impl OxideGitApp {
             | Modal::BranchDiff { .. }
             | Modal::FilePreview { .. }
             | Modal::AiResult { .. }
+            | Modal::AiSplitCommits { .. }
             | Modal::AiAsk { .. }
             | Modal::SecurityAlerts { .. }
             | Modal::Actions { .. }
@@ -19531,7 +19925,22 @@ impl OxideGitApp {
                         .items_center()
                         .gap(px(SPACE_2))
                         .child(icon("icons/search.svg", 14.0, p.text_muted))
-                        .child(div().flex_1().child(self.palette_input.clone())),
+                        .child(div().flex_1().child(self.palette_input.clone()))
+                        .when(self.config.ai.is_enabled(), |d| {
+                            d.child(
+                                div()
+                                    .id("pal_ai_find")
+                                    .h(px(24.0)).px(px(8.0)).rounded(px(R_SM))
+                                    .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
+                                    .flex().items_center().gap(px(4.0))
+                                    .text_size(px(10.5)).text_color(rgb(p.accent)).cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.do_ai_find_palette_action(cx);
+                                    }))
+                                    .child(icon("icons/sparkles.svg", 10.0, p.accent))
+                                    .child(if self.ai_busy { "…" } else { "Ask AI" }),
+                            )
+                        }),
                 )
                 .child(div().h(px(1.0)).bg(rgb(p.border_subtle)))
                 .child({
@@ -19902,6 +20311,123 @@ impl OxideGitApp {
                     },
                     None,
                 );
+            }
+            Modal::DeleteBranchOptions {
+                name,
+                local_exists,
+                remote_exists,
+                is_current,
+                is_default,
+                is_protected,
+                unmerged_commits,
+                del_local,
+                del_remote,
+            } => {
+                let n_ok = name.clone();
+                let n_local = name.clone();
+                let n_rem = name.clone();
+                let local_allowed = local_exists && !is_current && !is_default;
+                let remote_allowed = remote_exists && !is_default && !is_protected;
+                let eff_local = del_local && local_allowed;
+                let eff_remote = del_remote && remote_allowed;
+                let action_lbl = match (eff_local, eff_remote) {
+                    (true, true) => "Delete both",
+                    (true, false) => "Delete local",
+                    (false, true) => "Delete remote",
+                    (false, false) => "Delete",
+                };
+                let can_submit = eff_local || eff_remote;
+                let force_local = unmerged_commits > 0;
+                dialog_card(size_for_width(480.0), max_h, &p)
+                    .child(
+                        div().flex().items_center().justify_between()
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(icon("icons/trash.svg", 16.0, p.del_fg))
+                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Delete branch '{name}'?"))))
+                            .child(icon_btn("dbo_close", false, &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })).child(icon("icons/x.svg", 14.0, p.text_muted))),
+                    )
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Choose where to delete this branch. Deleted local branches can be restored from the toast."))
+                    .when(eff_local && unmerged_commits > 0, |d| {
+                        let cw = if unmerged_commits == 1 { "commit" } else { "commits" };
+                        d.child(
+                            div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                .text_size(px(FONT_XS)).text_color(rgb(p.mod_fg))
+                                .child(format!("Warning: {unmerged_commits} local {cw} not found on any other branch. Deleting will force-remove the pointer (Undo available in toast).")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("dbo_local_row")
+                            .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
+                            .bg(rgb(if eff_local { p.bg_elevated } else { p.bg_panel }))
+                            .border_1().border_color(rgb(if eff_local { p.accent } else { p.border_subtle }))
+                            .when(local_allowed, |d| d.cursor_pointer())
+                            .when(!local_allowed, |d| d.opacity(0.55))
+                            .flex().items_center().justify_between().gap(px(8.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if local_allowed {
+                                    if let Some(Modal::DeleteBranchOptions { del_local: dl, .. }) = this.modal.as_mut() {
+                                        *dl = !*dl;
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(div().w(px(15.0)).h(px(15.0)).rounded(px(3.0))
+                                    .bg(rgb(if eff_local { p.accent } else { p.bg_input }))
+                                    .border_1().border_color(rgb(if eff_local { p.accent } else { p.border }))
+                                    .flex().items_center().justify_center()
+                                    .when(eff_local, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
+                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(format!("Delete local branch ({n_local})"))))
+                            .when(!local_allowed, |d| {
+                                let why = if is_default { "default branch" } else if is_current { "currently checked out" } else { "not found locally" };
+                                d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(why))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("dbo_remote_row")
+                            .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
+                            .bg(rgb(if eff_remote { p.bg_elevated } else { p.bg_panel }))
+                            .border_1().border_color(rgb(if eff_remote { p.accent } else { p.border_subtle }))
+                            .when(remote_allowed, |d| d.cursor_pointer())
+                            .when(!remote_allowed, |d| d.opacity(0.55))
+                            .flex().items_center().justify_between().gap(px(8.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if remote_allowed {
+                                    if let Some(Modal::DeleteBranchOptions { del_remote: dr, .. }) = this.modal.as_mut() {
+                                        *dr = !*dr;
+                                    }
+                                    cx.notify();
+                                }
+                            }))
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(div().w(px(15.0)).h(px(15.0)).rounded(px(3.0))
+                                    .bg(rgb(if eff_remote { p.accent } else { p.bg_input }))
+                                    .border_1().border_color(rgb(if eff_remote { p.accent } else { p.border }))
+                                    .flex().items_center().justify_center()
+                                    .when(eff_remote, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
+                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(format!("Delete remote branch (origin/{n_rem})"))))
+                            .when(!remote_allowed, |d| {
+                                let why = if is_default { "default branch" } else if is_protected { "protected branch" } else { "no remote branch" };
+                                d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(why))
+                            }),
+                    )
+                    .child(
+                        div().flex().justify_end().gap(px(8.0))
+                            .child(secondary_btn("dbo_cancel", "Keep branch", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
+                            .child(if can_submit {
+                                danger_btn("dbo_ok", action_lbl, &p)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.do_delete_branch_with_options(n_ok.clone(), eff_local, eff_remote, force_local);
+                                        cx.notify();
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                secondary_btn("dbo_ok_dis", action_lbl, &p).opacity(0.45).into_any_element()
+                            }),
+                    )
+                    .into_any_element()
             }
             Modal::ConfirmDeleteBranch(name) => {
                 let b_ok = name.clone();
@@ -23356,7 +23882,14 @@ impl OxideGitApp {
                                 cx.notify();
                             }))),
                     )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Ask about risks, edge cases, intent, or how to test this change."))
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!(
+                        "Ask about risks, edge cases, intent, or how to test this change.  ·  {}",
+                        oxide_core::ai::format_token_cost_badge(
+                            self.config.ai.provider,
+                            &self.config.ai.effective_model(false),
+                            &context_text,
+                        )
+                    )))
                     .child(self.ai_ask_input.clone())
                     .when_some(preview_text, |d, prev| {
                         d.child(
@@ -23375,8 +23908,56 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
-            Modal::AiResult { title, subtitle, content } => {
+            Modal::AiSplitCommits { groups } => {
+                dialog_card(size_for_width(640.0), max_h, &p)
+                    .child(
+                        div().flex().items_center().justify_between()
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(icon("icons/sparkles.svg", 16.0, p.accent))
+                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("AI Commit Splitter")))
+                            .child(secondary_btn("aisp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
+                    )
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Click Stage & prefill on any group to stage only those files and load its commit message."))
+                    .child(
+                        div().id("aisp_scroll").max_h(px((max_h - 150.0).max(200.0))).overflow_y_scroll().flex().flex_col().gap(px(8.0))
+                            .children(groups.into_iter().enumerate().map(|(ix, g)| {
+                                let msg_ok = g.message.clone();
+                                let files_ok = g.files.clone();
+                                div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                    .flex().flex_col().gap(px(6.0))
+                                    .child(
+                                        div().flex().items_center().justify_between().gap(px(8.0))
+                                            .child(div().text_size(px(FONT_XS + 0.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(g.message))
+                                            .child(primary_btn(("aisp_go", ix), "Stage & prefill", true, &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(repo) = this.repo_path.clone() {
+                                                    let f_stage = files_ok.clone();
+                                                    let _ = git_ops::stage_files_bulk(&repo, &f_stage);
+                                                    this.commit_summary_input.update(cx, |i, cx| i.set_value(msg_ok.clone(), cx));
+                                                    this.save_current_draft(cx);
+                                                    this.modal = None;
+                                                    this.active_tab = ActiveTab::Changes;
+                                                    this.refresh_repo();
+                                                    this.set_toast(format!("Staged {} file(s) and prefilled commit message", f_stage.len()), false);
+                                                }
+                                                cx.notify();
+                                            }))),
+                                    )
+                                    .child(
+                                        div().flex().flex_col().gap(px(2.0)).font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec))
+                                            .children(g.files.into_iter().map(|f| div().child(format!("• {f}")))),
+                                    )
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Modal::AiResult { title, subtitle, content, pr_number, error_actions, is_review } => {
                 let cp_txt = content.clone();
+                let pr_post_txt = content.clone();
+                let findings = if is_review && content != "Streaming response…" {
+                    oxide_core::ai::parse_review_findings(&content)
+                } else {
+                    Vec::new()
+                };
                 dialog_card(size_for_width(680.0), max_h, &p)
                     .child(
                         div().flex().items_start().justify_between().gap(px(8.0))
@@ -23391,6 +23972,29 @@ impl OxideGitApp {
                             )
                             .child(
                                 div().flex().items_center().gap(px(6.0))
+                                    .when(self.ai_busy, |d| {
+                                        d.child(danger_btn("air_cancel", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                            this.cancel_ai_request(cx);
+                                        })))
+                                    })
+                                    .when_some(pr_number, |d, pr_n| {
+                                        d.child(primary_btn("air_post_pr", "Post as PR comment", !self.ai_busy, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
+                                                let body = format!("### Automated AI Review\n\n{pr_post_txt}");
+                                                this.run_write_action(
+                                                    WriteAction::PostPrComment,
+                                                    "Posting AI review comment…",
+                                                    move || {
+                                                        github::post_pr_comment(&gh, &tok, pr_n, &body)?;
+                                                        Ok(format!("Posted AI review comment to PR #{pr_n}"))
+                                                    },
+                                                    false,
+                                                );
+                                                this.modal = None;
+                                            }
+                                            cx.notify();
+                                        })))
+                                    })
                                     .child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
                                         this.set_toast("Copied AI result to clipboard", false);
@@ -23402,10 +24006,66 @@ impl OxideGitApp {
                                     }))),
                             ),
                     )
-                    .child(
+                    .when(!error_actions.is_empty(), |d| {
+                        d.child(
+                            div().flex().flex_wrap().items_center().gap(px(6.0))
+                                .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Quick fixes:"))
+                                .children(error_actions.into_iter().enumerate().map(|(ix, act)| {
+                                    secondary_btn(("air_fix", ix), act.label(), &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.modal = None;
+                                        match act {
+                                            oxide_core::ai::SafeErrorAction::CheckIndexLock => {
+                                                if let Some(ref r) = this.repo_path {
+                                                    if let Some((_, age_secs)) = git_ops::detect_index_lock(r) {
+                                                        this.modal = Some(Modal::ConfirmRemoveIndexLock { age_secs });
+                                                    } else {
+                                                        this.set_toast("No .git/index.lock found", false);
+                                                    }
+                                                }
+                                            }
+                                            oxide_core::ai::SafeErrorAction::PullWithRebase => {
+                                                this.do_pull_rebase();
+                                            }
+                                            oxide_core::ai::SafeErrorAction::ManageAccounts => {
+                                                this.modal = Some(Modal::Accounts);
+                                                this.refresh_detected_identity();
+                                            }
+                                            oxide_core::ai::SafeErrorAction::OpenAiSettings => {
+                                                this.settings_category = SettingsCategory::Ai;
+                                                this.open_settings_modal(cx);
+                                            }
+                                            oxide_core::ai::SafeErrorAction::ViewChanges => {
+                                                this.active_tab = ActiveTab::Changes;
+                                            }
+                                        }
+                                        cx.notify();
+                                    }))
+                                })),
+                        )
+                    })
+                    .child(if !findings.is_empty() {
+                        div()
+                            .id("air_findings_scroll")
+                            .max_h(px((max_h - 170.0).max(200.0)))
+                            .overflow_y_scroll()
+                            .flex().flex_col().gap(px(6.0))
+                            .children(findings.into_iter().map(|f| {
+                                let (fg, bg) = match f.severity.as_str() {
+                                    "Bug" | "Security" => (p.del_fg, p.del_bg),
+                                    "Risk" => (p.mod_fg, p.mod_bg),
+                                    "Style" => (p.accent, p.accent_bg),
+                                    _ => (p.text_sec, p.bg_elevated),
+                                };
+                                div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                    .flex().items_start().gap(px(8.0))
+                                    .child(pill_badge(f.severity, fg, bg))
+                                    .child(div().flex_1().min_w_0().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).whitespace_normal().child(f.text))
+                            }))
+                            .into_any_element()
+                    } else {
                         div()
                             .id("air_body_scroll")
-                            .max_h(px((max_h - 140.0).max(200.0)))
+                            .max_h(px((max_h - 170.0).max(200.0)))
                             .overflow_y_scroll()
                             .p(px(12.0))
                             .rounded(px(R_MD))
@@ -23416,8 +24076,9 @@ impl OxideGitApp {
                             .font_family("Cascadia Mono")
                             .text_color(rgb(p.text_pri))
                             .whitespace_normal()
-                            .child(content),
-                    )
+                            .child(content)
+                            .into_any_element()
+                    })
                     .into_any_element()
             }
             Modal::FilePreview { rel_path, content } => {
