@@ -838,6 +838,7 @@ impl OxideGitApp {
                         AiProviderKind::GitHubModels if has_gh => "Ready to use your signed-in GitHub account token (or enter a dedicated key below).".to_string(),
                         AiProviderKind::GitHubModels => "Sign in to GitHub in Accounts (or enter a GitHub token below) to use GitHub Models.".to_string(),
                         AiProviderKind::Ollama | AiProviderKind::LmStudio => "Runs 100% locally on your machine — no API key needed and code never leaves your computer.".to_string(),
+                        AiProviderKind::CliBridge => "Uses an installed AI CLI (claude, codex, gemini, or gh) with your existing subscription login — no API key needed.".to_string(),
                         _ if has_key => format!("API key saved in Windows Credential Manager for {}.", prov.label()),
                         _ => format!("Enter an API key for {} below — stored securely in Windows Credential Manager.", prov.label()),
                     };
@@ -863,7 +864,40 @@ impl OxideGitApp {
                     );
 
                     if prov != AiProviderKind::Off {
-                        if !prov.is_local() {
+                        if prov == AiProviderKind::CliBridge {
+                            let cur_cli = self.config.ai.cli_tool.clone();
+                            let mut cli_row = div().flex().items_center().gap(px(5.0)).flex_wrap().justify_end();
+                            for (ix, (val, lbl)) in [("", "Auto"), ("claude", "claude"), ("codex", "codex"), ("gemini", "gemini"), ("gh", "gh")].into_iter().enumerate() {
+                                let active = cur_cli == val;
+                                let v_own = val.to_string();
+                                cli_row = cli_row.child(
+                                    div()
+                                        .id(("s_ai_cli", ix))
+                                        .px(px(8.0)).py(px(4.0)).rounded(px(R_SM))
+                                        .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                        .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.config.ai.cli_tool = v_own.clone();
+                                            this.config.save();
+                                            this.settings_saved_at = Some(Instant::now());
+                                            cx.notify();
+                                        }))
+                                        .child(lbl),
+                                );
+                            }
+                            content = content.child(settings_row(
+                                "CLI tool",
+                                "Auto picks the first installed CLI found on PATH (claude, codex, gemini, or gh).",
+                                false,
+                                None,
+                                cli_row.into_any_element(),
+                                None,
+                                p,
+                            ));
+                        } else if !prov.is_local() {
                             let key_badge = if has_key { "Saved" } else if prov.uses_github_token() && has_gh { "Using GitHub" } else { "Not set" };
                             let key_url = prov.api_key_url();
                             let key_link_lbl = prov.api_key_link_label();
@@ -937,6 +971,7 @@ impl OxideGitApp {
                             ));
                         }
 
+                        if prov != AiProviderKind::CliBridge {
                         content = content.child(settings_row(
                             "Endpoint URL override",
                             &format!("Leave blank for default: {}", if prov.default_endpoint().is_empty() { "required for custom" } else { prov.default_endpoint() }),
@@ -1003,6 +1038,7 @@ impl OxideGitApp {
                             None,
                             p,
                         ));
+                        }
 
                         let redact = self.config.ai.redact_secrets;
                         content = content.child(settings_row(

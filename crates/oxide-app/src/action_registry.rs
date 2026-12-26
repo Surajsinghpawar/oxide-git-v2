@@ -98,6 +98,8 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
     ActionSpec { id: "hist_export_html", category: ToolCategory::History, label: "Export Commit as HTML Diff…", shortcut: "", icon: "icons/download.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "ai_review_staged", category: ToolCategory::History, label: "AI: Review Staged Changes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "ai_explain_diff", category: ToolCategory::History, label: "AI: Explain Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_explain_commit", category: ToolCategory::History, label: "AI: Explain Selected Commit…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "ai_ask_diff", category: ToolCategory::History, label: "AI: Ask About Selected Diff…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "ai_changelog", category: ToolCategory::History, label: "AI: Generate Release Notes…", shortcut: "", icon: "icons/sparkles.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_fix", category: ToolCategory::History, label: "Fix a Mistake…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
     // 4. Stash and Worktrees
