@@ -5357,6 +5357,16 @@ impl OxideGitApp {
         );
     }
 
+    fn do_resolve_pr_conflicts(&mut self, pr_number: u64, base_ref: String) {
+        let Some(repo) = self.repo_path.clone() else { return };
+        self.run_write_action(
+            WriteAction::CheckoutPr,
+            "Checking out PR & merging base branch…",
+            move || git_ops::checkout_pr_and_merge_base(&repo, pr_number, &base_ref),
+            false,
+        );
+    }
+
     fn do_set_pr_state(&mut self, pr_number: u64, state: &'static str) {
         let Some(gh) = self.github_remote.clone() else { return };
         let (_, Some(tok)) = self.active_auth() else {
@@ -17618,8 +17628,9 @@ impl OxideGitApp {
                                                     })))
                                                 })
                                                 .when(self.pr_detail.as_ref().is_some_and(|dt| dt.mergeable == Some(false)), |d| {
+                                                    let b_res = pr_base.clone();
                                                     d.child(danger_btn("pr_resolve_btn", "Resolve Conflicts", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.do_checkout_pr(pr_num);
+                                                        this.do_resolve_pr_conflicts(pr_num, b_res.clone());
                                                         this.active_tab = ActiveTab::Changes;
                                                         cx.notify();
                                                     })))
