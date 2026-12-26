@@ -13,6 +13,11 @@ use crate::refresh::{
     self, invalidation_for, is_fresh_generation, OptimisticPrRollback, RateLimitState,
     RefreshScope, WriteAction,
 };
+use crate::settings_registry::{SettingsCategory, SETTINGS_REGISTRY};
+use crate::settings_view::{
+    segmented_group, segmented_opt, settings_action_card, settings_row, settings_section_header,
+    settings_toggle,
+};
 use crate::text_input::{TextInput, TextInputEvent};
 use crate::theme::{Palette, FONT_LG, FONT_MD, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_1, SPACE_2, SPACE_3};
 use crate::tooltips::{self, TooltipContext, TooltipId};
@@ -1050,6 +1055,12 @@ pub struct OxideGitApp {
     settings_template_input: Entity<TextInput>,
     settings_proxy_input: Entity<TextInput>,
     settings_ca_input: Entity<TextInput>,
+    settings_search_input: Entity<TextInput>,
+    settings_protected_input: Entity<TextInput>,
+    settings_category: SettingsCategory,
+    settings_confirm_reset_all: bool,
+    settings_saved_at: Option<Instant>,
+    settings_net_test_msg: Option<(bool, String)>,
     device_client_id_input: Entity<TextInput>,
     diff_line_ending: Option<&'static str>,
     diff_encoding: Option<&'static str>,
@@ -1203,9 +1214,15 @@ impl OxideGitApp {
         let sc_key_input = cx.new(|cx| TextInput::new(cx, "Key (e.g. Ctrl+Shift+R)", palette));
         let settings_editor_input = cx.new(|cx| TextInput::new(cx, "code, cursor, zed…", palette));
         let settings_terminal_input = cx.new(|cx| TextInput::new(cx, "powershell, wt, cmd…", palette));
-        let settings_template_input = cx.new(|cx| TextInput::new(cx, "e.g. feat(ui): ", palette));
+        let settings_template_input = cx.new(|cx| {
+            TextInput::new(cx, "e.g. feat(ui): ", palette)
+                .with_multiline(true)
+                .with_min_height(56.0)
+        });
         let settings_proxy_input = cx.new(|cx| TextInput::new(cx, "http://proxy.corp:8080 (optional)", palette));
         let settings_ca_input = cx.new(|cx| TextInput::new(cx, "C:\\certs\\corp-ca.pem (optional)", palette));
+        let settings_search_input = cx.new(|cx| TextInput::new(cx, "Search settings…", palette));
+        let settings_protected_input = cx.new(|cx| TextInput::new(cx, "Add branch pattern (e.g. release/*)", palette));
         let device_client_id_input = cx.new(|cx| TextInput::new(cx, "OAuth App Client ID (optional)", palette));
         let remote_name_input = cx.new(|cx| TextInput::new(cx, "origin / upstream", palette));
         let remote_url_input = cx.new(|cx| TextInput::new(cx, "https://github.com/owner/repo.git", palette));
@@ -1722,6 +1739,12 @@ impl OxideGitApp {
             settings_template_input,
             settings_proxy_input,
             settings_ca_input,
+            settings_search_input,
+            settings_protected_input,
+            settings_category: SettingsCategory::General,
+            settings_confirm_reset_all: false,
+            settings_saved_at: None,
+            settings_net_test_msg: None,
             device_client_id_input,
             diff_line_ending: None,
             diff_encoding: None,
@@ -1784,6 +1807,11 @@ impl OxideGitApp {
             if p.exists() {
                 app.open_repo(p, cx);
             }
+        }
+
+        #[cfg(debug_assertions)]
+        if matches!(std::env::var("OXIDE_PREVIEW_THEME").as_deref(), Ok("light")) {
+            app.set_theme_mode(ThemeMode::Light, cx);
         }
 
         #[cfg(debug_assertions)]
@@ -7430,6 +7458,15 @@ impl OxideGitApp {
             &self.clone_folder_input,
             &self.new_repo_dir_input,
             &self.new_branch_input,
+            &self.settings_search_input,
+            &self.settings_protected_input,
+            &self.settings_template_input,
+            &self.settings_editor_input,
+            &self.settings_terminal_input,
+            &self.settings_proxy_input,
+            &self.settings_ca_input,
+            &self.remote_name_input,
+            &self.remote_url_input,
             &self.acc_host_input,
             &self.acc_label_input,
             &self.acc_name_input,
@@ -8674,7 +8711,7 @@ impl OxideGitApp {
                             5 => this.do_push(false),
                             6 => this.do_pull(),
                             8 => {
-                                this.settings_tab = SettingsTab::Repo;
+                                this.settings_category = SettingsCategory::Git;
                                 this.open_settings_modal(cx);
                             }
                             _ => this.do_fetch(),
@@ -22748,6 +22785,8 @@ impl OxideGitApp {
     }
 }
 
+include!("settings_dialog_impl.rs");
+
 impl Render for OxideGitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bnds = window.bounds();
@@ -23044,8 +23083,27 @@ impl Render for OxideGitApp {
         }
 
         if self.modal.is_some() {
-            let mod_slide = (1.0 - mod_t) * crate::motion::SLIDE_MODAL_PX;
-            root = root.child(div().absolute().inset_0().pt(px(mod_slide)).opacity(mod_t).child(self.render_modal(cx)));
+            if matches!(self.modal, Some(Modal::Settings)) {
+                root = root.child(self.render_settings_dialog(window, cx));
+            } else {
+                let mod_slide = (1.0 - mod_t) * crate::motion::SLIDE_MODAL_PX;
+                root = root.child(div().absolute().inset_0().pt(px(mod_slide)).opacity(mod_t).child(self.render_modal(cx)));
+            }
+        }
+
+        #[cfg(debug_assertions)]
+        if let Ok(cat_s) = std::env::var("OXIDE_PREVIEW_SETTINGS") {
+            let cat = match cat_s.as_str() {
+                "git" => SettingsCategory::Git,
+                "network" => SettingsCategory::Network,
+                "danger" => SettingsCategory::DangerZone,
+                _ => SettingsCategory::General,
+            };
+            let dp = match std::env::var("OXIDE_PREVIEW_THEME").as_deref() {
+                Ok("light") => Palette::light(),
+                _ => Palette::dark(),
+            };
+            root = root.child(self.render_settings_dialog_with(cat, &dp, window, cx));
         }
 
         #[cfg(debug_assertions)]
