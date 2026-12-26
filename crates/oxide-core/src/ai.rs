@@ -93,7 +93,7 @@ impl AiProviderKind {
     pub const fn default_endpoint(self) -> &'static str {
         match self {
             Self::Off | Self::CliBridge => "",
-            Self::GitHubModels => "https://models.inference.ai.azure.com/chat/completions",
+            Self::GitHubModels => "https://models.github.ai/inference/chat/completions",
             Self::OpenAi => "https://api.openai.com/v1/chat/completions",
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
             Self::Claude => "https://api.anthropic.com/v1/messages",
@@ -106,7 +106,7 @@ impl AiProviderKind {
     pub const fn default_fast_model(self) -> &'static str {
         match self {
             Self::Off | Self::CliBridge => "",
-            Self::GitHubModels => "gpt-4o-mini",
+            Self::GitHubModels => "openai/gpt-4o-mini",
             Self::OpenAi => "gpt-4o-mini",
             Self::Gemini => "gemini-3.1-flash-lite",
             Self::Claude => "claude-3-5-haiku-latest",
@@ -119,13 +119,26 @@ impl AiProviderKind {
     pub const fn default_smart_model(self) -> &'static str {
         match self {
             Self::Off | Self::CliBridge => "",
-            Self::GitHubModels => "gpt-4o",
+            Self::GitHubModels => "openai/gpt-4o",
             Self::OpenAi => "gpt-4o",
             Self::Gemini => "gemini-3.5-flash",
             Self::Claude => "claude-sonnet-4-20250514",
             Self::Ollama => "qwen2.5-coder:14b",
             Self::LmStudio => "local-model",
             Self::CustomOpenAi => "gpt-4o",
+        }
+    }
+
+    /// Healthy fallback models tried automatically when the primary model times out or returns 503/429.
+    pub const fn fallback_models(self) -> &'static [&'static str] {
+        match self {
+            Self::Gemini => &[
+                "gemini-3-flash-preview",
+                "gemini-3.1-flash-lite-preview",
+                "gemini-flash-latest",
+            ],
+            Self::GitHubModels => &["openai/gpt-4o-mini", "meta/Llama-3.3-70B-Instruct"],
+            _ => &[],
         }
     }
 
@@ -837,6 +850,16 @@ pub fn fetch_available_models(cfg: &AiConfig, auth_token: Option<&str>) -> Resul
             "claude-3-7-sonnet-latest".to_string(),
         ]);
     }
+    if cfg.provider == AiProviderKind::GitHubModels {
+        return Ok(vec![
+            "openai/gpt-4o-mini".to_string(),
+            "openai/gpt-4o".to_string(),
+            "openai/o3-mini".to_string(),
+            "deepseek/DeepSeek-R1".to_string(),
+            "meta/Llama-3.3-70B-Instruct".to_string(),
+            "xai/grok-3-mini".to_string(),
+        ]);
+    }
     let endpoint = cfg.effective_endpoint();
     let models_url = if cfg.provider == AiProviderKind::Ollama {
         let base = endpoint.split("/v1/").next().unwrap_or("http://localhost:11434");
@@ -926,8 +949,37 @@ fn parse_openai_models(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn should_retry_with_fallback(err_msg: &str) -> bool {
+    let low = err_msg.to_ascii_lowercase();
+    low.contains("curl: (28)")
+        || low.contains("timed out")
+        || low.contains("high demand")
+        || low.contains("overloaded")
+        || low.contains("temporarily unavailable")
+        || low.contains("http 503")
+        || low.contains("http 504")
+        || low.contains("http 429")
+        || low.contains("\"code\": 503")
+        || low.contains("\"code\":503")
+}
+
+fn candidate_models(cfg: &AiConfig, use_smart_model: bool) -> Vec<String> {
+    let primary = cfg.effective_model(use_smart_model);
+    let mut out = Vec::new();
+    if !primary.is_empty() {
+        out.push(primary);
+    }
+    for &fb in cfg.provider.fallback_models() {
+        if !out.iter().any(|m| m == fb) {
+            out.push(fb.to_string());
+        }
+    }
+    out
+}
+
 /// Invokes an AI chat request with live cancellation and optional SSE streaming callbacks
 /// (OpenAI-compatible providers stream token-by-token; Claude & CLI Bridge deliver full text).
+/// Automatically falls back to healthy sibling models when the primary model times out or returns 503/429.
 pub fn invoke_ai_chat_streaming(
     cfg: &AiConfig,
     auth_token: Option<&str>,
@@ -952,16 +1004,66 @@ pub fn invoke_ai_chat_streaming(
         return Ok(reply);
     }
     cfg.check_repo_allowed(repo_key)?;
-    let endpoint = cfg.effective_endpoint();
-    let model = cfg.effective_model(use_smart_model);
-    if model.is_empty() {
+    let models = candidate_models(cfg, use_smart_model);
+    if models.is_empty() {
         return Err("Set a model name in Settings → AI.".to_string());
     }
+    let mut last_err = String::new();
+    for (idx, model) in models.iter().enumerate() {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Err("AI request cancelled.".to_string());
+        }
+        let mut streamed_any = false;
+        let has_cb = on_chunk.is_some();
+        let res = {
+            let mut wrap_cb = |chunk: &str| {
+                streamed_any = true;
+                if let Some(cb) = on_chunk.as_mut() {
+                    cb(chunk);
+                }
+            };
+            invoke_ai_chat_streaming_single(
+                cfg,
+                auth_token,
+                model,
+                system_prompt,
+                user_prompt,
+                cancel,
+                if has_cb { Some(&mut wrap_cb) } else { None },
+            )
+        };
+        match res {
+            Ok(reply) => return Ok(reply),
+            Err(e) => {
+                if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) || streamed_any {
+                    return Err(e);
+                }
+                let can_retry = idx + 1 < models.len() && should_retry_with_fallback(&e);
+                last_err = e;
+                if !can_retry {
+                    break;
+                }
+            }
+        }
+    }
+    Err(last_err)
+}
+
+fn invoke_ai_chat_streaming_single(
+    cfg: &AiConfig,
+    auth_token: Option<&str>,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    cancel: Option<&AtomicBool>,
+    mut on_chunk: Option<&mut dyn FnMut(&str)>,
+) -> Result<AiReply, String> {
+    let endpoint = cfg.effective_endpoint();
     if cfg.provider.needs_api_key() && auth_token.is_none_or(|t| t.trim().is_empty()) {
         return Err(format!("Add an API key for {} in Settings → AI.", cfg.provider.label()));
     }
     if cfg.provider.uses_github_token() && auth_token.is_none_or(|t| t.trim().is_empty()) {
-        return Err("Sign in to GitHub (or add a GitHub Models key in Settings → AI).".to_string());
+        return Err("Sign in to GitHub (browser sign-in in Settings → AI) to use GitHub Models.".to_string());
     }
     let (safe_user, redacted_count) = if cfg.redact_secrets && !cfg.provider.is_local() {
         redact_secrets(user_prompt)
@@ -994,7 +1096,7 @@ pub fn invoke_ai_chat_streaming(
     std::fs::write(&tmp_body, &body).map_err(|e| e.to_string())?;
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cfg_txt = format!(
-        "url = \"{}\"\nrequest = \"POST\"\nsilent\nshow-error\nlocation\nno-buffer\nconnect-timeout = 10\nmax-time = 60\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\ndata-binary = \"@{}\"\n",
+        "url = \"{}\"\nrequest = \"POST\"\nsilent\nshow-error\nlocation\nno-buffer\nconnect-timeout = 8\nmax-time = 20\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\ndata-binary = \"@{}\"\n",
         escape_curl_val(&endpoint),
         tmp_body.to_string_lossy().replace('\\', "/")
     );
@@ -1101,7 +1203,7 @@ pub fn invoke_ai_chat_streaming(
     }
     Ok(AiReply {
         text: full_text,
-        model,
+        model: model.to_string(),
         elapsed_ms: t0.elapsed().as_millis(),
         redacted_count,
     })
@@ -1300,10 +1402,20 @@ pub fn parse_pr_draft(raw: &str) -> (String, String) {
 pub fn parse_openai_response(body: &str) -> Result<String, String> {
     let v: Value = serde_json::from_str(body)
         .map_err(|e| format!("Invalid AI response JSON: {e}"))?;
-    if let Some(err) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
-        return Err(err.to_string());
+    // Google Gemini sometimes returns error payloads wrapped in a 1-element array `[{ "error": ... }]`.
+    let root = if let Some(first) = v.as_array().and_then(|a| a.first()) {
+        first
+    } else {
+        &v
+    };
+    if let Some(err) = root.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
+        let code = root.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_u64());
+        return Err(match code {
+            Some(c) => format!("HTTP {c}: {err}"),
+            None => err.to_string(),
+        });
     }
-    v.get("choices")
+    root.get("choices")
         .and_then(|c| c.get(0))
         .and_then(|c| c.get("message"))
         .and_then(|m| m.get("content"))
@@ -1495,8 +1607,8 @@ pub fn invoke_ai_chat(
         return Ok(reply);
     }
     let endpoint = cfg.effective_endpoint();
-    let model = cfg.effective_model(use_smart_model);
-    if model.is_empty() {
+    let models = candidate_models(cfg, use_smart_model);
+    if models.is_empty() {
         return Err("Set a model name in Settings → AI.".to_string());
     }
     if cfg.provider.needs_api_key() && auth_token.is_none_or(|t| t.trim().is_empty()) {
@@ -1507,78 +1619,93 @@ pub fn invoke_ai_chat(
     }
     if cfg.provider.uses_github_token() && auth_token.is_none_or(|t| t.trim().is_empty()) {
         return Err(
-            "Sign in to GitHub (or add a GitHub Models key in Settings → AI) to use GitHub Models.".to_string(),
+            "Sign in to GitHub (browser sign-in in Settings → AI) to use GitHub Models.".to_string(),
         );
     }
 
-    let t0 = Instant::now();
-    let (code, raw_body, text_res) = if cfg.provider == AiProviderKind::Claude {
-        let key = auth_token.unwrap_or_default();
-        let body = json!({
-            "model": model,
-            "max_tokens": 1024,
-            "system": styled_sys,
-            "messages": [{"role": "user", "content": safe_user}],
-        })
-        .to_string();
-        let headers = [("x-api-key", key), ("anthropic-version", "2023-06-01")];
-        let (c, b) = curl_post_json(&endpoint, &headers, &body, 45)?;
-        let parsed = if (200..300).contains(&c) {
-            parse_claude_response(&b)
-        } else {
-            Err(parse_claude_response(&b).err().unwrap_or_else(|| format!("HTTP {c}")))
-        };
-        (c, b, parsed)
-    } else {
-        let body = json!({
-            "model": model,
-            "temperature": 0.2,
-            "messages": [
-                {"role": "system", "content": styled_sys},
-                {"role": "user", "content": safe_user}
-            ],
-        })
-        .to_string();
-        let auth_hdr = auth_token
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| format!("Bearer {}", t.trim()));
-        let mut headers = Vec::new();
-        if let Some(ref ah) = auth_hdr {
-            headers.push(("Authorization", ah.as_str()));
-        }
-        let (c, b) = curl_post_json(&endpoint, &headers, &body, 45)?;
-        let parsed = if (200..300).contains(&c) {
-            parse_openai_response(&b)
-        } else {
-            Err(parse_openai_response(&b).err().unwrap_or_else(|| format!("HTTP {c}")))
-        };
-        (c, b, parsed)
-    };
-
-    let elapsed_ms = t0.elapsed().as_millis();
-    match text_res {
-        Ok(text) => Ok(AiReply {
-            text,
-            model,
-            elapsed_ms,
-            redacted_count,
-        }),
-        Err(msg) => {
-            let short_hint = match code {
-                401 => "Unauthorized — check your API key or GitHub token.",
-                403 => "Access denied — verify model access or token scopes.",
-                404 => "Endpoint or model not found — check Base URL and model name.",
-                429 => "Rate limit reached — wait a moment or switch to a smaller model.",
-                _ => "",
-            };
-            let _ = raw_body;
-            if short_hint.is_empty() {
-                Err(format!("{} error: {msg}", cfg.provider.label()))
+    let mut last_err = String::new();
+    for (idx, model) in models.into_iter().enumerate() {
+        let t0 = Instant::now();
+        let (code, _raw_body, text_res) = if cfg.provider == AiProviderKind::Claude {
+            let key = auth_token.unwrap_or_default();
+            let body = json!({
+                "model": model,
+                "max_tokens": 1024,
+                "system": styled_sys,
+                "messages": [{"role": "user", "content": safe_user}],
+            })
+            .to_string();
+            let headers = [("x-api-key", key), ("anthropic-version", "2023-06-01")];
+            let (c, b) = curl_post_json(&endpoint, &headers, &body, 25)?;
+            let parsed = if (200..300).contains(&c) {
+                parse_claude_response(&b)
             } else {
-                Err(format!("{} HTTP {code}: {short_hint} ({msg})", cfg.provider.label()))
+                Err(parse_claude_response(&b).err().unwrap_or_else(|| format!("HTTP {c}")))
+            };
+            (c, b, parsed)
+        } else {
+            let body = json!({
+                "model": model,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "system", "content": styled_sys},
+                    {"role": "user", "content": safe_user}
+                ],
+            })
+            .to_string();
+            let auth_hdr = auth_token
+                .filter(|t| !t.trim().is_empty())
+                .map(|t| format!("Bearer {}", t.trim()));
+            let mut headers = Vec::new();
+            if let Some(ref ah) = auth_hdr {
+                headers.push(("Authorization", ah.as_str()));
+            }
+            match curl_post_json(&endpoint, &headers, &body, 25) {
+                Ok((c, b)) => {
+                    let parsed = if (200..300).contains(&c) {
+                        parse_openai_response(&b)
+                    } else {
+                        Err(parse_openai_response(&b).err().unwrap_or_else(|| format!("HTTP {c}")))
+                    };
+                    (c, b, parsed)
+                }
+                Err(e) => (0, String::new(), Err(e)),
+            }
+        };
+
+        let elapsed_ms = t0.elapsed().as_millis();
+        match text_res {
+            Ok(text) => {
+                return Ok(AiReply {
+                    text,
+                    model,
+                    elapsed_ms,
+                    redacted_count,
+                });
+            }
+            Err(msg) => {
+                let short_hint = match code {
+                    401 => "Unauthorized — check your API key or GitHub token.",
+                    403 => "Access denied — verify model access or token scopes.",
+                    404 => "Endpoint or model not found — check Base URL and model name.",
+                    429 => "Rate limit reached — wait a moment or switch to a smaller model.",
+                    _ => "",
+                };
+                let formatted = if short_hint.is_empty() {
+                    format!("{} error: {msg}", cfg.provider.label())
+                } else {
+                    format!("{} HTTP {code}: {short_hint} ({msg})", cfg.provider.label())
+                };
+                let retryable = idx + 1 < cfg.provider.fallback_models().len() + 1
+                    && (matches!(code, 429 | 503 | 504) || should_retry_with_fallback(&msg));
+                last_err = formatted;
+                if !retryable {
+                    break;
+                }
             }
         }
     }
+    Err(last_err)
 }
 
 pub fn test_connection(cfg: &AiConfig, auth_token: Option<&str>) -> Result<String, String> {
@@ -1798,5 +1925,20 @@ mod tests {
         // Existing configs without auto_fetch_models default to true.
         let legacy: AiConfig = serde_json::from_str(r#"{"provider":"Gemini"}"#).unwrap();
         assert!(legacy.auto_fetch_models);
+
+        // GitHub Models points at the current models.github.ai endpoint.
+        assert_eq!(
+            AiProviderKind::GitHubModels.default_endpoint(),
+            "https://models.github.ai/inference/chat/completions"
+        );
+        assert_eq!(AiProviderKind::GitHubModels.default_fast_model(), "openai/gpt-4o-mini");
+
+        // Gemini error arrays and timeout/503 retry detection.
+        let arr_err = r#"[{"error":{"code":503,"message":"This model is currently experiencing high demand."}}]"#;
+        let err = parse_openai_response(arr_err).unwrap_err();
+        assert!(err.contains("503") && should_retry_with_fallback(&err));
+        assert!(should_retry_with_fallback("curl: (28) Operation timed out after 20000 milliseconds"));
+        assert!(!should_retry_with_fallback("HTTP 401: Unauthorized"));
+        assert!(!AiProviderKind::Gemini.fallback_models().iter().any(|m| m.contains("2.5")));
     }
 }

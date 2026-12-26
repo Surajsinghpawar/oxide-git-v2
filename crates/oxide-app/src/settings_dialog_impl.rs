@@ -844,12 +844,12 @@ impl OxideGitApp {
                     // Contextual note about authentication & privacy
                     let info_txt = match prov {
                         AiProviderKind::Off => "AI is off — zero network calls and zero overhead. Pick a provider above to enable commit, PR, and conflict drafting.".to_string(),
-                        AiProviderKind::GitHubModels if has_gh => "Ready to use your signed-in GitHub account token (or enter a dedicated key below).".to_string(),
-                        AiProviderKind::GitHubModels => "Sign in to GitHub in Accounts (or enter a GitHub token below) to use GitHub Models.".to_string(),
+                        AiProviderKind::GitHubModels if has_gh => "Ready with your GitHub browser sign-in — no API key needed (models.github.ai).".to_string(),
+                        AiProviderKind::GitHubModels => "Sign in with your GitHub browser account (no API key needed) to use GitHub Models.".to_string(),
                         AiProviderKind::Ollama | AiProviderKind::LmStudio => "Runs 100% locally on your machine — no API key needed and code never leaves your computer.".to_string(),
-                        AiProviderKind::CliBridge => "Uses an installed AI CLI (claude, codex, gemini, or gh) with your existing subscription login — no API key needed.".to_string(),
-                        _ if has_key => format!("API key saved in Windows Credential Manager for {}.", prov.label()),
-                        _ => format!("Enter an API key for {} below — stored securely in Windows Credential Manager.", prov.label()),
+                        AiProviderKind::CliBridge => "Uses an installed AI CLI (claude, codex, gemini, or gh) with your browser subscription login — no API key needed.".to_string(),
+                        _ if has_key => format!("API key saved in Windows Credential Manager for {}. Tip: use GitHub Models or CLI Bridge for browser sign-in without an API key.", prov.label()),
+                        _ => format!("Enter an API key for {} below (providers don't offer third-party OAuth). For browser sign-in with no API key, pick GitHub or CLI Bridge.", prov.label()),
                     };
                     content = content.child(
                         div()
@@ -865,11 +865,49 @@ impl OxideGitApp {
                             .border_color(rgb(p.border_subtle))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .text_size(px(11.0))
-                            .text_color(rgb(p.text_sec))
-                            .child(icon("icons/info.svg", 12.5, if prov == AiProviderKind::Off { p.text_muted } else { p.accent }))
-                            .child(info_txt),
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(p.text_sec))
+                                    .child(icon("icons/info.svg", 12.5, if prov == AiProviderKind::Off { p.text_muted } else { p.accent }))
+                                    .child(div().flex_1().min_w_0().whitespace_normal().child(info_txt)),
+                            )
+                            .when(prov == AiProviderKind::GitHubModels && !has_gh, |d| {
+                                d.child(secondary_btn("s_ai_gh_browser_login", "Sign in with Browser", p).h(px(26.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| {
+                                    this.do_gcm_browser_login("github.com".to_string(), this.repo_path.is_some(), false);
+                                    this.settings_ai_status_msg = Some((true, "Opening GitHub browser sign-in — no API key needed.".to_string()));
+                                    cx.notify();
+                                })))
+                            })
+                            .when(prov == AiProviderKind::CliBridge, |d| {
+                                let cli_choice = self.config.ai.cli_tool.clone();
+                                d.child(secondary_btn("s_ai_cli_login", "Sign in via CLI", p).h(px(26.0)).flex_shrink_0().on_click(cx.listener(move |this, _, _, cx| {
+                                    let tool = if cli_choice.trim().is_empty() {
+                                        this.ai_detected_clis.first().cloned().unwrap_or_else(|| "gh".to_string())
+                                    } else {
+                                        cli_choice.clone()
+                                    };
+                                    let cmd_line = if tool == "gh" { "gh auth login" } else { tool.as_str() };
+                                    #[cfg(target_os = "windows")]
+                                    let res = std::process::Command::new("cmd")
+                                        .args(["/C", "start", "OxideGit AI Login", "cmd", "/K", cmd_line])
+                                        .spawn();
+                                    #[cfg(not(target_os = "windows"))]
+                                    let res = std::process::Command::new("sh").args(["-c", cmd_line]).spawn();
+                                    this.settings_ai_status_msg = match res {
+                                        Ok(_) => Some((true, format!("Launched `{cmd_line}` in terminal for browser sign-in."))),
+                                        Err(e) => Some((false, format!("Could not launch `{cmd_line}`: {e}"))),
+                                    };
+                                    cx.notify();
+                                })))
+                            }),
                     );
 
                     if prov != AiProviderKind::Off {
