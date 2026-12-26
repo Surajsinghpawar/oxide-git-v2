@@ -70,6 +70,7 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
     ActionSpec { id: "repo_new", category: ToolCategory::Repository, label: "New Repository…", shortcut: "", icon: "icons/plus.svg", needs_repo: false, needs_remote: false },
     ActionSpec { id: "repo_new_win", category: ToolCategory::Repository, label: "Open in New Window", shortcut: "", icon: "icons/external.svg", needs_repo: false, needs_remote: false },
     ActionSpec { id: "repo_ws", category: ToolCategory::Repository, label: "Workspaces & Folder Scan…", shortcut: "", icon: "icons/folder.svg", needs_repo: false, needs_remote: false },
+    ActionSpec { id: "repo_mission", category: ToolCategory::Repository, label: "Mission Control Dashboard…", shortcut: "", icon: "icons/folder.svg", needs_repo: false, needs_remote: false },
     ActionSpec { id: "repo_term", category: ToolCategory::Repository, label: "Open in Terminal", shortcut: "", icon: "icons/code.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "repo_explorer", category: ToolCategory::Repository, label: "Show in Explorer", shortcut: "", icon: "icons/folder.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "repo_github", category: ToolCategory::Repository, label: "View on GitHub", shortcut: "", icon: "icons/external.svg", needs_repo: true, needs_remote: true },
@@ -93,6 +94,7 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
     ActionSpec { id: "hist_reflog", category: ToolCategory::History, label: "Reflog Recovery…", shortcut: "", icon: "icons/history.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_bisect", category: ToolCategory::History, label: "Git Bisect…", shortcut: "", icon: "icons/search.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_undo_tl", category: ToolCategory::History, label: "Undo Timeline…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
+    ActionSpec { id: "hist_time_machine", category: ToolCategory::History, label: "Git Time Machine (Rescue)…", shortcut: "", icon: "icons/history.svg", needs_repo: true, needs_remote: false },
     ActionSpec { id: "hist_fix", category: ToolCategory::History, label: "Fix a Mistake…", shortcut: "", icon: "icons/undo.svg", needs_repo: true, needs_remote: false },
     // 4. Stash and Worktrees
     ActionSpec { id: "st_view", category: ToolCategory::StashAndWorktrees, label: "View: Stashes", shortcut: "Ctrl+3", icon: "icons/archive.svg", needs_repo: true, needs_remote: false },

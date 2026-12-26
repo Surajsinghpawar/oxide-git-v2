@@ -4742,3 +4742,372 @@ mod gitignore_tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
+
+// ============================================================================
+// 1. LIVE MERGE / REBASE CONFLICT PRE-FLIGHT (read-only git merge-tree)
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct MergePreflight {
+    pub target: String,
+    pub clean: bool,
+    pub conflicting_files: Vec<String>,
+    pub ms: f64,
+}
+
+/// Runs a zero-mutation, in-memory merge simulation between `HEAD` and `target_ref`
+/// using `git merge-tree --write-tree --name-only` (requires Git 2.38+).
+pub fn preflight_merge(repo: &Path, target_ref: &str) -> Result<MergePreflight, String> {
+    let target = target_ref.trim();
+    if target.is_empty() {
+        return Err("Target branch is empty.".to_string());
+    }
+    let t0 = std::time::Instant::now();
+    let mut cmd = Command::new("git");
+    cmd.args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", target])
+        .current_dir(repo);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let out = cmd.output().map_err(|e| format!("Failed to run git merge-tree: {e}"))?;
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    match out.status.code() {
+        Some(0) => Ok(MergePreflight {
+            target: target.to_string(),
+            clean: true,
+            conflicting_files: Vec::new(),
+            ms,
+        }),
+        Some(1) => {
+            // First line is the resulting tree OID; subsequent non-empty lines are conflicting paths.
+            let files: Vec<String> = stdout
+                .lines()
+                .skip(1)
+                .map(|l| l.trim().replace('\\', "/"))
+                .filter(|s| !s.is_empty())
+                .collect();
+            Ok(MergePreflight {
+                target: target.to_string(),
+                clean: false,
+                conflicting_files: files,
+                ms,
+            })
+        }
+        _ => Err(if stderr.trim().is_empty() {
+            format!("git merge-tree failed (status {:?})", out.status.code())
+        } else {
+            stderr.trim().to_string()
+        }),
+    }
+}
+
+// ============================================================================
+// 2. GIT TIME MACHINE — UNIFIED RESCUE TIMELINE
+// ============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeMachineKind {
+    Reflog,
+    DeletedBranch,
+    DiscardBackup,
+}
+
+#[derive(Debug, Clone)]
+pub struct TimeMachineItem {
+    pub kind: TimeMachineKind,
+    pub title: String,
+    pub detail: String,
+    pub date: String,
+    pub sha: Option<String>,
+    pub branch_name: Option<String>,
+    pub backup_path: Option<PathBuf>,
+}
+
+/// Aggregates recoverable items from reflog, deleted branch checkouts found in reflog,
+/// and disk-backed discard snapshots into one chronological rescue timeline.
+pub fn load_time_machine(repo: &Path, limit: usize) -> Vec<TimeMachineItem> {
+    let mut items = Vec::new();
+    let existing_locals: std::collections::HashSet<String> = run_git(
+        repo,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    )
+    .map(|o| o.lines().map(|l| l.trim().to_string()).filter(|s| !s.is_empty()).collect())
+    .unwrap_or_default();
+
+    let mut seen_deleted = std::collections::HashSet::new();
+    if let Ok(entries) = fetch_reflog(repo, limit.clamp(10, 120)) {
+        for (idx, e) in entries.iter().enumerate() {
+            // Detect deleted branch names from checkout transitions:
+            // "checkout: moving from feat/old to main"
+            if let Some(rest) = e.subject.strip_prefix("checkout: moving from ") {
+                if let Some((from_br, _to_br)) = rest.split_once(" to ") {
+                    let br = from_br.trim();
+                    let is_sha = br.len() >= 7 && br.chars().all(|c| c.is_ascii_hexdigit());
+                    if !br.is_empty()
+                        && !is_sha
+                        && !existing_locals.contains(br)
+                        && seen_deleted.insert(br.to_string())
+                    {
+                        // The previous reflog entry (idx + 1) points to the tip we moved off from.
+                        let tip = entries.get(idx + 1).map(|p| p.hash.clone()).unwrap_or_else(|| e.hash.clone());
+                        let short_tip: String = tip.chars().take(7).collect();
+                        items.push(TimeMachineItem {
+                            kind: TimeMachineKind::DeletedBranch,
+                            title: format!("Deleted branch '{br}'"),
+                            detail: format!("Last seen at {short_tip} before switching away"),
+                            date: e.date.clone(),
+                            sha: Some(tip),
+                            branch_name: Some(br.to_string()),
+                            backup_path: None,
+                        });
+                    }
+                }
+            }
+            items.push(TimeMachineItem {
+                kind: TimeMachineKind::Reflog,
+                title: e.subject.clone(),
+                detail: format!("{} · {}", e.selector, e.short_hash),
+                date: e.date.clone(),
+                sha: Some(e.hash.clone()),
+                branch_name: None,
+                backup_path: None,
+            });
+        }
+    }
+
+    // Surface recent discard backups written by service::save_discard_backup.
+    let backup_dir = std::env::temp_dir().join("oxide-git-discard-backups");
+    if let Ok(rd) = std::fs::read_dir(&backup_dir) {
+        let mut files: Vec<(std::time::SystemTime, PathBuf, String)> = rd
+            .flatten()
+            .filter_map(|ent| {
+                let p = ent.path();
+                if !p.is_file() {
+                    return None;
+                }
+                let mtime = ent.metadata().ok()?.modified().ok()?;
+                let name = p.file_name()?.to_string_lossy().to_string();
+                Some((mtime, p, name))
+            })
+            .collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0));
+        for (_mt, p, name) in files.into_iter().take(12) {
+            let display_name = name
+                .split_once('-')
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or(name);
+            items.push(TimeMachineItem {
+                kind: TimeMachineKind::DiscardBackup,
+                title: format!("Discarded file: {display_name}"),
+                detail: "Saved snapshot available to inspect or copy back".to_string(),
+                date: "snapshot".to_string(),
+                sha: None,
+                branch_name: None,
+                backup_path: Some(p),
+            });
+        }
+    }
+
+    items
+}
+
+// ============================================================================
+// 3. MULTI-REPO MISSION CONTROL SCANNER
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct RepoOverview {
+    pub path: PathBuf,
+    pub name: String,
+    pub branch: String,
+    pub dirty_count: usize,
+    pub ahead: usize,
+    pub behind: usize,
+    pub has_conflicts: bool,
+    pub active_op: ActiveGitOp,
+    pub lock_age_secs: Option<u64>,
+    pub has_remote: bool,
+    pub last_subject: String,
+    pub last_date: String,
+    pub error: Option<String>,
+}
+
+/// Scans multiple repositories in parallel (read-only) for the Mission Control dashboard.
+pub fn scan_repo_overview(paths: &[PathBuf]) -> Vec<RepoOverview> {
+    std::thread::scope(|s| {
+        let handles: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                let p = path.clone();
+                s.spawn(move || inspect_single_repo(&p))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .collect()
+    })
+}
+
+fn inspect_single_repo(path: &Path) -> RepoOverview {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("repo")
+        .to_string();
+    if !path.join(".git").exists() {
+        return RepoOverview {
+            path: path.to_path_buf(),
+            name,
+            branch: String::new(),
+            dirty_count: 0,
+            ahead: 0,
+            behind: 0,
+            has_conflicts: false,
+            active_op: ActiveGitOp::None,
+            lock_age_secs: None,
+            has_remote: false,
+            last_subject: String::new(),
+            last_date: String::new(),
+            error: Some("Folder missing or not a Git repository".to_string()),
+        };
+    }
+    let lock_age_secs = detect_index_lock(path).map(|(_, age)| age);
+    let has_remote = run_git(path, &["remote"])
+        .map(|o| !o.trim().is_empty())
+        .unwrap_or(false);
+    let (last_subject, last_date) = run_git(path, &["log", "-1", "--format=%s%x1f%cr"])
+        .ok()
+        .and_then(|o| {
+            let line = o.lines().next()?;
+            let (subj, dt) = line.split_once('\x1f')?;
+            Some((subj.trim().to_string(), dt.trim().to_string()))
+        })
+        .unwrap_or_default();
+
+    match fetch_status_full(path) {
+        Ok(st) => RepoOverview {
+            path: path.to_path_buf(),
+            name,
+            branch: st.branch,
+            dirty_count: st.staged.len() + st.unstaged.len(),
+            ahead: st.ahead,
+            behind: st.behind,
+            has_conflicts: st.has_conflicts,
+            active_op: st.active_op,
+            lock_age_secs,
+            has_remote,
+            last_subject,
+            last_date,
+            error: None,
+        },
+        Err(e) => RepoOverview {
+            path: path.to_path_buf(),
+            name,
+            branch: String::new(),
+            dirty_count: 0,
+            ahead: 0,
+            behind: 0,
+            has_conflicts: false,
+            active_op: ActiveGitOp::None,
+            lock_age_secs,
+            has_remote,
+            last_subject,
+            last_date,
+            error: Some(e),
+        },
+    }
+}
+
+#[cfg(test)]
+mod superpower_tests {
+    use super::*;
+
+    #[test]
+    fn preflight_detects_clean_and_conflicting_merges_without_touching_tree() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxide_preflight_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        run_git(&tmp, &["init", "-b", "main"]).unwrap();
+        run_git(&tmp, &["config", "user.name", "Test"]).unwrap();
+        run_git(&tmp, &["config", "user.email", "t@example.com"]).unwrap();
+        std::fs::write(tmp.join("a.txt"), "base\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "init"]).unwrap();
+
+        // Clean branch
+        run_git(&tmp, &["checkout", "-b", "feat/clean"]).unwrap();
+        std::fs::write(tmp.join("b.txt"), "clean\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "clean change"]).unwrap();
+
+        // Conflicting branch
+        run_git(&tmp, &["checkout", "main"]).unwrap();
+        run_git(&tmp, &["checkout", "-b", "feat/conflict"]).unwrap();
+        std::fs::write(tmp.join("a.txt"), "conflict branch\n").unwrap();
+        run_git(&tmp, &["commit", "-am", "conflict edit"]).unwrap();
+
+        run_git(&tmp, &["checkout", "main"]).unwrap();
+        std::fs::write(tmp.join("a.txt"), "main branch\n").unwrap();
+        run_git(&tmp, &["commit", "-am", "main edit"]).unwrap();
+
+        let clean = preflight_merge(&tmp, "feat/clean").expect("clean preflight");
+        assert!(clean.clean);
+        assert!(clean.conflicting_files.is_empty());
+
+        let bad = preflight_merge(&tmp, "feat/conflict").expect("conflict preflight");
+        assert!(!bad.clean);
+        assert!(bad.conflicting_files.iter().any(|f| f == "a.txt"));
+
+        // Working tree must remain completely untouched
+        assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "main branch\n");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn time_machine_and_mission_control_scan_real_repos() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxide_tm_mc_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        run_git(&tmp, &["init", "-b", "main"]).unwrap();
+        run_git(&tmp, &["config", "user.name", "Test"]).unwrap();
+        run_git(&tmp, &["config", "user.email", "t@example.com"]).unwrap();
+        std::fs::write(tmp.join("hello.txt"), "v1\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "initial"]).unwrap();
+
+        // Create and delete a branch after switching away
+        run_git(&tmp, &["checkout", "-b", "feat/gone"]).unwrap();
+        std::fs::write(tmp.join("gone.txt"), "secret\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "work on gone"]).unwrap();
+        run_git(&tmp, &["checkout", "main"]).unwrap();
+        run_git(&tmp, &["branch", "-D", "feat/gone"]).unwrap();
+
+        let tm = load_time_machine(&tmp, 40);
+        assert!(tm.iter().any(|i| i.kind == TimeMachineKind::Reflog));
+        assert!(tm.iter().any(|i| i.kind == TimeMachineKind::DeletedBranch && i.branch_name.as_deref() == Some("feat/gone")));
+
+        // Dirty file + Mission Control scan
+        std::fs::write(tmp.join("dirty.txt"), "untracked").unwrap();
+        let over = scan_repo_overview(std::slice::from_ref(&tmp));
+        assert_eq!(over.len(), 1);
+        assert_eq!(over[0].branch, "main");
+        assert_eq!(over[0].dirty_count, 1);
+        assert!(over[0].error.is_none());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
