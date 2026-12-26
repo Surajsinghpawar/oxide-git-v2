@@ -79,6 +79,7 @@ pub enum ActivePopover {
     Branch,
     SyncMenu,
     Tools,
+    Ai,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +405,10 @@ pub enum Modal {
         pr_number: Option<u64>,
         error_actions: Vec<oxide_core::ai::SafeErrorAction>,
         is_review: bool,
+    },
+    AiConfirmPostPrComment {
+        pr_number: u64,
+        body: String,
     },
     AiSplitCommits {
         groups: Vec<oxide_core::ai::CommitGroup>,
@@ -1151,6 +1156,12 @@ pub struct OxideGitApp {
     ai_available_models: Vec<String>,
     ai_fetch_gen: u64,
     conflict_ai_explanation: Option<String>,
+    conflict_pending_ai_draft: Option<(usize, String)>,
+    last_split_prev_staged: Option<Vec<String>>,
+    show_commit_ai_menu: bool,
+    ai_result_show_prompt: bool,
+    ai_last_prompt_preview: String,
+    ai_not_helpful_count: usize,
     settings_search_input: Entity<TextInput>,
     settings_protected_input: Entity<TextInput>,
     settings_category: SettingsCategory,
@@ -1943,6 +1954,12 @@ impl OxideGitApp {
             ai_available_models: Vec::new(),
             ai_fetch_gen: 0,
             conflict_ai_explanation: None,
+            conflict_pending_ai_draft: None,
+            last_split_prev_staged: None,
+            show_commit_ai_menu: false,
+            ai_result_show_prompt: false,
+            ai_last_prompt_preview: String::new(),
+            ai_not_helpful_count: 0,
             settings_search_input,
             settings_protected_input,
             settings_category: SettingsCategory::General,
@@ -3292,23 +3309,8 @@ impl OxideGitApp {
                                 self.set_toast(format!("Explained conflict via {} ({} ms)", reply.model, reply.elapsed_ms), false);
                             } else if block_idx < self.conflict_choices.len() {
                                 let merged = oxide_core::ai::strip_code_fences(&reply.text);
-                                if self.conflict_undo_stack.len() >= 64 {
-                                    self.conflict_undo_stack.remove(0);
-                                }
-                                self.conflict_undo_stack.push((
-                                    block_idx,
-                                    self.conflict_choices[block_idx],
-                                    self.conflict_results[block_idx].clone(),
-                                ));
-                                self.conflict_active_idx = block_idx;
-                                self.conflict_choices[block_idx] = ConflictBlockChoice::Manual;
-                                self.conflict_results[block_idx] = merged;
-                                if let (Some(repo), Some(cf)) = (self.repo_path.as_ref(), self.current_conflict.as_ref()) {
-                                    git_ops::save_conflict_draft(repo, &cf.path, &self.conflict_results.join("\n<<<OXIDE_BLK>>>\n"));
-                                }
-                                self.sync_result_input_from_active(cx);
-                                self.rebuild_file_items();
-                                self.set_toast(format!("Drafted merge via {} ({} ms) — review Result before Mark Resolved", reply.model, reply.elapsed_ms), false);
+                                self.conflict_pending_ai_draft = Some((block_idx, merged));
+                                self.set_toast(format!("AI draft ready ({} ms) — preview and click Apply draft", reply.elapsed_ms), false);
                             }
                         }
                         Err(e) => self.show_error(e),
@@ -6040,6 +6042,52 @@ impl OxideGitApp {
         oxide_core::ai::resolve_auth_token(self.config.ai.provider, gh_tok.as_deref())
     }
 
+    /// Returns `true` only when AI is configured and authenticated/ready — controls the top-level `AI ▾` menu.
+    fn is_ai_menu_visible(&self) -> bool {
+        use oxide_core::ai::{self, AiProviderKind};
+        match self.config.ai.provider {
+            AiProviderKind::Off => false,
+            AiProviderKind::GitHubModels => self.active_ai_auth_token().is_some(),
+            AiProviderKind::OpenAi | AiProviderKind::Gemini | AiProviderKind::Claude => {
+                ai::has_provider_key(self.config.ai.provider)
+            }
+            AiProviderKind::CustomOpenAi => !self.config.ai.base_url.trim().is_empty(),
+            AiProviderKind::Ollama | AiProviderKind::LmStudio | AiProviderKind::CliBridge => true,
+        }
+    }
+
+    fn record_ai_prompt_preview(&mut self, sys: &str, user: &str) {
+        let (safe_user, n) = if self.config.ai.redact_secrets && !self.config.ai.provider.is_local() {
+            oxide_core::ai::redact_secrets(user)
+        } else {
+            (user.to_string(), 0)
+        };
+        let red_note = if n > 0 { format!(" · {n} secret(s) redacted") } else { String::new() };
+        self.ai_last_prompt_preview = format!(
+            "Endpoint: {}\nModel: {}{red_note}\n\n[SYSTEM]\n{sys}\n\n[USER]\n{safe_user}",
+            self.config.ai.effective_endpoint(),
+            self.config.ai.effective_model(false),
+        );
+        self.ai_result_show_prompt = false;
+    }
+
+    fn undo_last_split_commit(&mut self) {
+        let Some(prev_staged) = self.last_split_prev_staged.take() else {
+            self.set_toast("No split-commit staging change to undo.", false);
+            return;
+        };
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cur_staged: Vec<String> = self.status.staged.iter().map(|e| e.path.clone()).collect();
+        if !cur_staged.is_empty() {
+            let _ = git_ops::unstage_files_bulk(&repo, &cur_staged);
+        }
+        if !prev_staged.is_empty() {
+            let _ = git_ops::stage_files_bulk(&repo, &prev_staged);
+        }
+        self.refresh_repo();
+        self.set_toast(format!("Undid split staging — restored {} previously staged file(s).", prev_staged.len()), false);
+    }
+
     fn do_ai_suggest_commit(&mut self, staged_paths: Vec<String>, cx: &mut Context<Self>) {
         if self.ai_busy {
             return;
@@ -6509,6 +6557,7 @@ impl OxideGitApp {
         let op = format!("{:?}", self.status.active_op);
         let error_actions = oxide_core::ai::suggest_safe_error_actions(&error_text);
         let (sys, user) = oxide_core::ai::build_error_explain_prompt(&error_text, &branch, &op);
+        self.record_ai_prompt_preview(&sys, &user);
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
         self.ai_cancel.store(false, Ordering::Relaxed);
@@ -6607,6 +6656,8 @@ impl OxideGitApp {
             return;
         }
         let tok = self.active_ai_auth_token();
+        let (p_sys, p_user) = oxide_core::ai::build_code_review_prompt(&format!("Pull request #{pr_num}"), &combined);
+        self.record_ai_prompt_preview(&p_sys, &p_user);
         let tx = self.tx.clone();
         self.ai_busy = true;
         self.set_toast(format!("Reviewing PR #{pr_num} with {}…", cfg.provider.short_label()), false);
@@ -6649,6 +6700,8 @@ impl OxideGitApp {
             raw.push('\n');
         }
         let tok = self.active_ai_auth_token();
+        let (p_sys, p_user) = oxide_core::ai::build_diff_explain_prompt(&path, &raw);
+        self.record_ai_prompt_preview(&p_sys, &p_user);
         let tx = self.tx.clone();
         self.ai_busy = true;
         self.set_toast(format!("Explaining {path} with {}…", cfg.provider.short_label()), false);
@@ -9808,6 +9861,34 @@ impl OxideGitApp {
                                 .child(icon("icons/refresh.svg", 13.0, if self.busy { p.accent } else { p.text_sec })),
                         )
                     })
+                    .when(self.repo_path.is_some() && self.is_ai_menu_visible(), |d| {
+                        d.child(
+                            div()
+                                .id("btn_ai_menu")
+                                .h(px(26.0))
+                                .px(px(if show_full_right { 8.0 } else { 6.0 }))
+                                .rounded(px(R_MD))
+                                .bg(rgb(if self.popover == ActivePopover::Ai { p.accent_bg } else { p.bg_elevated }))
+                                .border_1()
+                                .border_color(rgb(if self.popover == ActivePopover::Ai { p.accent } else { p.border_subtle }))
+                                .hover(|s| s.bg(rgb(p.bg_hover)))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_size(px(FONT_XS))
+                                .text_color(rgb(if self.popover == ActivePopover::Ai { p.accent } else { p.text_sec }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.popover = if this.popover == ActivePopover::Ai { ActivePopover::None } else { ActivePopover::Ai };
+                                    cx.notify();
+                                }))
+                                .child(icon("icons/sparkles.svg", 12.0, p.accent))
+                                .when(show_full_right, |d2| {
+                                    d2.child("AI")
+                                        .child(icon("icons/chevron-down.svg", 10.0, p.text_muted))
+                                }),
+                        )
+                    })
                     .when(self.repo_path.is_some() && self.config.ui_mode != UiMode::Simple, |d| {
                         d.child(
                             div()
@@ -10352,6 +10433,119 @@ impl OxideGitApp {
                     .p(px(6.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(content),
+            )
+    }
+
+    fn render_ai_menu_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let has_repo = self.repo_path.is_some();
+        let has_remote = !self.remotes.is_empty();
+        let ai_actions = crate::action_registry::actions_in_category(crate::action_registry::ToolCategory::Ai);
+        let prov_lbl = self.config.ai.provider.short_label();
+        div()
+            .id("ai_pop_bd")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.popover = ActivePopover::None;
+                cx.notify();
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.popover = ActivePopover::None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .absolute()
+                    .top(px(42.0))
+                    .right(px(268.0))
+                    .w(px(292.0))
+                    .rounded(px(R_LG))
+                    .bg(rgb(p.bg_overlay))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .p(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text_muted))
+                                    .child(icon("icons/sparkles.svg", 11.0, p.accent))
+                                    .child("AI ASSISTANT"),
+                            )
+                            .child(pill_badge(prov_lbl, p.accent, p.accent_bg)),
+                    )
+                    .children(ai_actions.into_iter().enumerate().map(|(ix, spec)| {
+                        let reason = crate::action_registry::disabled_reason(spec, has_repo, has_remote);
+                        let enabled = reason.is_none();
+                        let aid = spec.id;
+                        div()
+                            .id(("ai_act", ix))
+                            .h(px(30.0))
+                            .px(px(8.0))
+                            .rounded(px(R_MD))
+                            .when(enabled, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                            .when(!enabled, |d| d.opacity(0.5))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !enabled { return; }
+                                this.popover = ActivePopover::None;
+                                this.run_registered_action(aid, Some(window), cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .min_w_0()
+                                    .child(icon(spec.icon, 12.5, if enabled { p.accent } else { p.text_muted }))
+                                    .child(div().truncate().text_size(px(FONT_SM)).text_color(rgb(p.text_pri)).child(spec.label)),
+                            )
+                            .when_some(reason, |d, r| {
+                                d.child(div().text_size(px(9.5)).text_color(rgb(p.text_muted)).child(r))
+                            })
+                    }))
+                    .child(div().my(px(2.0)).h(px(1.0)).bg(rgb(p.border_subtle)))
+                    .child(
+                        div()
+                            .id("ai_menu_settings")
+                            .h(px(28.0))
+                            .px(px(8.0))
+                            .rounded(px(R_MD))
+                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .text_size(px(FONT_XS))
+                            .text_color(rgb(p.text_sec))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.popover = ActivePopover::None;
+                                this.settings_category = SettingsCategory::Ai;
+                                this.open_settings_modal(cx);
+                            }))
+                            .child(icon("icons/settings.svg", 12.0, p.text_muted))
+                            .child("AI Settings…"),
+                    ),
             )
     }
 
@@ -11657,83 +11851,88 @@ impl OxideGitApp {
                                                     .px(px(6.0))
                                                     .py(px(1.5))
                                                     .rounded(px(R_SM))
-                                                    .bg(rgb(p.accent_bg))
+                                                    .bg(rgb(if self.show_commit_ai_menu { p.accent } else { p.accent_bg }))
                                                     .border_1()
                                                     .border_color(rgb(p.accent))
                                                     .hover(|s| s.opacity(0.9))
                                                     .text_size(px(10.5))
-                                                    .text_color(rgb(p.accent))
+                                                    .text_color(rgb(if self.show_commit_ai_menu { 0xFFFFFF } else { p.accent }))
                                                     .cursor_pointer()
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        let st_paths: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
-                                                        this.do_ai_suggest_commit(st_paths, cx);
+                                                        if this.config.ai.is_enabled() {
+                                                            this.show_commit_ai_menu = !this.show_commit_ai_menu;
+                                                        } else {
+                                                            let st_paths: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
+                                                            this.do_ai_suggest_commit(st_paths, cx);
+                                                        }
+                                                        cx.notify();
                                                     }))
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(4.0))
-                                                    .when(self.config.ai.is_enabled(), |dd| dd.child(icon("icons/sparkles.svg", 10.0, p.accent)))
+                                                    .child(icon("icons/sparkles.svg", 10.0, if self.show_commit_ai_menu { 0xFFFFFF } else { p.accent }))
                                                     .child(if self.ai_busy {
                                                         "Drafting…"
                                                     } else if self.config.ai.is_enabled() {
-                                                        "AI commit"
+                                                        "AI ▾"
                                                     } else {
                                                         "Suggest"
                                                     }),
-                                            )
-                                            .when(staged_n > 0 && self.config.ai.is_enabled(), |dd| {
-                                                dd.child(
-                                                    div()
-                                                        .id("btn_ai_review_staged")
-                                                        .px(px(6.0))
-                                                        .py(px(1.5))
-                                                        .rounded(px(R_SM))
-                                                        .bg(rgb(p.bg_elevated))
-                                                        .border_1()
-                                                        .border_color(rgb(p.border))
-                                                        .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                        .text_size(px(10.5))
-                                                        .text_color(rgb(p.text_pri))
-                                                        .cursor_pointer()
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap(px(4.0))
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.do_ai_review_staged(cx);
-                                                        }))
-                                                        .child(icon("icons/sparkles.svg", 10.0, p.accent))
-                                                        .child("Review"),
-                                                )
-                                            })
-                                            .when(
-                                                self.config.ai.is_enabled()
-                                                    && self.status.staged.len() + self.status.unstaged.len() >= 2,
-                                                |ddd| {
-                                                    ddd.child(
-                                                        div()
-                                                            .id("btn_ai_split_commits")
-                                                            .px(px(6.0))
-                                                            .py(px(1.5))
-                                                            .rounded(px(R_SM))
-                                                            .bg(rgb(p.bg_elevated))
-                                                            .border_1()
-                                                            .border_color(rgb(p.border))
-                                                            .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                            .text_size(px(10.5))
-                                                            .text_color(rgb(p.text_pri))
-                                                            .cursor_pointer()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(4.0))
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.do_ai_split_commits(cx);
-                                                            }))
-                                                            .child(icon("icons/sparkles.svg", 10.0, p.accent))
-                                                            .child("Split"),
-                                                    )
-                                                },
                                             ),
                                     ),
                             )
+                            .when(self.show_commit_ai_menu && self.config.ai.is_enabled(), |d| {
+                                let can_review = staged_n > 0;
+                                let can_split = self.status.staged.len() + self.status.unstaged.len() >= 2;
+                                let has_undo_split = self.last_split_prev_staged.is_some();
+                                d.child(
+                                    div()
+                                        .p(px(5.0))
+                                        .rounded(px(R_MD))
+                                        .bg(rgb(p.bg_overlay))
+                                        .border_1()
+                                        .border_color(rgb(p.border))
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            secondary_btn("c_ai_gen", "Generate Commit Message", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_commit_ai_menu = false;
+                                                let st_paths: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
+                                                this.do_ai_suggest_commit(st_paths, cx);
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .when(can_review, |dd| {
+                                            dd.child(
+                                                secondary_btn("c_ai_rev", "Review Staged", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_commit_ai_menu = false;
+                                                    this.do_ai_review_staged(cx);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .when(can_split, |dd| {
+                                            dd.child(
+                                                secondary_btn("c_ai_spl", "Split into Commits", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_commit_ai_menu = false;
+                                                    this.do_ai_split_commits(cx);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        })
+                                        .when(has_undo_split, |dd| {
+                                            dd.child(
+                                                secondary_btn("c_ai_undo_spl", "Undo Last Split", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_commit_ai_menu = false;
+                                                    this.undo_last_split_commit();
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        }),
+                                )
+                            })
                             .when(self.show_templates_strip, |d| {
                                 let mut tpls: Vec<(&str, String)> = vec![
                                     ("feat:", "feat: ".to_string()),
@@ -12699,10 +12898,129 @@ impl OxideGitApp {
                                                                     .bg(rgb(p.bg_panel))
                                                                     .border_1()
                                                                     .border_color(rgb(p.border_subtle))
-                                                                    .text_size(px(FONT_XS))
-                                                                    .text_color(rgb(p.text_pri))
-                                                                    .whitespace_normal()
-                                                                    .child(format!("AI: {}", strip_inline_md(&ai_exp))),
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap(px(4.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap(px(6.0))
+                                                                            .child(pill_badge("AI", p.accent, p.accent_bg))
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(6.0))
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .id("cf_ai_not_helpful")
+                                                                                            .text_size(px(10.0))
+                                                                                            .text_color(rgb(p.text_muted))
+                                                                                            .cursor_pointer()
+                                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                                                this.ai_not_helpful_count += 1;
+                                                                                                this.conflict_ai_explanation = None;
+                                                                                                this.set_toast("Dismissed — noted locally (nothing sent).", false);
+                                                                                                cx.notify();
+                                                                                            }))
+                                                                                            .child("Not helpful"),
+                                                                                    )
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .id("cf_ai_dismiss")
+                                                                                            .text_size(px(10.0))
+                                                                                            .text_color(rgb(p.text_muted))
+                                                                                            .cursor_pointer()
+                                                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                                                this.conflict_ai_explanation = None;
+                                                                                                cx.notify();
+                                                                                            }))
+                                                                                            .child("Dismiss"),
+                                                                                    ),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .text_size(px(FONT_XS))
+                                                                            .text_color(rgb(p.text_pri))
+                                                                            .whitespace_normal()
+                                                                            .child(strip_inline_md(&ai_exp)),
+                                                                    ),
+                                                            )
+                                                        })
+                                                        .when_some(self.conflict_pending_ai_draft.clone(), |dd, (blk_ix, draft_txt)| {
+                                                            let apply_txt = draft_txt.clone();
+                                                            dd.child(
+                                                                div()
+                                                                    .mt(px(4.0))
+                                                                    .p(px(8.0))
+                                                                    .rounded(px(R_SM))
+                                                                    .bg(rgb(p.bg_panel))
+                                                                    .border_1()
+                                                                    .border_color(rgb(p.accent))
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap(px(5.0))
+                                                                    .child(
+                                                                        div()
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap(px(6.0))
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(6.0))
+                                                                                    .child(pill_badge("AI DRAFT PREVIEW", p.accent, p.accent_bg))
+                                                                                    .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("Block #{}", blk_ix + 1))),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .flex()
+                                                                                    .items_center()
+                                                                                    .gap(px(5.0))
+                                                                                    .child(secondary_btn("cf_draft_discard", "Discard", &p).h(px(22.0)).on_click(cx.listener(|this, _, _, cx| {
+                                                                                        this.conflict_pending_ai_draft = None;
+                                                                                        cx.notify();
+                                                                                    })))
+                                                                                    .child(primary_btn("cf_draft_apply", "Apply draft", true, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                                                        if blk_ix < this.conflict_choices.len() {
+                                                                                            if this.conflict_undo_stack.len() >= 64 {
+                                                                                                this.conflict_undo_stack.remove(0);
+                                                                                            }
+                                                                                            this.conflict_undo_stack.push((
+                                                                                                blk_ix,
+                                                                                                this.conflict_choices[blk_ix],
+                                                                                                this.conflict_results[blk_ix].clone(),
+                                                                                            ));
+                                                                                            this.conflict_active_idx = blk_ix;
+                                                                                            this.conflict_choices[blk_ix] = ConflictBlockChoice::Manual;
+                                                                                            this.conflict_results[blk_ix] = apply_txt.clone();
+                                                                                            if let (Some(repo), Some(cf)) = (this.repo_path.as_ref(), this.current_conflict.as_ref()) {
+                                                                                                git_ops::save_conflict_draft(repo, &cf.path, &this.conflict_results.join("\n<<<OXIDE_BLK>>>\n"));
+                                                                                            }
+                                                                                            this.sync_result_input_from_active(cx);
+                                                                                            this.rebuild_file_items();
+                                                                                            this.set_toast("Applied AI merge draft — click Undo to revert.", false);
+                                                                                        }
+                                                                                        this.conflict_pending_ai_draft = None;
+                                                                                        cx.notify();
+                                                                                    }))),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .max_h(px(120.0))
+                                                                            .overflow_hidden()
+                                                                            .font_family("Cascadia Mono")
+                                                                            .text_size(px(10.5))
+                                                                            .text_color(rgb(p.text_pri))
+                                                                            .whitespace_normal()
+                                                                            .child(draft_txt),
+                                                                    ),
                                                             )
                                                         }),
                                                 )
@@ -20052,6 +20370,7 @@ impl OxideGitApp {
             | Modal::BranchDiff { .. }
             | Modal::FilePreview { .. }
             | Modal::AiResult { .. }
+            | Modal::AiConfirmPostPrComment { .. }
             | Modal::AiSplitCommits { .. }
             | Modal::AiAsk { .. }
             | Modal::SecurityAlerts { .. }
@@ -24040,36 +24359,92 @@ impl OxideGitApp {
                     )
                     .into_any_element()
             }
+            Modal::AiConfirmPostPrComment { pr_number, body } => {
+                let post_body = body.clone();
+                dialog_card(size_for_width(640.0), max_h, &p)
+                    .child(
+                        div().flex().items_center().justify_between()
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(icon("icons/sparkles.svg", 16.0, p.accent))
+                                .child(pill_badge("AI", p.accent, p.accent_bg))
+                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Confirm PR #{pr_number} Comment"))))
+                            .child(secondary_btn("aipr_cancel_top", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
+                    )
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Review the exact comment text before posting to GitHub. Nothing has been posted yet."))
+                    .child(
+                        div().id("aipr_prev_scroll").max_h(px((max_h - 170.0).max(180.0))).overflow_y_scroll()
+                            .p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).whitespace_normal()
+                            .child(body),
+                    )
+                    .child(
+                        div().flex().items_center().justify_end().gap(px(8.0))
+                            .child(secondary_btn("aipr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
+                            .child(primary_btn("aipr_confirm", "Post Comment", true, &p).on_click(cx.listener(move |this, _, _, cx| {
+                                if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
+                                    let b = post_body.clone();
+                                    this.run_write_action(
+                                        WriteAction::PostPrComment,
+                                        "Posting AI review comment…",
+                                        move || {
+                                            github::post_pr_comment(&gh, &tok, pr_number, &b)?;
+                                            Ok(format!("Posted AI review comment to PR #{pr_number}"))
+                                        },
+                                        false,
+                                    );
+                                    this.modal = None;
+                                }
+                                cx.notify();
+                            }))),
+                    )
+                    .into_any_element()
+            }
             Modal::AiSplitCommits { groups } => {
                 dialog_card(size_for_width(640.0), max_h, &p)
                     .child(
                         div().flex().items_center().justify_between()
                             .child(div().flex().items_center().gap(px(8.0))
                                 .child(icon("icons/sparkles.svg", 16.0, p.accent))
+                                .child(pill_badge("AI", p.accent, p.accent_bg))
                                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("AI Commit Splitter")))
-                            .child(secondary_btn("aisp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
+                            .child(
+                                div().flex().items_center().gap(px(6.0))
+                                    .when(self.last_split_prev_staged.is_some(), |d| {
+                                        d.child(secondary_btn("aisp_undo", "Undo last split", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                            this.undo_last_split_commit();
+                                            cx.notify();
+                                        })))
+                                    })
+                                    .child(secondary_btn("aisp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
+                            ),
                     )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Click Stage & prefill on any group to stage only those files and load its commit message."))
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Preview each proposed group below. Clicking Stage & prefill only updates staging (1-step Undo available) and never commits."))
                     .child(
                         div().id("aisp_scroll").max_h(px((max_h - 150.0).max(200.0))).overflow_y_scroll().flex().flex_col().gap(px(8.0))
                             .children(groups.into_iter().enumerate().map(|(ix, g)| {
                                 let msg_ok = g.message.clone();
-                                let files_ok = g.files.clone();
+                                let files_ok: Vec<String> = g.files.iter().filter(|f| oxide_core::ai::is_safe_repo_relative_path(f)).cloned().collect();
                                 div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                                     .flex().flex_col().gap(px(6.0))
                                     .child(
                                         div().flex().items_center().justify_between().gap(px(8.0))
                                             .child(div().text_size(px(FONT_XS + 0.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(g.message))
-                                            .child(primary_btn(("aisp_go", ix), "Stage & prefill", true, &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            .child(primary_btn(("aisp_go", ix), "Stage & prefill", !files_ok.is_empty(), &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(repo) = this.repo_path.clone() {
+                                                    let prev_staged: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
                                                     let f_stage = files_ok.clone();
-                                                    let _ = git_ops::stage_files_bulk(&repo, &f_stage);
+                                                    if !prev_staged.is_empty() {
+                                                        let _ = git_ops::unstage_files_bulk(&repo, &prev_staged);
+                                                    }
+                                                    if git_ops::stage_files_bulk(&repo, &f_stage).is_ok() {
+                                                        this.last_split_prev_staged = Some(prev_staged);
+                                                    }
                                                     this.commit_summary_input.update(cx, |i, cx| i.set_value(msg_ok.clone(), cx));
                                                     this.save_current_draft(cx);
                                                     this.modal = None;
                                                     this.active_tab = ActiveTab::Changes;
                                                     this.refresh_repo();
-                                                    this.set_toast(format!("Staged {} file(s) and prefilled commit message", f_stage.len()), false);
+                                                    this.set_toast(format!("Staged {} file(s) and prefilled commit message (Undo available in AI menu)", f_stage.len()), false);
                                                 }
                                                 cx.notify();
                                             }))),
@@ -24098,7 +24473,11 @@ impl OxideGitApp {
                                     .child(icon("icons/sparkles.svg", 16.0, p.accent))
                                     .child(
                                         div().flex().flex_col().gap(px(1.0))
-                                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(title))
+                                            .child(
+                                                div().flex().items_center().gap(px(6.0))
+                                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(title))
+                                                    .child(pill_badge("AI", p.accent, p.accent_bg)),
+                                            )
                                             .child(div().text_size(px(11.0)).text_color(rgb(p.text_muted)).child(subtitle)),
                                     ),
                             )
@@ -24111,22 +24490,23 @@ impl OxideGitApp {
                                     })
                                     .when_some(pr_number, |d, pr_n| {
                                         d.child(primary_btn("air_post_pr", "Post as PR comment", !self.ai_busy, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                            if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
-                                                let body = format!("### Automated AI Review\n\n{pr_post_txt}");
-                                                this.run_write_action(
-                                                    WriteAction::PostPrComment,
-                                                    "Posting AI review comment…",
-                                                    move || {
-                                                        github::post_pr_comment(&gh, &tok, pr_n, &body)?;
-                                                        Ok(format!("Posted AI review comment to PR #{pr_n}"))
-                                                    },
-                                                    false,
-                                                );
-                                                this.modal = None;
-                                            }
+                                            let body = format!("### Automated AI Review\n\n{pr_post_txt}");
+                                            this.modal = Some(Modal::AiConfirmPostPrComment { pr_number: pr_n, body });
                                             cx.notify();
                                         })))
                                     })
+                                    .when(!self.ai_last_prompt_preview.is_empty(), |d| {
+                                        d.child(secondary_btn("air_prev_prompt", if self.ai_result_show_prompt { "Hide prompt" } else { "Preview prompt" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                            this.ai_result_show_prompt = !this.ai_result_show_prompt;
+                                            cx.notify();
+                                        })))
+                                    })
+                                    .child(secondary_btn("air_not_helpful", "Not helpful", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                        this.ai_not_helpful_count += 1;
+                                        this.modal = None;
+                                        this.set_toast("Marked not helpful (stored locally, nothing sent).", false);
+                                        cx.notify();
+                                    })))
                                     .when_some(oxide_core::ai::extract_first_code_block(&content), |d, fix_code| {
                                         d.child(secondary_btn("air_copy_fix", "Copy fix", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(fix_code.clone()));
@@ -24139,12 +24519,31 @@ impl OxideGitApp {
                                         this.set_toast("Copied AI result to clipboard", false);
                                         cx.notify();
                                     })))
-                                    .child(secondary_btn("air_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    .child(secondary_btn("air_close", "Dismiss", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
                                         this.modal = None;
                                         cx.notify();
                                     }))),
                             ),
                     )
+                    .when(self.ai_result_show_prompt && !self.ai_last_prompt_preview.is_empty(), |d| {
+                        let prev = self.ai_last_prompt_preview.clone();
+                        d.child(
+                            div()
+                                .id("air_prompt_prev")
+                                .max_h(px(140.0))
+                                .overflow_y_scroll()
+                                .p(px(8.0))
+                                .rounded(px(R_MD))
+                                .bg(rgb(p.bg_canvas))
+                                .border_1()
+                                .border_color(rgb(p.accent))
+                                .font_family("Cascadia Mono")
+                                .text_size(px(10.0))
+                                .text_color(rgb(p.text_sec))
+                                .whitespace_normal()
+                                .child(prev),
+                        )
+                    })
                     .when(!error_actions.is_empty(), |d| {
                         d.child(
                             div().flex().flex_wrap().items_center().gap(px(6.0))
@@ -26497,6 +26896,7 @@ impl Render for OxideGitApp {
             ActivePopover::Branch => root = root.child(div().absolute().inset_0().pt(px(pop_slide)).opacity(pop_t).child(self.render_branch_popover(cx))),
             ActivePopover::SyncMenu => root = root.child(div().absolute().inset_0().pt(px(pop_slide)).opacity(pop_t).child(self.render_sync_menu_popover(cx))),
             ActivePopover::Tools => root = root.child(div().absolute().inset_0().pt(px(pop_slide)).opacity(pop_t).child(self.render_tools_popover(cx))),
+            ActivePopover::Ai => root = root.child(div().absolute().inset_0().pt(px(pop_slide)).opacity(pop_t).child(self.render_ai_menu_popover(cx))),
             ActivePopover::None => {}
         }
 
