@@ -2943,6 +2943,9 @@ impl OxideGitApp {
                 WorkerEvent::PrDetailLoaded(req_gen, res) => {
                     if req_gen == self.pr_files_req_gen.load(Ordering::Relaxed) {
                         if let Ok((detail, settings)) = res {
+                            if let Some(Modal::MergePr { merge_state, .. }) = self.modal.as_mut() {
+                                *merge_state = detail.mergeable_state.clone();
+                            }
                             self.pr_detail = Some(detail);
                             self.pr_merge_settings = settings;
                         }
@@ -5122,14 +5125,18 @@ impl OxideGitApp {
         self.pr_merge_title_input.update(cx, |i, cx| i.set_value(t, cx));
         self.pr_merge_body_input.update(cx, |i, cx| i.clear(cx));
         let ms = self.pr_detail.as_ref().and_then(|d| d.mergeable_state.clone());
+        let pr_num = pr.number;
+        self.merge_admin_bypass = false;
         self.modal = Some(Modal::MergePr {
-            pr_number: pr.number,
+            pr_number: pr_num,
             title: pr.title.clone(),
             head_ref: pr.head.branch_ref.clone(),
             base_ref: pr.base.branch_ref.clone(),
             method: default_method,
             merge_state: ms,
         });
+        // Refresh live PR merge state so stale cached "unstable" flips automatically once CI finishes
+        self.refresh_pr_detail_silent(pr_num);
         cx.notify();
     }
 
@@ -19506,25 +19513,70 @@ impl OxideGitApp {
                 if self.pr_merge_settings.allow_merge_commit { allowed.push(MergeMethod::Merge); }
                 if self.pr_merge_settings.allow_rebase_merge { allowed.push(MergeMethod::Rebase); }
                 if allowed.is_empty() { allowed.push(MergeMethod::Squash); }
+                let ms_str = merge_state.as_deref().unwrap_or("");
+                let is_dirty = ms_str == "dirty";
+                let is_blocked = ms_str == "blocked";
+                let is_unstable = ms_str == "unstable";
+                let is_behind = ms_str == "behind";
+                let can_confirm = !self.busy && !is_dirty && (!is_blocked || self.merge_admin_bypass);
                 let h_ok = head_ref.clone();
                 let b_ok = base_ref.clone();
+                let b_upd = base_ref.clone();
                 modal_card(560.0, &p)
                     .child(div().flex().items_center().gap(px(8.0))
                         .child(icon("icons/branch.svg", 16.0, p.accent))
                         .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Merge PR #{pr_number}"))))
                     .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("{title}  ({head_ref} → {base_ref})")))
                     .when_some(merge_state, |d, ms| {
-                        let risky = ms == "dirty" || ms == "unstable" || ms == "blocked";
-                        let col = if ms == "clean" { p.add_fg } else if risky { p.del_fg } else { p.mod_fg };
+                        let (badge_txt, col, bg) = if ms == "clean" {
+                            ("Ready to merge", p.add_fg, p.add_bg)
+                        } else if is_unstable {
+                            ("Checks pending or optional failed", p.mod_fg, p.mod_bg)
+                        } else if is_behind {
+                            ("Branch out of date", p.mod_fg, p.mod_bg)
+                        } else if is_dirty {
+                            ("Merge conflicts", p.del_fg, p.del_bg)
+                        } else if is_blocked {
+                            ("Checks/Rules blocking", p.del_fg, p.del_bg)
+                        } else {
+                            ("Checking mergeability…", p.text_sec, p.bg_elevated)
+                        };
                         d.child(
                             div().flex().items_center().gap(px(6.0)).flex_wrap()
-                                .child(pill_badge(format!("State: {ms}"), col, if risky { p.del_bg } else { p.bg_elevated }))
-                                .child(pill_badge(if risky { "Checks/Rules Blocking" } else { "Mergeable" }, col, p.bg_elevated)),
+                                .child(pill_badge(format!("State: {ms}"), col, bg))
+                                .child(pill_badge(badge_txt, col, p.bg_elevated)),
                         )
-                        .when(risky, |d2| {
+                        .when(is_unstable, |d2| {
+                            d2.child(
+                                div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                    .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
+                                    .child(div().pt(px(1.0)).flex_shrink_0().child(icon("icons/alert.svg", 12.5, p.mod_fg)))
+                                    .child(div().flex_1().min_w_0().child("No conflicts — CI checks are still running or a non-required check failed. You can wait or merge now.")),
+                            )
+                        })
+                        .when(is_behind, |d2| {
+                            d2.child(
+                                div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                    .flex().items_center().justify_between().gap(px(8.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
+                                    .child(div().flex_1().min_w_0().child(format!("This branch is behind '{b_upd}'.")))
+                                    .child(secondary_btn("mp_upd_br", "Update branch", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.do_update_pr_branch(pr_number);
+                                        cx.notify();
+                                    }))),
+                            )
+                        })
+                        .when(is_dirty, |d2| {
+                            d2.child(
+                                div().px(px(9.0)).py(px(6.0)).rounded(px(R_SM)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
+                                    .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.del_fg))
+                                    .child(div().pt(px(1.0)).flex_shrink_0().child(icon("icons/alert.svg", 12.5, p.del_fg)))
+                                    .child(div().flex_1().min_w_0().child("This PR has merge conflicts. Resolve them locally before merging.")),
+                            )
+                        })
+                        .when(is_blocked, |d2| {
                             d2.child(div().px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).bg(rgb(p.del_bg)).border_1().border_color(rgb(p.del_fg))
                                 .flex().flex_col().gap(px(4.0))
-                                .child(div().text_size(px(11.0)).text_color(rgb(p.del_fg)).child("Warning: checks, conflicts, or branch protections are blocking this merge. Proceeding may require admin bypass privileges."))
+                                .child(div().text_size(px(11.0)).text_color(rgb(p.del_fg)).child("Warning: required checks or branch protections are blocking this merge. Proceeding requires admin bypass privileges."))
                                 .child(
                                     div().id("mp_admin_bypass").flex().items_center().gap(px(6.0)).cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
@@ -19564,31 +19616,46 @@ impl OxideGitApp {
                     .child(div().flex().flex_col().gap(px(4.0))
                         .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Commit message (optional)"))
                         .child(self.pr_merge_body_input.clone()))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("mp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .when_some(
-                            self.github_remote.clone().zip(self.pr_detail.as_ref().map(|d| d.node_id.clone()).filter(|s| !s.is_empty())),
-                            |d, (gh, node_id)| {
-                                d.child(secondary_btn("mp_automerge", "Auto-Merge", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    let (_, tok_opt) = this.active_auth();
-                                    if let Some(tok) = tok_opt {
-                                        let gh2 = gh.clone();
-                                        let nid = node_id.clone();
+                    .child(
+                        div().flex().items_center().justify_between().gap(px(8.0))
+                            .child(
+                                div().flex().items_center().gap(px(6.0))
+                                    .when_some(
+                                        self.github_remote.clone().zip(self.pr_detail.as_ref().map(|d| d.node_id.clone()).filter(|s| !s.is_empty())),
+                                        |d, (gh, node_id)| {
+                                            d.child(secondary_btn("mp_automerge", "Enable Auto-Merge", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                                let (_, tok_opt) = this.active_auth();
+                                                if let Some(tok) = tok_opt {
+                                                    let gh2 = gh.clone();
+                                                    let nid = node_id.clone();
+                                                    this.modal = None;
+                                                    this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
+                                                        github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
+                                                        Ok(format!("Enabled auto-merge ({})", method.label()))
+                                                    }, false);
+                                                } else {
+                                                    this.show_error("Sign in to GitHub first to enable auto-merge.".to_string());
+                                                }
+                                                cx.notify();
+                                            })))
+                                        },
+                                    ),
+                            )
+                            .child(
+                                div().flex().items_center().gap(px(8.0))
+                                    .child(secondary_btn("mp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| {
+                                        this.merge_admin_bypass = false;
                                         this.modal = None;
-                                        this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
-                                            github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
-                                            Ok(format!("Enabled auto-merge ({})", method.label()))
-                                        }, false);
-                                    } else {
-                                        this.show_error("Sign in to GitHub first to enable auto-merge.".to_string());
-                                    }
-                                    cx.notify();
-                                })))
-                            },
-                        )
-                        .child(primary_btn("mp_ok", format!("Confirm {}", method.label()), true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.do_merge_pr(pr_number, h_ok.clone(), b_ok.clone(), method, cx);
-                        }))))
+                                        cx.notify();
+                                    })))
+                                    .child(primary_btn("mp_ok", format!("Confirm {}", method.label()), can_confirm, &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        if !can_confirm {
+                                            return;
+                                        }
+                                        this.do_merge_pr(pr_number, h_ok.clone(), b_ok.clone(), method, cx);
+                                    }))),
+                            ),
+                    )
                     .into_any_element()
             }
             Modal::AfterMergeCleanup {
