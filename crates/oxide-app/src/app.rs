@@ -25,7 +25,7 @@ use gpui::{
     Render, ScrollStrategy, UniformListScrollHandle, Window,
 };
 use oxide_core::accounts::{self, DetectedIdentity, GitAccount};
-use oxide_core::config::{AppConfig, ChangesSort, CoAuthor, RepoUiState, ThemeMode, TooltipMode, UiMode, Workspace};
+use oxide_core::config::{AfterMergeChoice, AppConfig, ChangesSort, CoAuthor, RepoUiState, ThemeMode, TooltipMode, UiMode, Workspace};
 use oxide_core::git_ops;
 use oxide_core::github::{
     self, CheckStatus, GitHubRemote, GitHubRepo, MergeMethod, PrChangedFile, PrCommitItem,
@@ -290,7 +290,13 @@ pub enum Modal {
         pr_number: u64,
         head_ref: String,
         base_ref: String,
+        is_default: bool,
         is_protected: bool,
+        is_fork: bool,
+        is_checked_out: bool,
+        local_exists: bool,
+        remote_exists: bool,
+        unmerged_commits: usize,
     },
     CreatePr {
         head_ref: String,
@@ -528,6 +534,12 @@ enum WorkerEvent {
         clear_commit: bool,
         open_path: Option<PathBuf>,
     },
+    BranchDeletedToast {
+        message: String,
+        repo: PathBuf,
+        branch: String,
+        sha: String,
+    },
     ActionError {
         error: String,
         optimistic_id: Option<u64>,
@@ -603,6 +615,11 @@ impl ToastKind {
 #[derive(Debug, Clone)]
 enum ToastAction {
     Undo(UndoAction),
+    RestoreBranch {
+        repo: PathBuf,
+        branch: String,
+        sha: String,
+    },
     Pull,
     ViewChanges,
     RetryFetch,
@@ -928,6 +945,9 @@ pub struct OxideGitApp {
     optimistic_pr_gen: u64,
     optimistic_rollbacks: HashMap<u64, OptimisticPrRollback>,
     silent_history_refresh: bool,
+    after_merge_del_local: bool,
+    after_merge_del_remote: bool,
+    after_merge_remember: bool,
     pr_merge_settings: RepoMergeSettings,
     pr_detail: Option<PrMergeDetail>,
     pr_detail_tab: PrDetailTab,
@@ -1592,6 +1612,9 @@ impl OxideGitApp {
             optimistic_pr_gen: 0,
             optimistic_rollbacks: HashMap::new(),
             silent_history_refresh: false,
+            after_merge_del_local: true,
+            after_merge_del_remote: true,
+            after_merge_remember: false,
             pr_merge_settings: RepoMergeSettings::default(),
             pr_detail: None,
             pr_detail_tab: PrDetailTab::Files,
@@ -1758,6 +1781,93 @@ impl OxideGitApp {
             let p = PathBuf::from(last);
             if p.exists() {
                 app.open_repo(p, cx);
+            }
+        }
+
+        #[cfg(debug_assertions)]
+        if let Ok(mode) = std::env::var("OXIDE_PREVIEW_AFTER_MERGE") {
+            match mode.as_str() {
+                "both" => {
+                    app.after_merge_del_local = true;
+                    app.after_merge_del_remote = true;
+                    app.modal = Some(Modal::AfterMergeCleanup {
+                        pr_number: 42,
+                        head_ref: "feat/add-dark-mode".to_string(),
+                        base_ref: "main".to_string(),
+                        is_default: false,
+                        is_protected: false,
+                        is_fork: false,
+                        is_checked_out: false,
+                        local_exists: true,
+                        remote_exists: true,
+                        unmerged_commits: 0,
+                    });
+                }
+                "fork" => {
+                    app.after_merge_del_local = true;
+                    app.after_merge_del_remote = false;
+                    app.modal = Some(Modal::AfterMergeCleanup {
+                        pr_number: 108,
+                        head_ref: "contributor:fix-docs".to_string(),
+                        base_ref: "main".to_string(),
+                        is_default: false,
+                        is_protected: false,
+                        is_fork: true,
+                        is_checked_out: false,
+                        local_exists: true,
+                        remote_exists: true,
+                        unmerged_commits: 0,
+                    });
+                }
+                "checkedout" => {
+                    app.after_merge_del_local = true;
+                    app.after_merge_del_remote = true;
+                    app.modal = Some(Modal::AfterMergeCleanup {
+                        pr_number: 57,
+                        head_ref: "fix/header-spacing".to_string(),
+                        base_ref: "main".to_string(),
+                        is_default: false,
+                        is_protected: false,
+                        is_fork: false,
+                        is_checked_out: true,
+                        local_exists: true,
+                        remote_exists: true,
+                        unmerged_commits: 0,
+                    });
+                }
+                "unmerged" => {
+                    app.after_merge_del_local = true;
+                    app.after_merge_del_remote = true;
+                    app.modal = Some(Modal::AfterMergeCleanup {
+                        pr_number: 63,
+                        head_ref: "feat/squash-merged-ui".to_string(),
+                        base_ref: "main".to_string(),
+                        is_default: false,
+                        is_protected: false,
+                        is_fork: false,
+                        is_checked_out: true,
+                        local_exists: true,
+                        remote_exists: true,
+                        unmerged_commits: 3,
+                    });
+                }
+                "none" => {
+                    app.after_merge_del_local = false;
+                    app.after_merge_del_remote = false;
+                    app.modal = Some(Modal::AfterMergeCleanup {
+                        pr_number: 42,
+                        head_ref: "feat/add-dark-mode".to_string(),
+                        base_ref: "main".to_string(),
+                        is_default: false,
+                        is_protected: false,
+                        is_fork: false,
+                        is_checked_out: false,
+                        local_exists: true,
+                        remote_exists: true,
+                        unmerged_commits: 0,
+                    });
+                }
+                _ => {}
             }
         }
 
@@ -2941,8 +3051,22 @@ impl OxideGitApp {
                     self.busy_label.clear();
                     match res {
                         Ok(()) => {
-                            let is_prot = self.config.is_protected_branch(&head_ref)
-                                || self.pr_merge_settings.default_branch.as_deref() == Some(head_ref.as_str());
+                            let is_default = self.pr_merge_settings.default_branch.as_deref() == Some(head_ref.as_str());
+                            let is_protected = is_default || self.config.is_protected_branch(&head_ref);
+                            let is_fork = head_ref.contains(':');
+                            let is_checked_out = self.status.branch == head_ref;
+                            let (local_exists, remote_exists, unmerged_commits) = if let Some(ref repo) = self.repo_path {
+                                let loc = git_ops::rev_parse_branch_sha(repo, &head_ref).is_some();
+                                let rem = !is_fork && git_ops::remote_branch_exists(repo, "origin", &head_ref);
+                                let unm = if loc && !is_default {
+                                    git_ops::count_unique_local_commits(repo, &head_ref)
+                                } else {
+                                    0
+                                };
+                                (loc, rem, unm)
+                            } else {
+                                (false, !is_fork, 0)
+                            };
                             self.set_toast(format!("Merged PR #{pr_number}"), false);
                             self.apply_refresh(invalidation_for(WriteAction::MergePr), true);
                             if let Some(ref repo) = self.repo_path {
@@ -2952,12 +3076,36 @@ impl OxideGitApp {
                                     invalidation_for(WriteAction::MergePr),
                                 );
                             }
-                            self.modal = Some(Modal::AfterMergeCleanup {
-                                pr_number,
-                                head_ref,
-                                base_ref,
-                                is_protected: is_prot,
-                            });
+                            if let Some(pref) = self.config.after_merge_choice.filter(|_| !is_default) {
+                                let (want_loc, want_rem) = pref.flags();
+                                let do_loc = want_loc && local_exists && !is_protected;
+                                let do_rem = want_rem && remote_exists && !is_fork && !is_protected;
+                                if do_loc || do_rem {
+                                    self.do_after_merge_delete(
+                                        head_ref,
+                                        base_ref,
+                                        do_loc,
+                                        do_rem,
+                                        unmerged_commits > 0,
+                                    );
+                                }
+                            } else {
+                                self.after_merge_del_local = local_exists && !is_default && !is_protected;
+                                self.after_merge_del_remote = remote_exists && !is_default && !is_protected && !is_fork;
+                                self.after_merge_remember = false;
+                                self.modal = Some(Modal::AfterMergeCleanup {
+                                    pr_number,
+                                    head_ref,
+                                    base_ref,
+                                    is_default,
+                                    is_protected,
+                                    is_fork,
+                                    is_checked_out,
+                                    local_exists,
+                                    remote_exists,
+                                    unmerged_commits,
+                                });
+                            }
                         }
                         Err(e) => {
                             if e.to_ascii_lowercase().contains("conflict") {
@@ -3110,6 +3258,14 @@ impl OxideGitApp {
                             refresh::write_cross_tab_ping(repo, self.self_tab_id, refresh);
                         }
                     }
+                }
+                WorkerEvent::BranchDeletedToast { message, repo, branch, sha } => {
+                    self.push_toast(
+                        ToastKind::Success,
+                        message,
+                        None,
+                        vec![ToastAction::RestoreBranch { repo, branch, sha }],
+                    );
                 }
                 WorkerEvent::ActionError { error, optimistic_id } => {
                     self.busy = false;
@@ -5107,21 +5263,34 @@ impl OxideGitApp {
         );
     }
 
-    fn do_after_merge_delete(&mut self, head_ref: String, base_ref: String, del_local: bool, del_remote: bool) {
+    fn do_after_merge_delete(
+        &mut self,
+        head_ref: String,
+        base_ref: String,
+        del_local: bool,
+        del_remote: bool,
+        force_local: bool,
+    ) {
         let repo = self.repo_path.clone();
         let gh = self.github_remote.clone();
         let (_, tok) = self.active_auth();
         let cur_branch = self.status.branch.clone();
+        let tx = self.tx.clone();
         self.modal = None;
-        self.run_write_action(WriteAction::AfterMergeCleanup, "Cleaning up merged branch...",
+        self.run_write_action(
+            WriteAction::AfterMergeCleanup,
+            "Cleaning up merged branch...",
             move || {
                 let mut msgs = Vec::new();
+                let mut backup_sha: Option<(PathBuf, String)> = None;
                 if del_local {
                     if let Some(ref r) = repo {
+                        backup_sha = git_ops::rev_parse_branch_sha(r, &head_ref)
+                            .map(|sha| (r.clone(), sha));
                         if cur_branch == head_ref {
                             let _ = git_ops::checkout_branch(r, &base_ref);
                         }
-                        match git_ops::delete_branch(r, &head_ref, false) {
+                        match git_ops::delete_branch(r, &head_ref, force_local) {
                             Ok(_) => msgs.push("deleted local"),
                             Err(e) => return Err(format!("Local branch delete failed: {e}")),
                         }
@@ -5135,7 +5304,16 @@ impl OxideGitApp {
                         return Err("GitHub token required to delete remote branch.".to_string());
                     }
                 }
-                Ok(format!("Branch '{head_ref}': {}", msgs.join(", ")))
+                let summary = format!("Branch '{head_ref}': {}", msgs.join(", "));
+                if let Some((r_bak, sha)) = backup_sha {
+                    let _ = tx.send(WorkerEvent::BranchDeletedToast {
+                        message: summary.clone(),
+                        repo: r_bak,
+                        branch: head_ref,
+                        sha,
+                    });
+                }
+                Ok(summary)
             },
             false,
         );
@@ -19202,47 +19380,207 @@ impl OxideGitApp {
                         }))))
                     .into_any_element()
             }
-            Modal::AfterMergeCleanup { pr_number, head_ref, base_ref, is_protected } => {
-                let is_fork = head_ref.contains(':');
-                let h1 = head_ref.clone(); let b1 = base_ref.clone();
-                let h2 = head_ref.clone(); let b2 = base_ref.clone();
-                let h3 = head_ref.clone(); let b3 = base_ref.clone();
+            Modal::AfterMergeCleanup {
+                pr_number,
+                head_ref,
+                base_ref,
+                is_default,
+                is_protected,
+                is_fork,
+                is_checked_out,
+                local_exists,
+                remote_exists,
+                unmerged_commits,
+            } => {
+                let can_del_local = !is_default && !is_protected && local_exists;
+                let show_remote_row = !is_default && remote_exists;
+                let remote_disabled = is_fork || is_protected;
+                let can_del_remote = show_remote_row && !remote_disabled;
+                let del_loc = self.after_merge_del_local && can_del_local;
+                let del_rem = self.after_merge_del_remote && can_del_remote;
+                let remember = self.after_merge_remember;
+                let any_del = del_loc || del_rem;
+                let del_label = match (del_loc, del_rem) {
+                    (true, true) => "Delete both",
+                    (true, false) => "Delete local",
+                    (false, true) => "Delete remote",
+                    (false, false) => "Delete",
+                };
+                let h_ok = head_ref.clone();
+                let b_ok = base_ref.clone();
+                let checkbox_row = |id: &'static str, checked: bool, enabled: bool, title: String, subtitle: Option<String>, p: &Palette| {
+                    div()
+                        .id(id)
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(R_MD))
+                        .bg(rgb(p.bg_panel))
+                        .border_1()
+                        .border_color(rgb(if checked && enabled { p.accent } else { p.border_subtle }))
+                        .when(enabled, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                        .when(!enabled, |d| d.opacity(0.6))
+                        .flex()
+                        .items_start()
+                        .gap(px(9.0))
+                        .child(
+                            div()
+                                .mt(px(1.0))
+                                .w(px(15.0))
+                                .h(px(15.0))
+                                .rounded(px(R_SM))
+                                .flex_shrink_0()
+                                .bg(rgb(if checked && enabled { p.accent } else { p.bg_canvas }))
+                                .border_1()
+                                .border_color(rgb(if checked && enabled { p.accent } else { p.border }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .when(checked && enabled, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .min_w_0()
+                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(if enabled { p.text_pri } else { p.text_muted })).child(title))
+                                .when_some(subtitle, |d, sub| {
+                                    d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(sub))
+                                }),
+                        )
+                };
                 modal_card(480.0, &p)
-                    .child(div().flex().items_center().gap(px(8.0))
-                        .child(icon("icons/check-circle.svg", 16.0, p.add_fg))
-                        .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PR #{pr_number} Merged"))))
-                    .child(if is_protected {
-                        div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Branch '{head_ref}' is protected/default and will not be offered for deletion.")).into_any_element()
-                    } else if is_fork {
-                        div().text_size(px(FONT_XS)).text_color(rgb(p.mod_fg)).child(format!("Fork PR detected ('{head_ref}'): remote branch lives in the contributor's fork and won't be deleted on origin.")).into_any_element()
-                    } else {
-                        div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Delete merged branch '{head_ref}'? If checked out, OxideGit switches to '{base_ref}' first.")).into_any_element()
+                    .child(
+                        div().flex().items_center().gap(px(8.0))
+                            .child(icon("icons/check-circle.svg", 16.0, p.add_fg))
+                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PR #{pr_number} merged"))),
+                    )
+                    .child(
+                        div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
+                            .child(if is_default {
+                                format!("'{head_ref}' is the default branch and cannot be deleted.")
+                            } else {
+                                format!("Choose whether to clean up '{head_ref}'. You can restore deleted branches anytime.")
+                            }),
+                    )
+                    .when(!is_default && is_checked_out && local_exists, |d| {
+                        d.child(
+                            div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.border_subtle))
+                                .flex().items_center().gap(px(6.0)).text_size(px(11.0)).text_color(rgb(p.text_pri))
+                                .child(icon("icons/branch.svg", 12.0, p.accent))
+                                .child(format!("Switches to '{base_ref}' first before deleting the local branch.")),
+                        )
+                    })
+                    .when(!is_default && unmerged_commits > 0 && local_exists, |d| {
+                        let cword = if unmerged_commits == 1 { "commit" } else { "commits" };
+                        d.child(
+                            div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                                .flex().items_start().gap(px(7.0)).text_size(px(11.0)).text_color(rgb(p.mod_fg))
+                                .child(div().pt(px(2.0)).flex_shrink_0().child(icon("icons/alert.svg", 13.0, p.mod_fg)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(format!("{unmerged_commits} local {cword} not found on any other branch (e.g. after a squash merge). Deleting removes the branch pointer — Undo is available in the toast.")),
+                                ),
+                        )
+                    })
+                    .when(!is_default && (local_exists || show_remote_row), |d| {
+                        d.child(
+                            div().flex().flex_col().gap(px(6.0))
+                                .when(local_exists, |c| {
+                                    let sub = if is_protected {
+                                        Some("Protected branch — local deletion disabled".to_string())
+                                    } else {
+                                        None
+                                    };
+                                    c.child(
+                                        checkbox_row("am_chk_loc", del_loc, can_del_local, format!("Delete local branch ({head_ref})"), sub, &p)
+                                            .when(can_del_local, |el| el.on_click(cx.listener(|this, _, _, cx| {
+                                                this.after_merge_del_local = !this.after_merge_del_local;
+                                                cx.notify();
+                                            }))),
+                                    )
+                                })
+                                .when(show_remote_row, |c| {
+                                    let sub = if is_fork {
+                                        Some("Fork PR — remote branch lives in contributor's fork".to_string())
+                                    } else if is_protected {
+                                        Some("Protected branch — remote deletion disabled".to_string())
+                                    } else {
+                                        None
+                                    };
+                                    c.child(
+                                        checkbox_row("am_chk_rem", del_rem, can_del_remote, format!("Delete remote branch (origin/{head_ref})"), sub, &p)
+                                            .when(can_del_remote, |el| el.on_click(cx.listener(|this, _, _, cx| {
+                                                this.after_merge_del_remote = !this.after_merge_del_remote;
+                                                cx.notify();
+                                            }))),
+                                    )
+                                }),
+                        )
+                    })
+                    .when(!is_default && !remote_exists && !is_fork, |d| {
+                        d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Remote branch is already deleted."))
+                    })
+                    .when(!is_default, |d| {
+                        d.child(
+                            div().id("am_remember").flex().items_center().gap(px(7.0)).cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.after_merge_remember = !this.after_merge_remember;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div().w(px(14.0)).h(px(14.0)).rounded(px(R_SM))
+                                        .bg(rgb(if remember { p.accent } else { p.bg_canvas }))
+                                        .border_1().border_color(rgb(if remember { p.accent } else { p.border }))
+                                        .flex().items_center().justify_center()
+                                        .when(remember, |cb| cb.child(icon("icons/check.svg", 9.0, 0xffffff))),
+                                )
+                                .child(div().text_size(px(11.0)).text_color(rgb(p.text_sec)).child("Remember my choice (change anytime in Settings)")),
+                        )
                     })
                     .child(
-                        div().flex().justify_end().gap(px(6.0)).flex_wrap()
-                            .child(secondary_btn("am_keep", "Keep Branch", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(secondary_btn("am_never", "Don't ask again", &p).on_click(cx.listener(|this, _, _, cx| {
-                                if !this.config.dismissed_confirms.iter().any(|s| s == "after_merge_cleanup") {
-                                    this.config.dismissed_confirms.push("after_merge_cleanup".to_string());
+                        div().pt(px(2.0)).flex().justify_end().gap(px(8.0))
+                            .child(secondary_btn("am_keep", "Keep branch", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                if !is_default && remember {
+                                    this.config.after_merge_choice = Some(AfterMergeChoice::Keep);
                                     this.config.save();
+                                    this.set_toast("Saved: always keep branch after merge", false);
                                 }
                                 this.modal = None;
-                                this.set_toast("Saved — reset anytime in Settings", false);
                                 cx.notify();
                             })))
-                            .when(!is_protected && !is_fork, |d| {
-                                d.child(secondary_btn("am_loc", "Delete Local", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.do_after_merge_delete(h1.clone(), b1.clone(), true, false);
-                                    cx.notify();
-                                })))
-                                .child(secondary_btn("am_rem", "Delete Remote", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.do_after_merge_delete(h2.clone(), b2.clone(), false, true);
-                                    cx.notify();
-                                })))
-                                .child(danger_btn("am_both", "Delete Both", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.do_after_merge_delete(h3.clone(), b3.clone(), true, true);
-                                    cx.notify();
-                                })))
+                            .when(!is_default, |d| {
+                                d.child(if any_del {
+                                    danger_btn("am_del", del_label, &p)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if remember {
+                                                this.config.after_merge_choice = Some(AfterMergeChoice::from_flags(del_loc, del_rem));
+                                                this.config.save();
+                                            }
+                                            this.do_after_merge_delete(h_ok.clone(), b_ok.clone(), del_loc, del_rem, unmerged_commits > 0);
+                                            cx.notify();
+                                        }))
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id("am_del_disabled")
+                                        .h(px(30.0))
+                                        .px(px(14.0))
+                                        .rounded(px(R_MD))
+                                        .bg(rgb(p.bg_elevated))
+                                        .border_1()
+                                        .border_color(rgb(p.border_subtle))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(p.text_muted))
+                                        .child("Delete")
+                                        .into_any_element()
+                                })
                             }),
                     )
                     .into_any_element()
@@ -20630,6 +20968,22 @@ impl OxideGitApp {
                                                         this.run_undo_action(u.clone());
                                                         cx.notify();
                                                     })).into_any_element(),
+                                                    ToastAction::RestoreBranch { repo, branch, sha } => secondary_btn(("ntact", ix * 10 + ai), "Restore branch", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.modal = None;
+                                                        let r2 = repo.clone();
+                                                        let b2 = branch.clone();
+                                                        let s2 = sha.clone();
+                                                        this.run_write_action(
+                                                            WriteAction::CreateBranchAt,
+                                                            "Restoring branch...",
+                                                            move || {
+                                                                git_ops::restore_branch_at_sha(&r2, &b2, &s2)?;
+                                                                Ok(format!("Restored branch '{b2}'"))
+                                                            },
+                                                            false,
+                                                        );
+                                                        cx.notify();
+                                                    })).into_any_element(),
                                                     ToastAction::RetryFetch => secondary_btn(("ntact", ix * 10 + ai), "Retry", &p).h(px(22.0)).on_click(cx.listener(|this, _, _, cx| {
                                                         this.modal = None;
                                                         this.do_fetch();
@@ -21454,10 +21808,38 @@ impl OxideGitApp {
                                     })))
                                     .child(secondary_btn("st_reset_conf", "Reset Confirmations", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
                                         this.config.dismissed_confirms.clear();
+                                        this.config.after_merge_choice = None;
                                         this.config.save();
                                         this.set_toast("Reset all \"Don't ask again\" confirmations", false);
                                         cx.notify();
                                     })))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("After PR merge:"))
+                                            .children([
+                                                (None, "Ask"),
+                                                (Some(AfterMergeChoice::Keep), "Keep"),
+                                                (Some(AfterMergeChoice::DeleteLocal), "Local"),
+                                                (Some(AfterMergeChoice::DeleteRemote), "Remote"),
+                                                (Some(AfterMergeChoice::DeleteBoth), "Both"),
+                                            ].into_iter().enumerate().map(|(ix, (opt, lbl))| {
+                                                let active = self.config.after_merge_choice == opt;
+                                                div().id(("st_amc", ix)).px(px(6.0)).py(px(3.0)).rounded(px(R_SM))
+                                                    .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                                    .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                                    .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.config.after_merge_choice = opt;
+                                                        this.config.save();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(lbl)
+                                            })),
+                                    )
                                     .child(secondary_btn("st_bug", "Report a Problem…", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
                                         this.modal = Some(Modal::ReportProblem);
                                         cx.notify();
@@ -22015,6 +22397,22 @@ impl OxideGitApp {
                                                         ToastAction::Undo(u) => secondary_btn(("tsta", ix * 10 + ai), "Undo", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                             this.toast_stack.retain(|t| t.id != tid);
                                                             this.run_undo_action(u.clone());
+                                                            cx.notify();
+                                                        })).into_any_element(),
+                                                        ToastAction::RestoreBranch { repo, branch, sha } => secondary_btn(("tsta", ix * 10 + ai), "Restore branch", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.toast_stack.retain(|t| t.id != tid);
+                                                            let r2 = repo.clone();
+                                                            let b2 = branch.clone();
+                                                            let s2 = sha.clone();
+                                                            this.run_write_action(
+                                                                WriteAction::CreateBranchAt,
+                                                                "Restoring branch...",
+                                                                move || {
+                                                                    git_ops::restore_branch_at_sha(&r2, &b2, &s2)?;
+                                                                    Ok(format!("Restored branch '{b2}'"))
+                                                                },
+                                                                false,
+                                                            );
                                                             cx.notify();
                                                         })).into_any_element(),
                                                         ToastAction::Pull => primary_btn(("tsta", ix * 10 + ai), "Pull", true, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {

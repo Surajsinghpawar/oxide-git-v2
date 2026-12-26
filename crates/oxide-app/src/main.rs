@@ -78,10 +78,11 @@ fn main() {
         .filter(|p| p.exists());
 
     let cfg = oxide_core::config::AppConfig::load();
-    if cfg.single_instance && try_forward_to_running_instance(initial_repo.as_ref()) {
+    let skip_single = cfg!(debug_assertions) && std::env::var_os("OXIDE_PREVIEW_AFTER_MERGE").is_some();
+    if cfg.single_instance && !skip_single && try_forward_to_running_instance(initial_repo.as_ref()) {
         return;
     }
-    let ipc_rx = if cfg.single_instance {
+    let ipc_rx = if cfg.single_instance && !skip_single {
         let (tx, rx) = std::sync::mpsc::channel();
         start_single_instance_listener(tx);
         Some(rx)
