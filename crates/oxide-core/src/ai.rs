@@ -30,6 +30,7 @@ pub enum AiProviderKind {
     Claude,
     Ollama,
     LmStudio,
+    CliBridge,
     CustomOpenAi,
 }
 
@@ -42,6 +43,7 @@ impl AiProviderKind {
         Self::Claude,
         Self::Ollama,
         Self::LmStudio,
+        Self::CliBridge,
         Self::CustomOpenAi,
     ];
 
@@ -54,6 +56,7 @@ impl AiProviderKind {
             Self::Claude => "Anthropic Claude",
             Self::Ollama => "Ollama (local)",
             Self::LmStudio => "LM Studio (local)",
+            Self::CliBridge => "CLI Bridge",
             Self::CustomOpenAi => "Custom OpenAI-compatible",
         }
     }
@@ -67,6 +70,7 @@ impl AiProviderKind {
             Self::Claude => "Claude",
             Self::Ollama => "Ollama",
             Self::LmStudio => "LM Studio",
+            Self::CliBridge => "CLI Bridge",
             Self::CustomOpenAi => "Custom",
         }
     }
@@ -80,13 +84,14 @@ impl AiProviderKind {
             Self::Claude => "claude",
             Self::Ollama => "ollama",
             Self::LmStudio => "lmstudio",
+            Self::CliBridge => "cli-bridge",
             Self::CustomOpenAi => "custom",
         }
     }
 
     pub const fn default_endpoint(self) -> &'static str {
         match self {
-            Self::Off => "",
+            Self::Off | Self::CliBridge => "",
             Self::GitHubModels => "https://models.inference.ai.azure.com/chat/completions",
             Self::OpenAi => "https://api.openai.com/v1/chat/completions",
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -99,7 +104,7 @@ impl AiProviderKind {
 
     pub const fn default_fast_model(self) -> &'static str {
         match self {
-            Self::Off => "",
+            Self::Off | Self::CliBridge => "",
             Self::GitHubModels => "gpt-4o-mini",
             Self::OpenAi => "gpt-4o-mini",
             Self::Gemini => "gemini-2.5-flash",
@@ -112,7 +117,7 @@ impl AiProviderKind {
 
     pub const fn default_smart_model(self) -> &'static str {
         match self {
-            Self::Off => "",
+            Self::Off | Self::CliBridge => "",
             Self::GitHubModels => "gpt-4o",
             Self::OpenAi => "gpt-4o",
             Self::Gemini => "gemini-2.5-pro",
@@ -167,6 +172,8 @@ pub struct AiConfig {
     pub smart_model: String,
     /// Redact common API keys, tokens, private keys, and `.env` secrets before sending.
     pub redact_secrets: bool,
+    /// Optional CLI tool name for `CliBridge` (`"claude"`, `"codex"`, `"gemini"`, or `"gh"`).
+    pub cli_tool: String,
     /// Per-repository privacy list where cloud AI providers are blocked.
     pub local_only_repos: Vec<String>,
 }
@@ -179,6 +186,7 @@ impl Default for AiConfig {
             fast_model: String::new(),
             smart_model: String::new(),
             redact_secrets: true,
+            cli_tool: String::new(),
             local_only_repos: Vec::new(),
         }
     }
@@ -246,7 +254,7 @@ impl AiConfig {
                 }
             }
         }
-        if self.effective_endpoint().is_empty() {
+        if self.provider != AiProviderKind::CliBridge && self.effective_endpoint().is_empty() {
             return Err("Set an endpoint URL for the selected AI provider in Settings → AI.".to_string());
         }
         Ok(())
@@ -613,6 +621,128 @@ pub fn parse_nl_history_filter(raw: &str) -> String {
         .to_string()
 }
 
+pub fn build_commit_explain_prompt(
+    short_hash: &str,
+    subject: &str,
+    body: &str,
+    files: &[String],
+    diff: &str,
+) -> (String, String) {
+    let sys = "Explain this Git commit in clear plain English for a teammate. Include: (1) What it changed, (2) Why it likely matters, and (3) Any risks or follow-ups to watch. Keep it under 120 words.";
+    let file_list = files.iter().take(30).cloned().collect::<Vec<_>>().join("\n");
+    let compressed = compress_diff_for_prompt(diff, MAX_DIFF_PROMPT_CHARS);
+    let user = format!(
+        "Commit: {short_hash} {subject}\n\nMessage body:\n{body}\n\nFiles:\n{file_list}\n\nDiff:\n{compressed}"
+    );
+    (sys.to_string(), user)
+}
+
+pub fn build_ask_prompt(context_label: &str, context_text: &str, question: &str) -> (String, String) {
+    let sys = "You are a concise, accurate software engineering assistant embedded inside a Git desktop client. Answer the user's question strictly using the provided Git context. If the context does not contain the answer, say so clearly.";
+    let compressed = compress_diff_for_prompt(context_text, MAX_DIFF_PROMPT_CHARS);
+    let user = format!("Context ({context_label}):\n{compressed}\n\nQuestion:\n{}", question.trim());
+    (sys.to_string(), user)
+}
+
+/// Detects installed AI CLIs on PATH (`claude`, `codex`, `gemini`, `gh`) for subscription-based
+/// zero-API-key usage via `AiProviderKind::CliBridge`.
+pub fn detect_cli_tools() -> Vec<String> {
+    let finder = if cfg!(target_os = "windows") { "where" } else { "which" };
+    let candidates = ["claude", "codex", "gemini", "gh"];
+    let mut found = Vec::new();
+    for tool in candidates {
+        let mut cmd = Command::new(finder);
+        cmd.arg(tool).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        if cmd.status().is_ok_and(|s| s.success()) {
+            found.push(tool.to_string());
+        }
+    }
+    found
+}
+
+fn invoke_cli_bridge(
+    preferred_tool: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<AiReply, String> {
+    let tool = {
+        let p = preferred_tool.trim();
+        if !p.is_empty() {
+            p.to_string()
+        } else {
+            detect_cli_tools()
+                .into_iter()
+                .next()
+                .ok_or_else(|| "No AI CLI found on PATH (install claude, codex, gemini, or gh).".to_string())?
+        }
+    };
+    let combined = format!("{system_prompt}\n\n{user_prompt}");
+    let t0 = Instant::now();
+    let mut cmd = match tool.as_str() {
+        "claude" => {
+            let mut c = Command::new("claude");
+            c.arg("-p");
+            c
+        }
+        "gemini" => {
+            let mut c = Command::new("gemini");
+            c.args(["-p", "Follow the instructions and context provided on stdin."]);
+            c
+        }
+        "codex" => {
+            let mut c = Command::new("codex");
+            c.args(["exec", "-"]);
+            c
+        }
+        "gh" => {
+            let mut c = Command::new("gh");
+            c.args(["copilot", "explain", &combined.chars().take(4_000).collect::<String>()]);
+            c
+        }
+        other => {
+            return Err(format!(
+                "Unsupported CLI tool '{other}'. Choose claude, codex, gemini, or gh."
+            ));
+        }
+    };
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed launching '{tool}': {e}"))?;
+    if tool != "gh" {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(combined.as_bytes());
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for '{tool}': {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            format!("CLI '{tool}' exited with an error.")
+        } else {
+            format!("CLI '{tool}' error: {err}")
+        });
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() {
+        return Err(format!("CLI '{tool}' returned empty output."));
+    }
+    Ok(AiReply {
+        text,
+        model: format!("cli:{tool}"),
+        elapsed_ms: t0.elapsed().as_millis(),
+        redacted_count: 0,
+    })
+}
+
 /// Removes outer ```lang ... ``` markdown fences if a model wraps its output.
 pub fn strip_code_fences(raw: &str) -> String {
     let t = raw.trim();
@@ -848,6 +978,16 @@ pub fn invoke_ai_chat(
     user_prompt: &str,
 ) -> Result<AiReply, String> {
     cfg.check_repo_allowed(repo_key)?;
+    let (safe_user, redacted_count) = if cfg.redact_secrets && !cfg.provider.is_local() {
+        redact_secrets(user_prompt)
+    } else {
+        (user_prompt.to_string(), 0)
+    };
+    if cfg.provider == AiProviderKind::CliBridge {
+        let mut reply = invoke_cli_bridge(&cfg.cli_tool, system_prompt, &safe_user)?;
+        reply.redacted_count = redacted_count;
+        return Ok(reply);
+    }
     let endpoint = cfg.effective_endpoint();
     let model = cfg.effective_model(use_smart_model);
     if model.is_empty() {
@@ -864,12 +1004,6 @@ pub fn invoke_ai_chat(
             "Sign in to GitHub (or add a GitHub Models key in Settings → AI) to use GitHub Models.".to_string(),
         );
     }
-
-    let (safe_user, redacted_count) = if cfg.redact_secrets && !cfg.provider.is_local() {
-        redact_secrets(user_prompt)
-    } else {
-        (user_prompt.to_string(), 0)
-    };
 
     let t0 = Instant::now();
     let (code, raw_body, text_res) = if cfg.provider == AiProviderKind::Claude {
@@ -1077,5 +1211,17 @@ mod tests {
         assert!(ruser.contains("Staged"));
         let (_, cuser) = build_changelog_prompt("v1..HEAD", &["feat: ai".to_string()]);
         assert!(cuser.contains("feat: ai"));
+
+        let (_, cex) = build_commit_explain_prompt("abc1234", "feat: cli", "", &["ai.rs".to_string()], "+fn f(){}");
+        assert!(cex.contains("abc1234"));
+        let (_, ask) = build_ask_prompt("diff", "+let x = 1;", "What changed?");
+        assert!(ask.contains("What changed?"));
+
+        let cli_cfg = AiConfig {
+            provider: AiProviderKind::CliBridge,
+            cli_tool: "claude".to_string(),
+            ..AiConfig::default()
+        };
+        assert!(cli_cfg.check_repo_allowed(None).is_ok());
     }
 }

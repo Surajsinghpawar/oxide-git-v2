@@ -392,6 +392,11 @@ pub enum Modal {
         subtitle: String,
         content: String,
     },
+    AiAsk {
+        context_label: String,
+        context_text: String,
+        show_prompt_preview: bool,
+    },
     SecurityAlerts {
         items: Vec<github::SecurityAlert>,
         loading: bool,
@@ -1100,6 +1105,7 @@ pub struct OxideGitApp {
     settings_ai_fast_model_input: Entity<TextInput>,
     settings_ai_smart_model_input: Entity<TextInput>,
     settings_ai_key_input: Entity<TextInput>,
+    ai_ask_input: Entity<TextInput>,
     settings_ai_status_msg: Option<(bool, String)>,
     ai_busy: bool,
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
@@ -1276,6 +1282,7 @@ impl OxideGitApp {
         let settings_ai_fast_model_input = cx.new(|cx| TextInput::new(cx, "Default fast model", palette));
         let settings_ai_smart_model_input = cx.new(|cx| TextInput::new(cx, "Default smart model", palette));
         let settings_ai_key_input = cx.new(|cx| TextInput::new(cx, "Paste API key (stored in Credential Manager)", palette).with_password(true));
+        let ai_ask_input = cx.new(|cx| TextInput::new(cx, "Ask a question about this diff…", palette));
         let settings_search_input = cx.new(|cx| TextInput::new(cx, "Search settings…", palette));
         let settings_protected_input = cx.new(|cx| TextInput::new(cx, "Add branch pattern (e.g. release/*)", palette));
         let device_client_id_input = cx.new(|cx| TextInput::new(cx, "OAuth App Client ID (optional)", palette));
@@ -1883,6 +1890,7 @@ impl OxideGitApp {
             settings_ai_fast_model_input,
             settings_ai_smart_model_input,
             settings_ai_key_input,
+            ai_ask_input,
             settings_ai_status_msg: None,
             ai_busy: false,
             ai_local_probes: Vec::new(),
@@ -6149,6 +6157,100 @@ impl OxideGitApp {
         cx.notify();
     }
 
+    fn open_ai_ask_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(diff) = self.current_diff.as_ref() else {
+            self.show_error("Select a changed file first to ask AI about its diff.".to_string());
+            cx.notify();
+            return;
+        };
+        let path = diff.path.clone();
+        let mut raw = format!("diff --git a/{path} b/{path}\n");
+        for l in &diff.lines {
+            raw.push_str(&l.text);
+            raw.push('\n');
+        }
+        self.ai_ask_input.update(cx, |i, cx| i.set_value("", cx));
+        self.modal = Some(Modal::AiAsk {
+            context_label: path,
+            context_text: raw,
+            show_prompt_preview: false,
+        });
+        cx.notify();
+    }
+
+    fn do_ai_ask_submit(&mut self, context_label: String, context_text: String, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let question = self.ai_ask_input.read(cx).value().trim().to_string();
+        if question.is_empty() {
+            self.set_toast("Type a question first.", false);
+            cx.notify();
+            return;
+        }
+        let cfg = self.config.ai.clone();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        if let Err(e) = cfg.check_repo_allowed(repo_key.as_deref()) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let (sys, user) = oxide_core::ai::build_ask_prompt(&context_label, &context_text, &question);
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.modal = None;
+        self.set_toast(format!("Asking {} about {context_label}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: format!("AI Answer — {context_label}"),
+                subtitle: question,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
+    fn do_ai_explain_selected_commit(&mut self, cx: &mut Context<Self>) {
+        if self.ai_busy {
+            return;
+        }
+        let Some(det) = self.selected_commit_detail.as_ref() else {
+            self.show_error("Select a commit in History first.".to_string());
+            cx.notify();
+            return;
+        };
+        let Some(repo) = self.repo_path.clone() else { return };
+        let cfg = self.config.ai.clone();
+        let repo_key = repo.to_string_lossy().into_owned();
+        if let Err(e) = cfg.check_repo_allowed(Some(&repo_key)) {
+            self.show_error(e);
+            cx.notify();
+            return;
+        }
+        let hash = det.hash.clone();
+        let short_hash = det.short_hash.clone();
+        let subject = det.subject.clone();
+        let body = det.body.clone();
+        let files: Vec<String> = det.files.iter().map(|f| f.path.clone()).collect();
+        let tok = self.active_ai_auth_token();
+        let tx = self.tx.clone();
+        self.ai_busy = true;
+        self.set_toast(format!("Explaining commit {short_hash} with {}…", cfg.provider.short_label()), false);
+        std::thread::spawn(move || {
+            let diff = git_ops::run_git(&repo, &["show", "--no-color", "--format=", &hash]).unwrap_or_default();
+            let (sys, user) = oxide_core::ai::build_commit_explain_prompt(&short_hash, &subject, &body, &files, &diff);
+            let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), Some(&repo_key), false, &sys, &user);
+            let _ = tx.send(WorkerEvent::AiTextResult {
+                title: format!("AI Commit Summary — {short_hash}"),
+                subtitle: subject,
+                result,
+            });
+        });
+        cx.notify();
+    }
+
     fn do_ai_generate_changelog(&mut self, cx: &mut Context<Self>) {
         if self.ai_busy {
             return;
@@ -8200,6 +8302,7 @@ impl OxideGitApp {
             &self.settings_ai_fast_model_input,
             &self.settings_ai_smart_model_input,
             &self.settings_ai_key_input,
+            &self.ai_ask_input,
             &self.remote_name_input,
             &self.remote_url_input,
             &self.acc_host_input,
@@ -9532,6 +9635,8 @@ impl OxideGitApp {
             "hist_export_html" => self.do_export_selected_commit_html(cx),
             "ai_review_staged" => self.do_ai_review_staged(cx),
             "ai_explain_diff" => self.do_ai_explain_selected_diff(cx),
+            "ai_explain_commit" => self.do_ai_explain_selected_commit(cx),
+            "ai_ask_diff" => self.open_ai_ask_modal(cx),
             "ai_changelog" => self.do_ai_generate_changelog(cx),
             "hist_fix" => self.modal = Some(Modal::FixMistake),
             "st_view" => {
@@ -12482,6 +12587,28 @@ impl OxideGitApp {
                                             }))
                                             .child(icon("icons/sparkles.svg", 11.0, p.accent))
                                             .child("Explain"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("diff_ai_ask_btn")
+                                            .h(px(26.0))
+                                            .px(px(7.0))
+                                            .rounded(px(R_MD))
+                                            .bg(rgb(p.bg_elevated))
+                                            .border_1()
+                                            .border_color(rgb(p.border))
+                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.0))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(p.text_pri))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_ai_ask_modal(cx);
+                                            }))
+                                            .child(icon("icons/sparkles.svg", 11.0, p.accent))
+                                            .child("Ask"),
                                     )
                                 })
                             })
@@ -15448,6 +15575,21 @@ impl OxideGitApp {
                                                 .child(secondary_btn("cd_export_html", "Export HTML", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
                                                     this.do_export_selected_commit_html(cx);
                                                 })))
+                                                .when(self.config.ai.is_enabled(), |d| {
+                                                    d.child(
+                                                        div()
+                                                            .id("cd_ai_explain")
+                                                            .h(px(24.0)).px(px(8.0)).rounded(px(R_MD))
+                                                            .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
+                                                            .flex().items_center().gap(px(4.0))
+                                                            .text_size(px(10.5)).text_color(rgb(p.accent)).cursor_pointer()
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.do_ai_explain_selected_commit(cx);
+                                                            }))
+                                                            .child(icon("icons/sparkles.svg", 10.5, p.accent))
+                                                            .child("Explain"),
+                                                    )
+                                                })
                                         })
                                         .child(
                                             div()
@@ -19350,6 +19492,7 @@ impl OxideGitApp {
             | Modal::BranchDiff { .. }
             | Modal::FilePreview { .. }
             | Modal::AiResult { .. }
+            | Modal::AiAsk { .. }
             | Modal::SecurityAlerts { .. }
             | Modal::Actions { .. }
             | Modal::SubmodulesLfs { .. }
@@ -23184,6 +23327,51 @@ impl OxideGitApp {
                                 div().id(("cmpf", i)).px(px(10.0)).py(px(3.0)).border_b_1().border_color(rgb(p.border_subtle))
                                     .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec)).truncate().child(fp)
                             })),
+                    )
+                    .into_any_element()
+            }
+            Modal::AiAsk { context_label, context_text, show_prompt_preview } => {
+                let lbl_ok = context_label.clone();
+                let txt_ok = context_text.clone();
+                let lbl_tog = context_label.clone();
+                let txt_tog = context_text.clone();
+                let preview_text = if show_prompt_preview {
+                    let (redacted, n) = oxide_core::ai::redact_secrets(&oxide_core::ai::compress_diff_for_prompt(&context_text, oxide_core::ai::MAX_DIFF_PROMPT_CHARS));
+                    Some(format!("({n} secret(s) redacted before sending)\n\n{redacted}"))
+                } else {
+                    None
+                };
+                dialog_card(size_for_width(580.0), max_h, &p)
+                    .child(
+                        div().flex().items_center().justify_between()
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(icon("icons/sparkles.svg", 15.0, p.accent))
+                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Ask AI — {context_label}"))))
+                            .child(secondary_btn("aia_prev", if show_prompt_preview { "Hide prompt" } else { "Preview exact prompt" }, &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                this.modal = Some(Modal::AiAsk {
+                                    context_label: lbl_tog.clone(),
+                                    context_text: txt_tog.clone(),
+                                    show_prompt_preview: !show_prompt_preview,
+                                });
+                                cx.notify();
+                            }))),
+                    )
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Ask about risks, edge cases, intent, or how to test this change."))
+                    .child(self.ai_ask_input.clone())
+                    .when_some(preview_text, |d, prev| {
+                        d.child(
+                            div().id("aia_prev_scroll").max_h(px(180.0)).overflow_y_scroll().p(px(8.0))
+                                .rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec)).whitespace_normal()
+                                .child(prev),
+                        )
+                    })
+                    .child(
+                        div().flex().justify_end().gap(px(8.0))
+                            .child(secondary_btn("aia_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
+                            .child(primary_btn("aia_send", "Ask AI", !self.ai_busy, &p).on_click(cx.listener(move |this, _, _, cx| {
+                                this.do_ai_ask_submit(lbl_ok.clone(), txt_ok.clone(), cx);
+                            }))),
                     )
                     .into_any_element()
             }
