@@ -111,6 +111,44 @@ pub struct Workspace {
     pub repos: Vec<String>,
 }
 
+/// Remembered preference for the "PR merged: delete branch" dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AfterMergeChoice {
+    Keep,
+    DeleteLocal,
+    DeleteRemote,
+    DeleteBoth,
+}
+
+impl AfterMergeChoice {
+    pub fn from_flags(del_local: bool, del_remote: bool) -> Self {
+        match (del_local, del_remote) {
+            (true, true) => Self::DeleteBoth,
+            (true, false) => Self::DeleteLocal,
+            (false, true) => Self::DeleteRemote,
+            (false, false) => Self::Keep,
+        }
+    }
+
+    pub fn flags(self) -> (bool, bool) {
+        match self {
+            Self::Keep => (false, false),
+            Self::DeleteLocal => (true, false),
+            Self::DeleteRemote => (false, true),
+            Self::DeleteBoth => (true, true),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keep => "Keep",
+            Self::DeleteLocal => "Local",
+            Self::DeleteRemote => "Remote",
+            Self::DeleteBoth => "Both",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -138,6 +176,7 @@ pub struct AppConfig {
     pub diff_font_size: f32,
     pub recent_palette_actions: Vec<String>,
     pub dismissed_confirms: Vec<String>,
+    pub after_merge_choice: Option<AfterMergeChoice>,
     pub commit_files_height: f32,
     pub commit_files_width: f32,
     pub commit_files_side_by_side: bool,
@@ -197,6 +236,7 @@ impl Default for AppConfig {
             diff_font_size: 12.5,
             recent_palette_actions: Vec::new(),
             dismissed_confirms: Vec::new(),
+            after_merge_choice: None,
             commit_files_height: 140.0,
             commit_files_width: 300.0,
             commit_files_side_by_side: false,
@@ -409,7 +449,7 @@ pub fn detect_system_dark_mode() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{AppConfig, TooltipMode};
+    use super::{AfterMergeChoice, AppConfig, TooltipMode};
 
     #[test]
     fn config_roundtrip_preserves_new_fields() {
@@ -424,6 +464,7 @@ mod tests {
         cfg.reduced_motion = true;
         cfg.open_repo_tabs = vec!["C:/repo/a".to_string(), "C:/repo/b".to_string()];
         cfg.tooltip_mode = TooltipMode::Short;
+        cfg.after_merge_choice = Some(AfterMergeChoice::Keep);
 
         let json = serde_json::to_string(&cfg).expect("serialize");
         let back: AppConfig = serde_json::from_str(&json).expect("deserialize");
@@ -437,5 +478,10 @@ mod tests {
         assert!(!back.telemetry_enabled);
         assert_eq!(back.open_repo_tabs.len(), 2);
         assert_eq!(back.tooltip_mode, TooltipMode::Short);
+        assert_eq!(back.after_merge_choice, Some(AfterMergeChoice::Keep));
+        assert_eq!(AfterMergeChoice::from_flags(false, false), AfterMergeChoice::Keep);
+        assert_eq!(AfterMergeChoice::from_flags(true, false), AfterMergeChoice::DeleteLocal);
+        assert_eq!(AfterMergeChoice::from_flags(false, true), AfterMergeChoice::DeleteRemote);
+        assert_eq!(AfterMergeChoice::from_flags(true, true), AfterMergeChoice::DeleteBoth);
     }
 }

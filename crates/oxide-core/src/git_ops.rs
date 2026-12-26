@@ -3410,6 +3410,53 @@ pub fn restore_branch_at_sha(repo: &Path, name: &str, sha: &str) -> Result<(), S
     run_git(repo, &["branch", name.trim(), sha.trim()]).map(|_| ())
 }
 
+/// Returns true if `refs/remotes/<remote>/<name>` exists locally.
+pub fn remote_branch_exists(repo: &Path, remote: &str, name: &str) -> bool {
+    run_git(repo, &["rev-parse", "--verify", &format!("refs/remotes/{remote}/{name}")]).is_ok()
+}
+
+/// Counts commits reachable from `branch` that are not reachable from any other local
+/// or remote branch (excludes `refs/heads/<branch>` and `refs/remotes/*/<branch>` so
+/// squash-merged branches with unique commits are caught before local deletion).
+pub fn count_unique_local_commits(repo: &Path, branch: &str) -> usize {
+    let b = branch.trim();
+    if b.is_empty() {
+        return 0;
+    }
+    let self_local = format!("refs/heads/{b}");
+    let refs_out = run_git(repo, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])
+        .unwrap_or_default();
+    let others: Vec<String> = refs_out
+        .lines()
+        .map(str::trim)
+        .filter(|r| {
+            if r.is_empty() || *r == self_local || r.ends_with("/HEAD") {
+                return false;
+            }
+            if let Some(rest) = r.strip_prefix("refs/remotes/") {
+                if let Some((_, rem_branch)) = rest.split_once('/') {
+                    if rem_branch == b {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .take(200)
+        .map(|s| s.to_string())
+        .collect();
+    let mut args = vec!["rev-list".to_string(), "--count".to_string(), self_local];
+    if !others.is_empty() {
+        args.push("--not".to_string());
+        args.extend(others);
+    }
+    let arg_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    run_git(repo, &arg_refs)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(0)
+}
+
 pub fn sync_fork_from_upstream(repo: &Path, branch: &str) -> Result<String, String> {
     run_git(repo, &["fetch", "upstream"])?;
     run_git(repo, &["merge", "--ff-only", &format!("upstream/{}", branch.trim())])
@@ -4670,6 +4717,14 @@ mod gitignore_tests {
         run_git(&tmp, &["add", "."]).unwrap();
         run_git(&tmp, &["commit", "-m", "init"]).unwrap();
         run_git(&tmp, &["branch", "feat/merged-one"]).unwrap();
+        assert_eq!(count_unique_local_commits(&tmp, "feat/merged-one"), 0);
+        run_git(&tmp, &["checkout", "-b", "feat/unmerged-one"]).unwrap();
+        std::fs::write(tmp.join("u.txt"), "unique").unwrap();
+        run_git(&tmp, &["add", "u.txt"]).unwrap();
+        run_git(&tmp, &["commit", "-m", "unique commit"]).unwrap();
+        assert_eq!(count_unique_local_commits(&tmp, "feat/unmerged-one"), 1);
+        run_git(&tmp, &["checkout", "-"]).unwrap();
+        run_git(&tmp, &["branch", "-D", "feat/unmerged-one"]).unwrap();
         let prot = vec!["main".to_string(), "master".to_string()];
         let list = list_cleanup_branches(&tmp, &prot).expect("list");
         assert!(list.iter().any(|b| b.name == "feat/merged-one" && b.merged));
