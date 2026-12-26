@@ -4661,12 +4661,13 @@ impl OxideGitApp {
             true
         });
         if !deduped {
-            self.config.open_repo_tabs.push(root_key);
-            if self.config.open_repo_tabs.len() > 8 {
-                self.config.open_repo_tabs.remove(0);
-            }
-            self.config.save();
+            self.config.open_repo_tabs.push(root_key.clone());
         }
+        promote_active_repo_tab(&mut self.config.open_repo_tabs, &root_norm, 3);
+        if self.config.open_repo_tabs.len() > 8 {
+            self.config.open_repo_tabs.truncate(8);
+        }
+        self.config.save();
         self.repo_path = Some(root.clone());
         self.pending_root_focus = true;
         self.has_fetched_repo = false;
@@ -9798,6 +9799,7 @@ impl OxideGitApp {
                     // Inline repository tabs (when window is wide enough)
                     .when(show_inline_tabs, |d| {
                         let cur_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().replace('\\', "/").to_lowercase()).unwrap_or_default();
+                        let overflow = self.config.open_repo_tabs.len().saturating_sub(3);
                         d.children(self.config.open_repo_tabs.iter().take(3).enumerate().map(|(ix, r)| {
                             let rp = PathBuf::from(r);
                             let name = self.config.repo_display_name(&rp);
@@ -9814,6 +9816,22 @@ impl OxideGitApp {
                                 }))
                                 .child(div().max_w(px(96.0)).truncate().child(name))
                         }))
+                        .when(overflow > 0, |d2| {
+                            d2.child(
+                                div()
+                                    .id("tbtab_more")
+                                    .h(px(24.0)).px(px(6.0)).rounded(px(R_SM))
+                                    .bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
+                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                    .flex().items_center().flex_shrink_0()
+                                    .text_size(px(10.0)).text_color(rgb(p.text_muted)).cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.popover = if this.popover == ActivePopover::Repo { ActivePopover::None } else { ActivePopover::Repo };
+                                        cx.notify();
+                                    }))
+                                    .child(format!("+{overflow}")),
+                            )
+                        })
                     })
                     .when_some(active_op_label, |d, op_lbl| {
                         d.child(pill_badge(op_lbl, p.mod_fg, p.mod_bg))
@@ -21926,10 +21944,12 @@ impl OxideGitApp {
                                                 let p_tab = PathBuf::from(&wt.path);
                                                 secondary_btn(("wtt", wi), "Tab", &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                     let s = p_tab.to_string_lossy().into_owned();
-                                                    if !this.config.open_repo_tabs.contains(&s) {
+                                                    let norm = s.replace('\\', "/").to_lowercase();
+                                                    if !this.config.open_repo_tabs.iter().any(|t| t.replace('\\', "/").to_lowercase() == norm) {
                                                         this.config.open_repo_tabs.push(s);
-                                                        this.config.save();
                                                     }
+                                                    promote_active_repo_tab(&mut this.config.open_repo_tabs, &norm, 3);
+                                                    this.config.save();
                                                     this.modal = None;
                                                     this.open_repo(p_tab.clone(), cx);
                                                 }))
@@ -27426,6 +27446,27 @@ impl Render for OxideGitApp {
     }
 }
 
+/// Ensures `active_norm` is always within the first `max_visible` inline tabs.
+/// When it is already visible, keeps tab positions stable; when it is at index >= `max_visible`,
+/// moves it into the last visible slot (replacing the oldest visible tab in the inline strip).
+fn promote_active_repo_tab(tabs: &mut Vec<String>, active_norm: &str, max_visible: usize) {
+    if max_visible == 0 {
+        return;
+    }
+    let Some(pos) = tabs
+        .iter()
+        .position(|t| t.replace('\\', "/").to_lowercase() == active_norm)
+    else {
+        return;
+    };
+    if pos < max_visible {
+        return;
+    }
+    let active = tabs.remove(pos);
+    let insert_at = max_visible.saturating_sub(1).min(tabs.len());
+    tabs.insert(insert_at, active);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MdLineKind {
     Heading,
@@ -27515,5 +27556,22 @@ mod pr_markdown_tests {
         );
         assert_eq!(lines[2], (MdLineKind::Bullet, "First item".to_string()));
         assert_eq!(lines[3], (MdLineKind::Bullet, "Second item".to_string()));
+    }
+
+    #[test]
+    fn repo_tab_promotion_keeps_active_visible() {
+        let mut tabs = vec![
+            "F:\\a".to_string(),
+            "F:\\b".to_string(),
+            "F:\\c".to_string(),
+            "F:\\d".to_string(),
+        ];
+        // Already visible tab stays put.
+        promote_active_repo_tab(&mut tabs, "f:/b", 3);
+        assert_eq!(tabs, vec!["F:\\a", "F:\\b", "F:\\c", "F:\\d"]);
+
+        // 4th tab replaces the last visible slot so it shows immediately in the title bar.
+        promote_active_repo_tab(&mut tabs, "f:/d", 3);
+        assert_eq!(tabs, vec!["F:\\a", "F:\\b", "F:\\d", "F:\\c"]);
     }
 }
