@@ -752,6 +752,7 @@ pub struct OxideGitApp {
     stash_diff_rows: Vec<DiffDisplayRow>,
     stash_diff_lang: Lang,
     stash_collapsed_hunks: HashSet<usize>,
+    pr_collapsed_hunks: HashSet<usize>,
     stash_diff_loading: bool,
     stash_diff_error: Option<String>,
     hovered_stash_ref: Option<String>,
@@ -1420,6 +1421,7 @@ impl OxideGitApp {
             stash_diff_rows: Vec::new(),
             stash_diff_lang: Lang::Plain,
             stash_collapsed_hunks: HashSet::new(),
+            pr_collapsed_hunks: HashSet::new(),
             stash_diff_loading: false,
             stash_diff_error: None,
             hovered_stash_ref: None,
@@ -3334,9 +3336,8 @@ impl OxideGitApp {
     }
 
     fn rebuild_pr_diff_rows(&mut self) {
-        let empty = HashSet::new();
         self.pr_diff_rows = match self.pr_diff_source.as_ref() {
-            Some(diff) => build_diff_rows(diff, self.split_diff, &empty),
+            Some(diff) => build_diff_rows(diff, self.split_diff, &self.pr_collapsed_hunks),
             None => Vec::new(),
         };
     }
@@ -4822,6 +4823,7 @@ impl OxideGitApp {
         self.selected_pr_file_ix = None;
         self.pr_diff_source = None;
         self.pr_diff_rows.clear();
+        self.pr_collapsed_hunks.clear();
         let head_sha = self.prs.iter().find(|p| p.number == number).map(|p| p.head.sha.clone()).unwrap_or_default();
         let Some(gh) = self.github_remote.clone() else {
             self.pr_checks_loading = false;
@@ -4869,11 +4871,11 @@ impl OxideGitApp {
     fn select_pr_file(&mut self, ix: usize) {
         let Some(f) = self.pr_files.get(ix) else { return };
         self.selected_pr_file_ix = Some(ix);
+        self.pr_collapsed_hunks.clear();
         self.pr_diff_lang = Lang::from_path(&f.filename);
         if let Some(ref patch) = f.patch {
             let diff = github::parse_pr_patch_to_diff(&f.filename, patch);
-            let empty = HashSet::new();
-            self.pr_diff_rows = build_diff_rows(&diff, self.split_diff, &empty);
+            self.pr_diff_rows = build_diff_rows(&diff, self.split_diff, &self.pr_collapsed_hunks);
             self.pr_diff_source = Some(diff);
         } else {
             self.pr_diff_source = None;
@@ -12584,49 +12586,166 @@ impl OxideGitApp {
                         } else if self.stash_diff_rows.is_empty() {
                             render_diff_empty_state("icons/check-circle.svg", "No textual differences", "", p.text_muted, &p)
                         } else {
-                            uniform_list(
-                                "stash_diff_lines_list",
-                                self.stash_diff_rows.len(),
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    let p = this.palette;
-                                    let lang = this.stash_diff_lang;
-                                    let dfs = this.config.diff_font_size;
-                                    range
-                                        .map(|ix| {
-                                            let row = this.stash_diff_rows[ix].clone();
-                                            let hunk_idx_opt = match &row {
-                                                DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
-                                                _ => None,
-                                            };
-                                            render_diff_row_element_hscroll(
-                                                "st_dr",
-                                                ix,
-                                                row,
-                                                lang,
-                                                dfs,
-                                                this.show_whitespace,
-                                                false,
-                                                this.diff_hscroll,
-                                                &p,
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if let Some(hi) = hunk_idx_opt {
-                                                        if !this.stash_collapsed_hunks.remove(&hi) {
-                                                            this.stash_collapsed_hunks.insert(hi);
-                                                        }
-                                                        this.rebuild_stash_diff_rows();
-                                                        cx.notify();
-                                                    }
-                                                }),
-                                                None,
-                                            )
-                                        })
-                                        .collect()
+                            let is_split = self.split_diff;
+                            let hs = self.diff_hscroll;
+                            let ww = self.diff_word_wrap;
+                            let use_wrap = ww && self.stash_diff_rows.len() <= 2500;
+                            let st_paths: Vec<&str> = self.stash_files.iter().map(|f| f.path.as_str()).collect();
+                            let (st_art_cnt, st_art_rules) = oxide_core::service::detect_build_artifacts(&st_paths);
+                            let scroll_markers = render_diff_scroll_markers(
+                                &self.stash_diff_rows,
+                                &p,
+                                cx.listener(|this, target_ix: &usize, _, cx| {
+                                    this.stash_diff_scroll.scroll_to_item(*target_ix, ScrollStrategy::Center);
+                                    cx.notify();
                                 }),
-                            )
-                            .track_scroll(&self.stash_diff_scroll)
-                            .flex_1()
-                            .min_h_0()
-                            .into_any_element()
+                            );
+                            let list_el = if use_wrap {
+                                let lang = self.stash_diff_lang;
+                                let dfs = self.config.diff_font_size;
+                                let show_ws = self.show_whitespace;
+                                let rows_snap = self.stash_diff_rows.clone();
+                                div()
+                                    .id("stash_diff_wrapped_scroll")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .children(rows_snap.into_iter().enumerate().map(|(ix, row)| {
+                                        let hunk_idx_opt = match &row {
+                                            DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
+                                            _ => None,
+                                        };
+                                        render_wrapped_diff_row(
+                                            "st_wr",
+                                            ix,
+                                            row,
+                                            lang,
+                                            dfs,
+                                            show_ws,
+                                            &p,
+                                            cx.listener(move |this, _, _, cx| {
+                                                if let Some(hi) = hunk_idx_opt {
+                                                    if !this.stash_collapsed_hunks.remove(&hi) {
+                                                        this.stash_collapsed_hunks.insert(hi);
+                                                    }
+                                                    this.rebuild_stash_diff_rows();
+                                                    cx.notify();
+                                                }
+                                            }),
+                                            None,
+                                        )
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                uniform_list(
+                                    "stash_diff_lines_list",
+                                    self.stash_diff_rows.len(),
+                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                        let p = this.palette;
+                                        let lang = this.stash_diff_lang;
+                                        let dfs = this.config.diff_font_size;
+                                        range
+                                            .map(|ix| {
+                                                let row = this.stash_diff_rows[ix].clone();
+                                                let hunk_idx_opt = match &row {
+                                                    DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
+                                                    _ => None,
+                                                };
+                                                render_diff_row_element_hscroll(
+                                                    "st_dr",
+                                                    ix,
+                                                    row,
+                                                    lang,
+                                                    dfs,
+                                                    this.show_whitespace,
+                                                    false,
+                                                    this.diff_hscroll,
+                                                    &p,
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(hi) = hunk_idx_opt {
+                                                            if !this.stash_collapsed_hunks.remove(&hi) {
+                                                                this.stash_collapsed_hunks.insert(hi);
+                                                            }
+                                                            this.rebuild_stash_diff_rows();
+                                                            cx.notify();
+                                                        }
+                                                    }),
+                                                    None,
+                                                )
+                                            })
+                                            .collect()
+                                    }),
+                                )
+                                .track_scroll(&self.stash_diff_scroll)
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .into_any_element()
+                            };
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                                    if this.diff_word_wrap {
+                                        return;
+                                    }
+                                    let delta = ev.delta.pixel_delta(px(20.0));
+                                    let dx: f32 = if ev.modifiers.shift && f32::from(delta.x).abs() < 0.5 {
+                                        -f32::from(delta.y)
+                                    } else {
+                                        -f32::from(delta.x)
+                                    };
+                                    if dx.abs() > 0.5 {
+                                        this.diff_hscroll = (this.diff_hscroll + dx).clamp(0.0, 2400.0);
+                                        cx.notify();
+                                    }
+                                }))
+                                .when(st_art_cnt > 0 && !self.artifacts_banner_dismissed, |d| {
+                                    d.child(self.render_artifacts_banner("st_art", st_art_cnt, st_art_rules, cx))
+                                })
+                                .when(is_split, |d| {
+                                    d.child(render_split_column_header("OLD (Base)", "NEW (Stash)", &p))
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .min_w_0()
+                                        .flex()
+                                        .child(list_el)
+                                        .child(scroll_markers),
+                                )
+                                .child(render_diff_hscroll_bar(
+                                    "st_hs",
+                                    hs,
+                                    ww,
+                                    &p,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_hscroll = (this.diff_hscroll - 120.0).max(0.0);
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_hscroll = (this.diff_hscroll + 120.0).min(2400.0);
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_hscroll = 0.0;
+                                        cx.notify();
+                                    }),
+                                    cx.listener(|this, _, _, cx| {
+                                        this.diff_word_wrap = !this.diff_word_wrap;
+                                        this.config.diff_word_wrap = this.diff_word_wrap;
+                                        this.config.save();
+                                        cx.notify();
+                                    }),
+                                ))
+                                .into_any_element()
                         })
                         .into_any_element()
                 }
@@ -14497,50 +14616,109 @@ impl OxideGitApp {
                     .when(is_split, |d| {
                         d.child(render_split_column_header("OLD (Parent)", "NEW (Commit)", &p))
                     })
-                    .child(
-                        uniform_list(
-                            "commit_diff_lines_list",
-                            self.commit_diff_rows.len(),
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                let p = this.palette;
-                                let lang = this.commit_diff_lang;
-                                let dfs = this.config.diff_font_size;
-                                range
-                                    .map(|ix| {
-                                        let row = this.commit_diff_rows[ix].clone();
-                                        let hunk_idx_opt = match &row {
-                                            DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
-                                            _ => None,
-                                        };
-                                        render_diff_row_element_hscroll(
-                                            "hist_dr",
-                                            ix,
-                                            row,
-                                            lang,
-                                            dfs,
-                                            this.show_whitespace,
-                                            false,
-                                            this.diff_hscroll,
-                                            &p,
-                                            cx.listener(move |this, _, _, cx| {
-                                                if let Some(hunk_idx) = hunk_idx_opt {
-                                                    if !this.commit_collapsed_hunks.remove(&hunk_idx) {
-                                                        this.commit_collapsed_hunks.insert(hunk_idx);
-                                                    }
-                                                    this.rebuild_commit_diff_rows();
-                                                    cx.notify();
-                                                }
-                                            }),
-                                            None,
-                                        )
-                                    })
-                                    .collect()
+                    .child({
+                        let use_wrap = ww && self.commit_diff_rows.len() <= 2500;
+                        let scroll_markers = render_diff_scroll_markers(
+                            &self.commit_diff_rows,
+                            &p,
+                            cx.listener(|this, target_ix: &usize, _, cx| {
+                                this.commit_diff_scroll.scroll_to_item(*target_ix, ScrollStrategy::Center);
+                                cx.notify();
                             }),
-                        )
-                        .track_scroll(&self.commit_diff_scroll)
-                        .flex_1()
-                        .min_h_0(),
-                    )
+                        );
+                        let list_el = if use_wrap {
+                            let lang = self.commit_diff_lang;
+                            let dfs = self.config.diff_font_size;
+                            let show_ws = self.show_whitespace;
+                            let rows_snap = self.commit_diff_rows.clone();
+                            div()
+                                .id("commit_diff_wrapped_scroll")
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_col()
+                                .children(rows_snap.into_iter().enumerate().map(|(ix, row)| {
+                                    let hunk_idx_opt = match &row {
+                                        DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
+                                        _ => None,
+                                    };
+                                    render_wrapped_diff_row(
+                                        "hist_wr",
+                                        ix,
+                                        row,
+                                        lang,
+                                        dfs,
+                                        show_ws,
+                                        &p,
+                                        cx.listener(move |this, _, _, cx| {
+                                            if let Some(hunk_idx) = hunk_idx_opt {
+                                                if !this.commit_collapsed_hunks.remove(&hunk_idx) {
+                                                    this.commit_collapsed_hunks.insert(hunk_idx);
+                                                }
+                                                this.rebuild_commit_diff_rows();
+                                                cx.notify();
+                                            }
+                                        }),
+                                        None,
+                                    )
+                                }))
+                                .into_any_element()
+                        } else {
+                            uniform_list(
+                                "commit_diff_lines_list",
+                                self.commit_diff_rows.len(),
+                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                    let p = this.palette;
+                                    let lang = this.commit_diff_lang;
+                                    let dfs = this.config.diff_font_size;
+                                    range
+                                        .map(|ix| {
+                                            let row = this.commit_diff_rows[ix].clone();
+                                            let hunk_idx_opt = match &row {
+                                                DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
+                                                _ => None,
+                                            };
+                                            render_diff_row_element_hscroll(
+                                                "hist_dr",
+                                                ix,
+                                                row,
+                                                lang,
+                                                dfs,
+                                                this.show_whitespace,
+                                                false,
+                                                this.diff_hscroll,
+                                                &p,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if let Some(hunk_idx) = hunk_idx_opt {
+                                                        if !this.commit_collapsed_hunks.remove(&hunk_idx) {
+                                                            this.commit_collapsed_hunks.insert(hunk_idx);
+                                                        }
+                                                        this.rebuild_commit_diff_rows();
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                                None,
+                                            )
+                                        })
+                                        .collect()
+                                }),
+                            )
+                            .track_scroll(&self.commit_diff_scroll)
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .into_any_element()
+                        };
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .child(list_el)
+                            .child(scroll_markers)
+                    })
                     .child(render_diff_hscroll_bar(
                         "hist_hs",
                         hs,
@@ -16574,10 +16752,23 @@ impl OxideGitApp {
                                                             ),
                                                     )
                                                     .when(is_split, |d| d.child(render_split_column_header("OLD (Base)", "NEW (PR)", &p)))
-                                                    .child(
-                                                        div().id("pr_diff_scroll_body").flex_1().min_h_0().overflow_y_scroll()
+                                                    .child({
+                                                        let use_wrap = ww && rows_snap.len() <= 2500;
+                                                        let scroll_markers = render_diff_scroll_markers(
+                                                            &rows_snap,
+                                                            &p,
+                                                            cx.listener(|this, _target_ix: &usize, _, cx| {
+                                                                this.diff_hscroll = 0.0;
+                                                                cx.notify();
+                                                            }),
+                                                        );
+                                                        let body_el = div().id("pr_diff_scroll_body").flex_1().min_w_0().min_h_0().overflow_y_scroll()
                                                             .flex().flex_col()
                                                             .children(rows_snap.into_iter().enumerate().map(|(ix, row)| {
+                                                                let hunk_idx_opt = match &row {
+                                                                    DiffDisplayRow::HunkHeader { hunk_idx, .. } => Some(*hunk_idx),
+                                                                    _ => None,
+                                                                };
                                                                 let line_no_opt = match &row {
                                                                     DiffDisplayRow::Unified { line, .. } if line.new_line > 0 => Some(line.new_line),
                                                                     DiffDisplayRow::Unified { line, .. } if line.old_line > 0 => Some(line.old_line),
@@ -16586,7 +16777,20 @@ impl OxideGitApp {
                                                                     _ => None,
                                                                 };
                                                                 let is_hovered = self.pr_hover_row == Some(ix);
-                                                                let row_el = render_diff_row_element_hscroll("pr_dr", ix, row, lang, dfs, show_ws, false, hs, &p, |_, _, _| {}, None);
+                                                                let on_hunk = cx.listener(move |this, _, _, cx| {
+                                                                    if let Some(hi) = hunk_idx_opt {
+                                                                        if !this.pr_collapsed_hunks.remove(&hi) {
+                                                                            this.pr_collapsed_hunks.insert(hi);
+                                                                        }
+                                                                        this.rebuild_pr_diff_rows();
+                                                                        cx.notify();
+                                                                    }
+                                                                });
+                                                                let row_el = if use_wrap {
+                                                                    render_wrapped_diff_row("pr_wr", ix, row, lang, dfs, show_ws, &p, on_hunk, None)
+                                                                } else {
+                                                                    render_diff_row_element_hscroll("pr_dr", ix, row, lang, dfs, show_ws, false, hs, &p, on_hunk, None)
+                                                                };
                                                                 let mut line_cmts: Vec<_> = match line_no_opt {
                                                                     Some(ln) => file_cmts.iter().filter(|c| c.line == ln).cloned().collect(),
                                                                     None => Vec::new(),
@@ -16784,8 +16988,15 @@ impl OxideGitApp {
                                                                         })
                                                                         .into_any_element()
                                                                 }
-                                                            })),
-                                                    )
+                                                            }));
+                                                        div()
+                                                            .flex_1()
+                                                            .min_h_0()
+                                                            .min_w_0()
+                                                            .flex()
+                                                            .child(body_el)
+                                                            .child(scroll_markers)
+                                                    })
                                                     .child(render_diff_hscroll_bar(
                                                         "pr_hs",
                                                         hs,
