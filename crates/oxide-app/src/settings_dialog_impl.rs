@@ -89,6 +89,9 @@ impl OxideGitApp {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
                                 this.settings_confirm_reset_all = false;
+                                if cat == SettingsCategory::Ai {
+                                    this.trigger_ai_auto_fetch(true, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -187,6 +190,9 @@ impl OxideGitApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
+                                if cat == SettingsCategory::Ai {
+                                    this.trigger_ai_auto_fetch(true, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -815,8 +821,11 @@ impl OxideGitApp {
                                     this.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value("", cx));
                                     this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
                                     this.settings_ai_status_msg = None;
+                                    this.ai_available_models.clear();
+                                    this.ai_fetch_gen = this.ai_fetch_gen.wrapping_add(1);
                                     this.config.save();
                                     this.settings_saved_at = Some(Instant::now());
+                                    this.trigger_ai_auto_fetch(false, cx);
                                     cx.notify();
                                 }))
                                 .child(kind.short_label()),
@@ -931,6 +940,11 @@ impl OxideGitApp {
                                                         };
                                                         this.settings_ai_status_msg = Some((true, msg));
                                                         this.settings_saved_at = Some(Instant::now());
+                                                        if !v.trim().is_empty() {
+                                                            this.trigger_ai_auto_fetch(false, cx);
+                                                        } else {
+                                                            this.ai_available_models.clear();
+                                                        }
                                                     }
                                                     Err(e) => this.settings_ai_status_msg = Some((false, e)),
                                                 }
@@ -988,6 +1002,8 @@ impl OxideGitApp {
                                     this.config.save();
                                     this.settings_saved_at = Some(Instant::now());
                                     this.settings_ai_status_msg = Some((true, "Saved endpoint override.".to_string()));
+                                    this.ai_available_models.clear();
+                                    this.trigger_ai_auto_fetch(false, cx);
                                     cx.notify();
                                 })))
                                 .into_any_element(),
@@ -1103,6 +1119,27 @@ impl OxideGitApp {
                         }
                     }
 
+                    let auto_fetch = self.config.ai.auto_fetch_models;
+                    content = content.child(settings_row(
+                        "Auto-fetch available options",
+                        "Automatically detect local servers, CLIs, and fetch available models when opening AI settings, switching providers, or saving a key.",
+                        false,
+                        None,
+                        settings_toggle("s_ai_auto_fetch", auto_fetch, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.ai.auto_fetch_models = !this.config.ai.auto_fetch_models;
+                                this.config.save();
+                                this.settings_saved_at = Some(Instant::now());
+                                if this.config.ai.auto_fetch_models {
+                                    this.trigger_ai_auto_fetch(true, cx);
+                                }
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                        None,
+                        p,
+                    ));
+
                     // Action row: Detect local AI + Test connection
                     let ai_status = self.settings_ai_status_msg.clone();
                     let local_probes = self.ai_local_probes.clone();
@@ -1117,8 +1154,8 @@ impl OxideGitApp {
                                 let tx = this.tx.clone();
                                 this.settings_ai_status_msg = Some((true, "Checking localhost for Ollama and LM Studio…".to_string()));
                                 std::thread::spawn(move || {
-                                    let found = ai::detect_local_providers();
-                                    let _ = tx.send(WorkerEvent::AiLocalDetected(found));
+                                    let probes = ai::detect_local_providers();
+                                    let _ = tx.send(WorkerEvent::AiLocalDetected { probes, manual: true });
                                 });
                                 cx.notify();
                             })))
@@ -1126,8 +1163,8 @@ impl OxideGitApp {
                                 d.child(secondary_btn("s_ai_scan_cli", "Scan CLIs", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
                                     let tx = this.tx.clone();
                                     std::thread::spawn(move || {
-                                        let found = ai::detect_cli_tools();
-                                        let _ = tx.send(WorkerEvent::AiClisScanned(found));
+                                        let clis = ai::detect_cli_tools();
+                                        let _ = tx.send(WorkerEvent::AiClisScanned { clis, manual: true });
                                     });
                                     cx.notify();
                                 })))
@@ -1136,11 +1173,13 @@ impl OxideGitApp {
                                     let bu = this.settings_ai_base_url_input.read(cx).value().trim().to_string();
                                     if !bu.is_empty() { cfg.base_url = bu; }
                                     let tok = this.active_ai_auth_token();
+                                    this.ai_fetch_gen = this.ai_fetch_gen.wrapping_add(1);
+                                    let generation = this.ai_fetch_gen;
                                     let tx = this.tx.clone();
                                     this.settings_ai_status_msg = Some((true, format!("Fetching models from {}…", cfg.provider.label())));
                                     std::thread::spawn(move || {
-                                        let res = ai::fetch_available_models(&cfg, tok.as_deref());
-                                        let _ = tx.send(WorkerEvent::AiModelsFetched(res));
+                                        let result = ai::fetch_available_models(&cfg, tok.as_deref());
+                                        let _ = tx.send(WorkerEvent::AiModelsFetched { generation, result });
                                     });
                                     cx.notify();
                                 })))
@@ -1190,18 +1229,31 @@ impl OxideGitApp {
                         );
                     }
                     if !self.ai_available_models.is_empty() {
-                        content = content.child(settings_section_header("Available models (click to set Fast / Smart)", p));
+                        let active_fast = self.config.ai.effective_model(false);
+                        let active_smart = self.config.ai.effective_model(true);
+                        content = content.child(settings_section_header(
+                            &format!("Available models ({}) — click Fast or Smart", self.ai_available_models.len()),
+                            p,
+                        ));
                         content = content.child(
                             div().flex().flex_wrap().gap(px(5.0))
-                                .children(self.ai_available_models.iter().take(18).cloned().enumerate().map(|(ix, m)| {
+                                .children(self.ai_available_models.iter().cloned().enumerate().map(|(ix, m)| {
                                     let m_fast = m.clone();
                                     let m_smart = m.clone();
+                                    let is_fast = m == active_fast;
+                                    let is_smart = m == active_smart;
                                     div().id(("s_ai_mdl", ix)).px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
-                                        .bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                        .bg(rgb(if is_fast || is_smart { p.bg_elevated } else { p.bg_panel }))
+                                        .border_1()
+                                        .border_color(rgb(if is_fast { p.accent } else if is_smart { p.mod_fg } else { p.border_subtle }))
                                         .flex().items_center().gap(px(5.0))
                                         .text_size(px(10.5)).font_family("Cascadia Mono").text_color(rgb(p.text_pri))
                                         .child(m)
-                                        .child(div().id(("s_ai_mf", ix)).px(px(4.0)).rounded(px(2.0)).bg(rgb(p.accent_bg)).text_size(px(9.5)).text_color(rgb(p.accent)).cursor_pointer()
+                                        .child(div().id(("s_ai_mf", ix)).px(px(4.0)).rounded(px(2.0))
+                                            .bg(rgb(if is_fast { p.accent } else { p.accent_bg }))
+                                            .text_size(px(9.5))
+                                            .text_color(rgb(if is_fast { 0xFFFFFF } else { p.accent }))
+                                            .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let v = m_fast.clone();
                                                 this.config.ai.fast_model = v.clone();
@@ -1211,7 +1263,11 @@ impl OxideGitApp {
                                                 cx.notify();
                                             }))
                                             .child("Fast"))
-                                        .child(div().id(("s_ai_ms", ix)).px(px(4.0)).rounded(px(2.0)).bg(rgb(p.mod_bg)).text_size(px(9.5)).text_color(rgb(p.mod_fg)).cursor_pointer()
+                                        .child(div().id(("s_ai_ms", ix)).px(px(4.0)).rounded(px(2.0))
+                                            .bg(rgb(if is_smart { p.mod_fg } else { p.mod_bg }))
+                                            .text_size(px(9.5))
+                                            .text_color(rgb(if is_smart { 0x111111 } else { p.mod_fg }))
+                                            .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let v = m_smart.clone();
                                                 this.config.ai.smart_model = v.clone();

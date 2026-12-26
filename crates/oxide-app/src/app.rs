@@ -523,9 +523,18 @@ enum WorkerEvent {
         result: Result<oxide_core::AiReply, String>,
     },
     AiSettingsTestDone(Result<String, String>),
-    AiLocalDetected(Vec<oxide_core::LocalAiProbe>),
-    AiClisScanned(Vec<String>),
-    AiModelsFetched(Result<Vec<String>, String>),
+    AiLocalDetected {
+        probes: Vec<oxide_core::LocalAiProbe>,
+        manual: bool,
+    },
+    AiClisScanned {
+        clis: Vec<String>,
+        manual: bool,
+    },
+    AiModelsFetched {
+        generation: u64,
+        result: Result<Vec<String>, String>,
+    },
     AiStreamChunk {
         title: String,
         chunk: String,
@@ -1140,6 +1149,7 @@ pub struct OxideGitApp {
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
     ai_detected_clis: Vec<String>,
     ai_available_models: Vec<String>,
+    ai_fetch_gen: u64,
     conflict_ai_explanation: Option<String>,
     settings_search_input: Entity<TextInput>,
     settings_protected_input: Entity<TextInput>,
@@ -1931,6 +1941,7 @@ impl OxideGitApp {
             ai_local_probes: Vec::new(),
             ai_detected_clis: Vec::new(),
             ai_available_models: Vec::new(),
+            ai_fetch_gen: 0,
             conflict_ai_explanation: None,
             settings_search_input,
             settings_protected_input,
@@ -3309,35 +3320,43 @@ impl OxideGitApp {
                         Err(e) => Some((false, e)),
                     };
                 }
-                WorkerEvent::AiLocalDetected(probes) => {
+                WorkerEvent::AiLocalDetected { probes, manual } => {
                     let n = probes.len();
                     self.ai_local_probes = probes;
-                    self.settings_ai_status_msg = if n == 0 {
-                        Some((false, "No local Ollama (11434) or LM Studio (1234) server detected.".to_string()))
-                    } else {
-                        let w = if n == 1 { "server" } else { "servers" };
-                        Some((true, format!("Detected {n} local AI {w} — click Use below.")))
-                    };
+                    if manual {
+                        self.settings_ai_status_msg = if n == 0 {
+                            Some((false, "No local Ollama (11434) or LM Studio (1234) server detected.".to_string()))
+                        } else {
+                            let w = if n == 1 { "server" } else { "servers" };
+                            Some((true, format!("Detected {n} local AI {w} — click Use below.")))
+                        };
+                    }
                 }
-                WorkerEvent::AiClisScanned(clis) => {
+                WorkerEvent::AiClisScanned { clis, manual } => {
                     let n = clis.len();
                     self.ai_detected_clis = clis;
-                    self.settings_ai_status_msg = if n == 0 {
-                        Some((false, "No AI CLIs found on PATH (claude, codex, gemini, gh).".to_string()))
-                    } else {
-                        let w = if n == 1 { "CLI" } else { "CLIs" };
-                        Some((true, format!("Found {n} AI {w} on PATH.")))
-                    };
+                    if manual {
+                        self.settings_ai_status_msg = if n == 0 {
+                            Some((false, "No AI CLIs found on PATH (claude, codex, gemini, gh).".to_string()))
+                        } else {
+                            let w = if n == 1 { "CLI" } else { "CLIs" };
+                            Some((true, format!("Found {n} AI {w} on PATH.")))
+                        };
+                    }
                 }
-                WorkerEvent::AiModelsFetched(res) => {
-                    match res {
-                        Ok(models) => {
-                            let n = models.len();
-                            self.ai_available_models = models;
-                            self.settings_ai_status_msg = Some((true, format!("Loaded {n} models — click Fast or Smart on any chip below.")));
-                        }
-                        Err(e) => {
-                            self.settings_ai_status_msg = Some((false, e));
+                WorkerEvent::AiModelsFetched { generation, result } => {
+                    if generation != self.ai_fetch_gen {
+                        // Ignore stale responses from an earlier provider switch.
+                    } else {
+                        match result {
+                            Ok(models) => {
+                                let n = models.len();
+                                self.ai_available_models = models;
+                                self.settings_ai_status_msg = Some((true, format!("Loaded {n} models — click Fast or Smart on any chip below.")));
+                            }
+                            Err(e) => {
+                                self.settings_ai_status_msg = Some((false, e));
+                            }
                         }
                     }
                 }
@@ -5967,6 +5986,51 @@ impl OxideGitApp {
         self.settings_confirm_reset_all = false;
         self.settings_net_test_msg = None;
         self.modal = Some(Modal::Settings);
+        if self.settings_category == SettingsCategory::Ai {
+            self.trigger_ai_auto_fetch(true, cx);
+        }
+        cx.notify();
+    }
+
+    fn trigger_ai_auto_fetch(&mut self, scan_env: bool, cx: &mut Context<Self>) {
+        if !self.config.ai.auto_fetch_models {
+            return;
+        }
+        use oxide_core::ai::{self, AiProviderKind};
+        if scan_env {
+            let tx_loc = self.tx.clone();
+            std::thread::spawn(move || {
+                let probes = ai::detect_local_providers();
+                let _ = tx_loc.send(WorkerEvent::AiLocalDetected { probes, manual: false });
+            });
+            let tx_cli = self.tx.clone();
+            std::thread::spawn(move || {
+                let clis = ai::detect_cli_tools();
+                let _ = tx_cli.send(WorkerEvent::AiClisScanned { clis, manual: false });
+            });
+        }
+        let cfg = self.config.ai.clone();
+        if cfg.provider == AiProviderKind::Off {
+            return;
+        }
+        let tok = self.active_ai_auth_token();
+        let ready = match cfg.provider {
+            AiProviderKind::Off => false,
+            AiProviderKind::Ollama | AiProviderKind::LmStudio | AiProviderKind::CliBridge | AiProviderKind::Claude => true,
+            AiProviderKind::GitHubModels | AiProviderKind::OpenAi | AiProviderKind::Gemini => tok.is_some(),
+            AiProviderKind::CustomOpenAi => !cfg.base_url.trim().is_empty(),
+        };
+        if !ready {
+            return;
+        }
+        self.ai_fetch_gen = self.ai_fetch_gen.wrapping_add(1);
+        let generation = self.ai_fetch_gen;
+        let tx = self.tx.clone();
+        self.settings_ai_status_msg = Some((true, format!("Fetching available models from {}…", cfg.provider.label())));
+        std::thread::spawn(move || {
+            let result = ai::fetch_available_models(&cfg, tok.as_deref());
+            let _ = tx.send(WorkerEvent::AiModelsFetched { generation, result });
+        });
         cx.notify();
     }
 
