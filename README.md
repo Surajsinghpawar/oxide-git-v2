@@ -4,6 +4,12 @@ A fast, native **Windows Git & GitHub desktop client** built with **Rust**, **GP
 
 > **Beta channel:** Download the latest pre-release build from [Releases (`v1.0.0-beta.1`)](https://github.com/Surajsinghpawar/oxide-git-v2/releases/tag/v1.0.0-beta.1) and report any real-world bugs via [Issues](https://github.com/Surajsinghpawar/oxide-git-v2/issues) before `v1.0.0` stable ships.
 
+## Screenshots
+
+| Changes & Title Bar | History & Text-Only Diff |
+|---|---|
+| ![OxideGit Changes View](docs/changes-dark.png) | ![OxideGit History View](docs/history-dark.png) |
+
 ---
 
 ## Highlights
