@@ -3141,6 +3141,11 @@ impl OxideGitApp {
                             Ok(files) => {
                                 self.pr_files = files;
                                 self.pr_files_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                                if !self.pr_files.is_empty()
+                                    && self.selected_pr_file_ix.is_none_or(|i| i >= self.pr_files.len())
+                                {
+                                    self.select_pr_file(0);
+                                }
                             }
                             Err(e) => {
                                 self.pr_files.clear();
@@ -18131,11 +18136,17 @@ impl OxideGitApp {
                                     let pr_ctx = pr.clone();
                                     let num = pr.number;
                                     let is_sel = sel_num == Some(num);
-                                    let ci_col = match pr.ci_status {
-                                        CheckStatus::Passing => p.add_fg,
-                                        CheckStatus::Failing => p.del_fg,
-                                        CheckStatus::Pending => p.mod_fg,
-                                        CheckStatus::Unknown => p.text_muted,
+                                    let pr_conflicted = is_sel
+                                        && this.pr_detail.as_ref().is_some_and(|dt| dt.mergeable == Some(false));
+                                    let ci_col = if pr_conflicted {
+                                        p.del_fg
+                                    } else {
+                                        match pr.ci_status {
+                                            CheckStatus::Passing => p.add_fg,
+                                            CheckStatus::Failing => p.del_fg,
+                                            CheckStatus::Pending => p.mod_fg,
+                                            CheckStatus::Unknown => p.text_muted,
+                                        }
                                     };
                                     div()
                                         .id(("prrow", ix))
@@ -18168,6 +18179,7 @@ impl OxideGitApp {
                                             div().flex().items_center().gap(px(6.0)).min_w_0()
                                                 .child(div().w(px(7.0)).h(px(7.0)).rounded(px(999.0)).bg(rgb(ci_col)).flex_shrink_0())
                                                 .child(div().flex_shrink_0().text_size(px(FONT_XS)).font_family("Cascadia Mono").text_color(rgb(p.text_muted)).child(format!("#{num}")))
+                                                .when(pr_conflicted, |d| d.child(pill_badge("Conflict", p.del_fg, p.del_bg)))
                                                 .when(pr.draft, |d| d.child(pill_badge("Draft", p.text_muted, p.bg_elevated)))
                                                 .child(div().flex_1().min_w_0().text_size(px(FONT_SM)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(pr.title.clone())),
                                         )
@@ -18350,9 +18362,16 @@ impl OxideGitApp {
                                                         &p,
                                                     ).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                         this.pr_menu_open = false;
-                                                        if this.is_own_pr(pr_num) && this.pr_review_event != "COMMENT" {
+                                                        let own_pr = this.is_own_pr(pr_num);
+                                                        if own_pr && this.pr_review_event != "COMMENT" {
                                                             this.pr_review_event = "COMMENT";
                                                         }
+                                                        let ph = if own_pr {
+                                                            "Write a review comment for your pull request…"
+                                                        } else {
+                                                            "Write a review comment (optional for Approve)…"
+                                                        };
+                                                        this.pr_review_input.update(cx, |i, cx| i.set_placeholder(ph, cx));
                                                         this.modal = Some(Modal::ReviewPr { pr_number: pr_num });
                                                         cx.notify();
                                                     })),
@@ -18398,7 +18417,19 @@ impl OxideGitApp {
                                     .when(!body_preview.trim().is_empty(), |d2| {
                                         let linked = oxide_core::service::parse_pr_linked_issues(&body_preview);
                                         let issue_base = pr.html_url.split("/pull/").next().unwrap_or("").to_string();
-                                        d2.child(div().ml(px(27.0)).p(px(7.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(body_preview))
+                                        d2.child(
+                                            div()
+                                                .ml(px(27.0))
+                                                .p(px(8.0))
+                                                .rounded(px(R_MD))
+                                                .bg(rgb(p.bg_canvas))
+                                                .border_1()
+                                                .border_color(rgb(p.border_subtle))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.5))
+                                                .children(render_simple_markdown_preview(&body_preview, &p)),
+                                        )
                                             .when(!linked.is_empty() && !issue_base.is_empty(), |d3| {
                                                 d3.child(div().pl(px(27.0)).flex().items_center().gap(px(5.0)).flex_wrap()
                                                     .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child("Linked:"))
@@ -25685,5 +25716,97 @@ impl Render for OxideGitApp {
         }
 
         root
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MdLineKind {
+    Heading,
+    Bullet,
+    Text,
+}
+
+fn strip_inline_md(s: &str) -> String {
+    let mut out = s.replace("**", "").replace('`', "");
+    // Trim symmetric single-asterisk emphasis around simple words without breaking `a * b`.
+    while let Some(start) = out.find('*') {
+        let rest = &out[start + 1..];
+        let Some(end_rel) = rest.find('*') else { break };
+        if end_rel == 0 || rest.starts_with(' ') {
+            break;
+        }
+        let inner = rest[..end_rel].to_string();
+        let before = out[..start].to_string();
+        let after = rest[end_rel + 1..].to_string();
+        out = format!("{before}{inner}{after}");
+    }
+    out
+}
+
+fn parse_simple_md_lines(raw: &str) -> Vec<(MdLineKind, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines().take(12) {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("```") {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("### ").or_else(|| t.strip_prefix("## ")).or_else(|| t.strip_prefix("# ")) {
+            out.push((MdLineKind::Heading, strip_inline_md(rest.trim())));
+        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            out.push((MdLineKind::Bullet, strip_inline_md(rest.trim())));
+        } else {
+            out.push((MdLineKind::Text, strip_inline_md(t)));
+        }
+    }
+    out
+}
+
+fn render_simple_markdown_preview(raw: &str, p: &Palette) -> Vec<gpui::AnyElement> {
+    parse_simple_md_lines(raw)
+        .into_iter()
+        .map(|(kind, text)| match kind {
+            MdLineKind::Heading => div()
+                .pt(px(2.0))
+                .text_size(px(FONT_XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text_pri))
+                .whitespace_normal()
+                .child(text)
+                .into_any_element(),
+            MdLineKind::Bullet => div()
+                .pl(px(8.0))
+                .flex()
+                .items_start()
+                .gap(px(5.0))
+                .text_size(px(FONT_XS))
+                .text_color(rgb(p.text_sec))
+                .child(div().text_color(rgb(p.text_muted)).child("•"))
+                .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+                .into_any_element(),
+            MdLineKind::Text => div()
+                .text_size(px(FONT_XS))
+                .text_color(rgb(p.text_sec))
+                .whitespace_normal()
+                .child(text)
+                .into_any_element(),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod pr_markdown_tests {
+    use super::*;
+
+    #[test]
+    fn parses_headings_bullets_and_inline_markdown() {
+        let raw = "### Summary\nImproves *conflict* UI with **bold** and `code`.\n\n- **First** item\n* Second item\n";
+        let lines = parse_simple_md_lines(raw);
+        assert_eq!(lines[0], (MdLineKind::Heading, "Summary".to_string()));
+        assert_eq!(
+            lines[1],
+            (MdLineKind::Text, "Improves conflict UI with bold and code.".to_string())
+        );
+        assert_eq!(lines[2], (MdLineKind::Bullet, "First item".to_string()));
+        assert_eq!(lines[3], (MdLineKind::Bullet, "Second item".to_string()));
     }
 }
