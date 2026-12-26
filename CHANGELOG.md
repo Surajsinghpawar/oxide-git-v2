@@ -2,6 +2,25 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.0.0` (2026-12-26) — Stable Release
+
+First stable release of **OxideGit** (native Windows desktop Git & GitHub client built with GPUI 0.3.0 + pure-Rust `oxide-core`).
+
+### Highlights (PRs #1–#33)
+- **Windows GUI polish & final beta fixes (PRs #31–#33):**
+  - Eliminated startup command prompt flash (`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`, PE subsystem `2` / `WINDOWS_GUI`).
+  - Fixed AI Explain modal (`Modal::AiResult`) Close button overflow with a fixed top-right **`×`** button and wrapping action toolbar.
+  - Added **Remove one or multiple files from a commit or PR** (`git_ops::remove_files_from_commit`): supports added & modified files, PR-safe **New commit** vs **Amend HEAD**, optional **Keep local copies in working tree**, dirty-index refusal & rollback, accurate `Remove (N)` / `Remove file…` button state, and automatic active commit refresh.
+  - Fixed 4th+ repository tab promotion into the visible title bar strip with a clickable **`+N`** overflow pill (`promote_active_repo_tab`).
+- **AI Assistant & Phase 14 Security Hardening (PRs #17–#30):**
+  - Dedicated conditional top-level **`AI ▾`** menu (shown only when configured & authenticated), single Commit toolbar sparkle menu (`AI ▾` with `Preview Prompt`), and dedicated **`AI Assistant`** category in `Ctrl+K` and `Tools`.
+  - CLI Bridge sandbox/no-tools lockdown, XML `<untrusted_*>` prompt-injection delimiters, whole-file secret/binary/build exclusions, `"N of M files used"` stats, unified 16+ format secret redaction, preview/confirm gates (`Post as PR comment`, `Draft merge`), safe-path + 1-step **Undo Last Split**, **Cloud Data Notice**, `OrgAiPolicy` org lock, ToS warnings, monthly spend cap, `AI` badges, and `Dismiss` / `Not helpful`.
+  - Updated Gemini 3.x defaults (`gemini-3.1-flash-lite` / `gemini-3.5-flash`), 20 s/25 s timeouts with automatic sibling-model fallback on timeout/503/504/429, auto-fetch toggle, and GitHub Models `models.github.ai` browser sign-in.
+- **Core Git, PRs & UX Foundation (PRs #1–#16):**
+  - Unified word/char diff highlighting & split diff pairing, virtualized scrollable pickers/palette, single `action_registry.rs` & `settings_registry.rs`, reusable Dialog system, custom frameless Windows title bar, motion tokens, calm stacked toasts + Notification Center, central invalidation auto-refresh, Conflict Resolver v2, PR review & inline comment threads, HTTP 422 error parsing, PR-merged branch deletion dialog, and File Hotspots / HTML Diff Export.
+- **Verified:** **124/124 tests passing** (60 core unit + 22 real-Git integration + 42 app), **0 compiler errors, 0 warnings**, green GitHub CI across all 33 PRs.
+- **Known baseline note:** `bench_v1 --check` passes incremental status (`0.42 ms` warm), 50k diff (`7.8 ms`), and 50k cherry-pick (`24 ms` / `612 ms`, RAM `26–27 MB`); cold full-repo `Changes 100k` and `History 200k` optimization is tracked for `v1.0.1`.
+
 ## `v1.0.0-beta.4` (2026-12-26)
 
 ### Added & Hardened (PRs #23–#30)
@@ -26,7 +45,7 @@ All notable changes to OxideGit are documented here.
 - **Cleanup:** Removed unused `do_delete_branch` / `do_delete_branch_opts` methods for a zero-warning release build.
 - **Tests:** 59 `oxide-core` unit + 22 integration + 41 `oxide-app` tests passing (including prompt-injection, redaction corpus, CLI lockdown, policy/budget/consent/ToS, fake-provider zero-side-effect, and commit-quality suites).
 
-## `v1.0.0` (2026-12-26)
+## `v1.0.0-beta.1` (2026-12-26)
 
 ### Released
 - Bumped workspace version from `0.5.0` → **`1.0.0`** across `Cargo.toml`, `OxideGit.iss`, `package_portable.ps1`, and UI/diagnostics strings.
