@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Configure git identity for integration tests
+        run: |
+          git config --global user.name "CI Bot"
+          git config --global user.email "ci@example.com"
+      - name: Unit tests (oxide-core)
+        run: cargo test -p oxide-core --lib
+      - name: Integration tests (repo_suite)
+        run: cargo test -p oxide-core --test repo_suite
+      - name: Unit tests (oxide-app)
+        run: cargo test -p oxide-app
