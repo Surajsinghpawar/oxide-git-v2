@@ -395,13 +395,44 @@ mod win_cred {
 }
 
 fn cred_write(id: &str, tok: &str) -> Result<(), String> {
+    save_named_secret(&cred_target(id), tok)
+}
+
+/// Stores an arbitrary secret in Windows Credential Manager under `target`.
+pub fn save_named_secret(target: &str, secret: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        win_cred::write(&cred_target(id), tok)
+        win_cred::write(target, secret)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (id, tok);
+        let _ = (target, secret);
+        Err("OS credential storage is Windows-only right now".to_string())
+    }
+}
+
+/// Reads a secret from Windows Credential Manager under `target`.
+pub fn read_named_secret(target: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        win_cred::read(target)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
+        None
+    }
+}
+
+/// Deletes a secret from Windows Credential Manager under `target`.
+pub fn delete_named_secret(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        win_cred::delete(target)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = target;
         Err("OS credential storage is Windows-only right now".to_string())
     }
 }

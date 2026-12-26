@@ -207,6 +207,7 @@ pub struct AppConfig {
     pub custom_shortcuts: HashMap<String, String>,
     pub open_repo_tabs: Vec<String>,
     pub repo_ui_states: HashMap<String, RepoUiState>,
+    pub ai: crate::ai::AiConfig,
 }
 
 impl Default for AppConfig {
@@ -267,6 +268,7 @@ impl Default for AppConfig {
             custom_shortcuts: HashMap::new(),
             open_repo_tabs: Vec::new(),
             repo_ui_states: HashMap::new(),
+            ai: crate::ai::AiConfig::default(),
         }
     }
 }
