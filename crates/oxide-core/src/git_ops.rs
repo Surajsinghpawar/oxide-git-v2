@@ -1489,6 +1489,15 @@ pub fn remove_files_from_commit(
             return Err(format!("Refusing unsafe file path: {p}"));
         }
     }
+    // Never silently mix unrelated staged changes into a commit amendment or PR-safe removal commit.
+    let pre_staged = run_git(repo, &["diff", "--cached", "--name-only"])?;
+    if !pre_staged.trim().is_empty() {
+        return Err(
+            "You have staged changes in the index. Commit or unstage them first before removing files from a commit."
+                .to_string(),
+        );
+    }
+
     let head = run_git(repo, &["rev-parse", "HEAD"])?.trim().to_string();
     let target = run_git(repo, &["rev-parse", commit_hash])?.trim().to_string();
     if amend_head && head != target {
@@ -1500,23 +1509,37 @@ pub fn remove_files_from_commit(
     let parent_ref = format!("{target}^");
     let has_parent = run_git(repo, &["cat-file", "-e", &format!("{parent_ref}^{{commit}}")]).is_ok();
 
+    let mut touched_paths: Vec<&str> = Vec::with_capacity(paths.len());
+    let rollback_index = |repo: &Path, touched: &[&str]| {
+        if !touched.is_empty() {
+            let mut args = vec!["reset", "-q", "HEAD", "--"];
+            args.extend_from_slice(touched);
+            let _ = run_git(repo, &args);
+        }
+    };
+
     for path in paths {
         let existed_in_parent = has_parent
             && run_git(repo, &["cat-file", "-e", &format!("{parent_ref}:{path}")]).is_ok();
-        if existed_in_parent {
+        let step_res = if existed_in_parent {
             if keep_in_worktree {
-                run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])?;
+                run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])
             } else {
                 run_git(
                     repo,
                     &["restore", &format!("--source={parent_ref}"), "--staged", "--worktree", "--", path],
-                )?;
+                )
             }
         } else if keep_in_worktree {
-            let _ = run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])?;
+            run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])
         } else {
-            let _ = run_git(repo, &["rm", "-f", "--ignore-unmatch", "--", path])?;
+            run_git(repo, &["rm", "-f", "--ignore-unmatch", "--", path])
+        };
+        if let Err(e) = step_res {
+            rollback_index(repo, &touched_paths);
+            return Err(e);
         }
+        touched_paths.push(path.as_str());
     }
 
     let n = paths.len();
@@ -1527,13 +1550,17 @@ pub fn remove_files_from_commit(
         if has_parent {
             let remaining = run_git(repo, &["diff", "--cached", "--name-only", &parent_ref])?;
             if remaining.trim().is_empty() {
+                rollback_index(repo, &touched_paths);
                 return Err(
                     "Removing all changes from HEAD would leave an empty commit. Undo the commit instead, or keep at least one file."
                         .to_string(),
                 );
             }
         }
-        run_git(repo, &["commit", "--amend", "--no-edit"])?;
+        if let Err(e) = run_git(repo, &["commit", "--amend", "--no-edit"]) {
+            rollback_index(repo, &touched_paths);
+            return Err(e);
+        }
         Ok(format!(
             "Amended HEAD — removed {n} {word}{}",
             if keep_in_worktree { " (kept in working tree)" } else { "" }
@@ -1541,6 +1568,7 @@ pub fn remove_files_from_commit(
     } else {
         let diff_check = run_git(repo, &["diff", "--cached", "--name-only"])?;
         if diff_check.trim().is_empty() {
+            rollback_index(repo, &touched_paths);
             return Err("Those files already match the parent commit (nothing to remove).".to_string());
         }
         let msg = if n == 1 {
@@ -1548,7 +1576,10 @@ pub fn remove_files_from_commit(
         } else {
             format!("chore: remove {n} files from {short}")
         };
-        run_git(repo, &["commit", "-m", &msg])?;
+        if let Err(e) = run_git(repo, &["commit", "-m", &msg]) {
+            rollback_index(repo, &touched_paths);
+            return Err(e);
+        }
         Ok(format!(
             "Created commit removing {n} {word} from {short}{}",
             if keep_in_worktree { " (kept in working tree)" } else { "" }
@@ -6055,6 +6086,22 @@ mod superpower_tests {
 
         // 3) Rejects path traversal.
         assert!(remove_files_from_commit(&tmp, &head_before, &["../evil.txt".to_string()], false, true).is_err());
+
+        // 4) Rejects when unrelated staged changes exist (never mixes them in).
+        std::fs::write(tmp.join("wip.txt"), "unrelated staged\n").unwrap();
+        run_git(&tmp, &["add", "wip.txt"]).unwrap();
+        assert!(remove_files_from_commit(&tmp, &head_before, &["a.txt".to_string()], false, true)
+            .unwrap_err()
+            .contains("staged changes"));
+        run_git(&tmp, &["reset", "-q", "HEAD", "--", "wip.txt"]).unwrap();
+
+        // 5) Empty-commit guard rolls back index cleanly instead of leaving staged deletions.
+        let tip = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        assert!(remove_files_from_commit(&tmp, &tip, &["d.txt".to_string()], true, true)
+            .unwrap_err()
+            .contains("empty commit"));
+        let staged_after = run_git(&tmp, &["diff", "--cached", "--name-only"]).unwrap();
+        assert!(staged_after.trim().is_empty(), "index must be rolled back, got: {staged_after}");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
