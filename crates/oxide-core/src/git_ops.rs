@@ -2959,15 +2959,33 @@ pub fn create_fixup_commit(repo: &Path, target_hash: &str) -> Result<String, Str
 }
 
 /// Fetches a GitHub PR ref (`pull/<N>/head`) into local branch `pr-<N>` and checks it out.
-/// Works seamlessly even for fork PRs.
+/// Works seamlessly for fork PRs AND when `pr-<N>` is already checked out.
 pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String> {
     let local_branch = format!("pr-{pr_number}");
-    run_git(
-        repo,
-        &["fetch", "origin", &format!("pull/{pr_number}/head:{local_branch}")],
-    )?;
-    run_git(repo, &["checkout", &local_branch])?;
-    Ok(format!("Checked out PR #{pr_number} as branch '{local_branch}'"))
+    // Fetch to FETCH_HEAD first so Git never refuses when `pr-<N>` is currently checked out.
+    run_git(repo, &["fetch", "origin", &format!("pull/{pr_number}/head")])?;
+    let current = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    if current == local_branch {
+        match run_git(repo, &["merge", "--ff-only", "FETCH_HEAD"]) {
+            Ok(out) => {
+                let low = out.to_ascii_lowercase();
+                if low.contains("already up to date") || low.contains("already up-to-date") {
+                    Ok(format!("Already on PR #{pr_number} ('{local_branch}') — up to date with GitHub"))
+                } else {
+                    Ok(format!("Updated PR #{pr_number} ('{local_branch}') to latest remote commits"))
+                }
+            }
+            Err(e) => Err(format!(
+                "Already on '{local_branch}', but it diverged from GitHub PR #{pr_number} ({}). Commit/stash or reset before updating.",
+                e.trim()
+            )),
+        }
+    } else {
+        run_git(repo, &["checkout", "-B", &local_branch, "FETCH_HEAD"])?;
+        Ok(format!("Checked out PR #{pr_number} as branch '{local_branch}'"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -5707,5 +5725,61 @@ mod superpower_tests {
 
         let _ = std::fs::remove_file(&html_path);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn checkout_pr_branch_succeeds_when_already_checked_out() {
+        let base = std::env::temp_dir().join(format!(
+            "oxide_pr_co_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let remote = base.join("remote.git");
+        let work = base.join("work");
+        std::fs::create_dir_all(&remote).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+
+        run_git(&remote, &["init", "--bare", "-b", "main"]).unwrap();
+        run_git(&work, &["init", "-b", "main"]).unwrap();
+        run_git(&work, &["config", "user.name", "Test"]).unwrap();
+        run_git(&work, &["config", "user.email", "t@example.com"]).unwrap();
+        std::fs::write(work.join("f.txt"), "v1\n").unwrap();
+        run_git(&work, &["add", "."]).unwrap();
+        run_git(&work, &["commit", "-m", "init"]).unwrap();
+        run_git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]).unwrap();
+        run_git(&work, &["push", "-u", "origin", "main"]).unwrap();
+
+        // Publish synthetic GitHub PR ref refs/pull/14/head
+        run_git(&work, &["checkout", "-b", "feat/pr14"]).unwrap();
+        std::fs::write(work.join("f.txt"), "v2\n").unwrap();
+        run_git(&work, &["commit", "-am", "pr14 commit"]).unwrap();
+        run_git(&work, &["push", "origin", "HEAD:refs/pull/14/head"]).unwrap();
+        run_git(&work, &["checkout", "main"]).unwrap();
+
+        // First checkout creates & switches to pr-14
+        let msg1 = checkout_pr_branch(&work, 14).expect("first checkout_pr_branch");
+        assert!(msg1.contains("Checked out PR #14"));
+
+        // Second checkout while ALREADY on pr-14 must NOT fail with "refusing to fetch into branch"
+        let msg2 = checkout_pr_branch(&work, 14).expect("second checkout_pr_branch");
+        assert!(msg2.contains("Already on PR #14"));
+
+        // Remote PR advances -> calling again fast-forwards pr-14 cleanly
+        let work2 = base.join("work2");
+        run_git(&base, &["clone", &remote.to_string_lossy(), "work2"]).unwrap();
+        run_git(&work2, &["config", "user.name", "Test"]).unwrap();
+        run_git(&work2, &["config", "user.email", "t@example.com"]).unwrap();
+        run_git(&work2, &["fetch", "origin", "refs/pull/14/head"]).unwrap();
+        run_git(&work2, &["checkout", "-b", "pr14-ext", "FETCH_HEAD"]).unwrap();
+        std::fs::write(work2.join("f.txt"), "v3\n").unwrap();
+        run_git(&work2, &["commit", "-am", "pr14 update"]).unwrap();
+        run_git(&work2, &["push", "origin", "HEAD:refs/pull/14/head"]).unwrap();
+
+        let msg3 = checkout_pr_branch(&work, 14).expect("ff update checkout_pr_branch");
+        assert!(msg3.contains("Updated PR #14"));
+        assert_eq!(std::fs::read_to_string(work.join("f.txt")).unwrap().trim(), "v3");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
