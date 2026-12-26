@@ -69,6 +69,7 @@ impl SettingsCategory {
 }
 
 #[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
 pub struct SettingMeta {
     pub id: &'static str,
     pub category: SettingsCategory,

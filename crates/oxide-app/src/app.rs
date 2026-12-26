@@ -139,7 +139,6 @@ pub enum Modal {
         entries: Vec<FileEntry>,
     },
     ConfirmForcePush,
-    ConfirmDeleteBranch(String),
     DeleteBranchOptions {
         name: String,
         local_exists: bool,
@@ -6163,6 +6162,63 @@ impl OxideGitApp {
             unmerged_commits,
             del_local,
             del_remote,
+        });
+        cx.notify();
+    }
+
+    fn do_open_actions_logs(&mut self, run_id: u64, title: String, explain_with_ai: bool, cx: &mut Context<Self>) {
+        let Some(gh) = self.github_remote.clone() else { return };
+        let (_, tok) = self.active_auth();
+        let tx = self.tx.clone();
+        let ai_cfg = self.config.ai.clone();
+        let ai_tok = self.active_ai_auth_token();
+        let repo_key = self.repo_path.as_ref().map(|r| r.to_string_lossy().into_owned());
+        let branch = self.status.branch.clone();
+        self.set_toast(
+            if explain_with_ai { "Fetching CI logs & explaining failure…" } else { "Fetching GitHub Actions job logs…" },
+            false,
+        );
+        std::thread::spawn(move || {
+            match github::fetch_workflow_run_jobs_summary(&gh, tok.as_deref(), run_id) {
+                Ok((summary, _)) => {
+                    if explain_with_ai && ai_cfg.is_enabled() {
+                        let (sys, user) = oxide_core::ai::build_error_explain_prompt(&summary, &branch, "GitHub Actions CI");
+                        let res = oxide_core::ai::invoke_ai_chat(&ai_cfg, ai_tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
+                        let _ = tx.send(WorkerEvent::AiTextResult {
+                            title: format!("AI CI Diagnosis — {title}"),
+                            subtitle: format!("Run #{run_id}"),
+                            pr_number: None,
+                            error_actions: oxide_core::ai::suggest_safe_error_actions(&summary),
+                            is_review: false,
+                            result: res,
+                        });
+                    } else {
+                        let _ = tx.send(WorkerEvent::AiTextResult {
+                            title: format!("CI Jobs & Steps — {title}"),
+                            subtitle: format!("Run #{run_id}"),
+                            pr_number: None,
+                            error_actions: Vec::new(),
+                            is_review: false,
+                            result: Ok(oxide_core::AiReply {
+                                text: summary,
+                                model: "github-actions".to_string(),
+                                elapsed_ms: 0,
+                                redacted_count: 0,
+                            }),
+                        });
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::AiTextResult {
+                        title: format!("CI Logs — {title}"),
+                        subtitle: format!("Run #{run_id}"),
+                        pr_number: None,
+                        error_actions: Vec::new(),
+                        is_review: false,
+                        result: Err(e),
+                    });
+                }
+            }
         });
         cx.notify();
     }
@@ -19831,7 +19887,6 @@ impl OxideGitApp {
             | Modal::ConfirmDiscardBulk { .. }
             | Modal::ConfirmDiscardHunk { .. }
             | Modal::ConfirmForcePush
-            | Modal::ConfirmDeleteBranch(_)
             | Modal::DeleteBranchOptions { .. }
             | Modal::ConfirmRemoveAccount { .. }
             | Modal::ConfirmUndoCommit
@@ -20428,53 +20483,6 @@ impl OxideGitApp {
                             }),
                     )
                     .into_any_element()
-            }
-            Modal::ConfirmDeleteBranch(name) => {
-                let b_ok = name.clone();
-                let b_force = name.clone();
-                let ent_c = cx.entity().clone();
-                let ent_s = cx.entity().clone();
-                let ent_ok = cx.entity().clone();
-                let force_btn = secondary_btn("db_force", "Force delete (-D)", &p)
-                    .h(px(30.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.modal = None;
-                        this.do_delete_branch_opts(b_force.clone(), true);
-                        cx.notify();
-                    }))
-                    .into_any_element();
-                return render_dialog_shell(
-                    DialogShellProps {
-                        size: DialogSize::Small,
-                        kind: DialogKind::Confirm,
-                        icon_path: "icons/trash.svg",
-                        icon_color: p.del_fg,
-                        title: "Delete branch?".into(),
-                        description: Some(format!("Delete local branch '{name}'? Use Force delete only if it has unmerged commits you intentionally want to drop.").into()),
-                        primary_tone: DialogTone::Destructive,
-                        motion_t: 1.0,
-                        max_height_px: max_h,
-                        remember_label: None,
-                        remember_checked: false,
-                        safe_label: "Keep branch".into(),
-                        primary_label: Some("Delete branch".into()),
-                        primary_enabled: true,
-                        extra_footer_left: Some(force_btn),
-                    },
-                    Vec::new(),
-                    &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| {
-                        let b = b_ok.clone();
-                        let _ = ent_ok.update(cx, |this, cx| {
-                            this.modal = None;
-                            this.do_delete_branch(b);
-                            cx.notify();
-                        });
-                    },
-                    None,
-                );
             }
             Modal::RenameBranch { current } => {
                 let cur_ok = current.clone();
@@ -21322,9 +21330,21 @@ impl OxideGitApp {
                                                 .when(wt.is_main, |d| d.child(pill_badge("MAIN", p.add_fg, p.add_bg)))
                                                 .child(pill_badge(wt.branch.clone(), p.accent, p.accent_bg))
                                                 .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(wt.head)))
-                                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(wt.path)))
+                                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(wt.path.clone())))
                                         .child(div().flex().items_center().gap(px(6.0)).flex_shrink_0()
                                             .child(secondary_btn(("wto", wi), "Open", &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| { this.modal = None; this.open_repo(p_open.clone(), cx); })))
+                                            .child({
+                                                let p_tab = PathBuf::from(&wt.path);
+                                                secondary_btn(("wtt", wi), "Tab", &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                    let s = p_tab.to_string_lossy().into_owned();
+                                                    if !this.config.open_repo_tabs.contains(&s) {
+                                                        this.config.open_repo_tabs.push(s);
+                                                        this.config.save();
+                                                    }
+                                                    this.modal = None;
+                                                    this.open_repo(p_tab.clone(), cx);
+                                                }))
+                                            })
                                             .child(secondary_btn(("wte", wi), "Explorer", &p).h(px(24.0)).on_click(cx.listener(move |_, _, _, _| git_ops::open_in_explorer(&p_exp))))
                                             .when(!wt.is_main, |d| d.child(danger_btn(("wtr", wi), "Remove", &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                 this.modal = Some(Modal::ConfirmRemoveWorktree { path: p_rm.clone(), branch: b_rm.clone() });
@@ -23995,6 +24015,13 @@ impl OxideGitApp {
                                             cx.notify();
                                         })))
                                     })
+                                    .when_some(oxide_core::ai::extract_first_code_block(&content), |d, fix_code| {
+                                        d.child(secondary_btn("air_copy_fix", "Copy fix", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(fix_code.clone()));
+                                            this.set_toast("Copied suggested code fix to clipboard", false);
+                                            cx.notify();
+                                        })))
+                                    })
                                     .child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
                                         this.set_toast("Copied AI result to clipboard", false);
@@ -24476,7 +24503,7 @@ impl OxideGitApp {
                             .child(div().w(px(36.0)).h(px(36.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).flex().items_center().justify_center().child(icon("icons/branch.svg", 18.0, p.accent)))
                             .child(div().flex().flex_col().gap(px(1.0))
                                 .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("OxideGit"))
-                                .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).child("v1.0.0 · Windows Native"))),
+                                .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).child("v1.0.0-beta.3 · Windows Native"))),
                     )
                     .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                         .flex().flex_col().gap(px(4.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
@@ -24502,17 +24529,16 @@ impl OxideGitApp {
                                     cx.notify();
                                 })))
                                 .child(secondary_btn("ab_chk_upd", "Check Updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
-                                    let slug = this.github_remote.as_ref().map(|g| format!("{}/{}", g.owner, g.repo));
-                                    if let Some(repo_slug) = slug {
-                                        this.run_write_action(WriteAction::OptimizeSpeed, "Checking releases...", move || {
-                                            match github::check_latest_release(&repo_slug, "v1.0.0")? {
-                                                Some((tag, _)) => Ok(format!("Newer release available: {tag}")),
-                                                None => Ok("Up to date with latest release (v1.0.0)".to_string()),
+                                    this.run_write_action(WriteAction::OptimizeSpeed, "Checking OxideGit releases…", move || {
+                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", "v1.0.0-beta.3", true)? {
+                                            Some((tag, url, is_pre)) => {
+                                                let ch = if is_pre { "beta" } else { "stable" };
+                                                let _ = git_ops::open_url(&url);
+                                                Ok(format!("New {ch} release available: {tag} (opened in browser)"))
                                             }
-                                        }, false);
-                                    } else {
-                                        this.set_toast("OxideGit v1.0.0 — connect a GitHub repo to check releases", false);
-                                    }
+                                            None => Ok("OxideGit v1.0.0-beta.3 is up to date!".to_string()),
+                                        }
+                                    }, false);
                                     cx.notify();
                                 }))),
                         ))
@@ -24776,7 +24802,7 @@ impl OxideGitApp {
                                                 .child(
                                                     div().flex().items_center().gap(px(6.0)).min_w_0()
                                                         .child(pill_badge(conc, fg, bg))
-                                                        .child(div().flex_1().min_w_0().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title)),
+                                                        .child(div().flex_1().min_w_0().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.clone())),
                                                 )
                                                 .child(
                                                     div().flex().items_center().gap(px(8.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted))
@@ -24787,6 +24813,18 @@ impl OxideGitApp {
                                         )
                                         .child(
                                             div().flex().items_center().gap(px(4.0))
+                                                .child({
+                                                    let t_log = title.clone();
+                                                    secondary_btn(("actlog", i), "Logs", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.do_open_actions_logs(run_id, t_log.clone(), false, cx);
+                                                    }))
+                                                })
+                                                .when(can_rerun && self.config.ai.is_enabled(), |d| {
+                                                    let t_ai = title.clone();
+                                                    d.child(secondary_btn(("actai", i), "Explain", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.do_open_actions_logs(run_id, t_ai.clone(), true, cx);
+                                                    })))
+                                                })
                                                 .when(can_rerun, |d| {
                                                     d.child(secondary_btn(("actrr", i), "Re-run Failed", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                         this.do_rerun_failed_actions(run_id);
