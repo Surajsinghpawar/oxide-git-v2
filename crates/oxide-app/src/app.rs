@@ -1011,6 +1011,9 @@ pub struct OxideGitApp {
     ram_mb: f64,
     last_ram_check: Instant,
     root_focus: gpui::FocusHandle,
+    pending_root_focus: bool,
+    index_lock_age_secs: Option<u64>,
+    selected_branch_name: Option<String>,
 
     // Editable GPUI text inputs (generous padding, crisp focus border)
     file_filter_input: Entity<TextInput>,
@@ -1456,6 +1459,7 @@ impl OxideGitApp {
             }
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             TextInputEvent::Submit => {
@@ -1463,6 +1467,7 @@ impl OxideGitApp {
                 let pick = this.palette_selected_ix.min(items.len().saturating_sub(1));
                 if let Some((_, _, act)) = items.into_iter().nth(pick) {
                     this.modal = None;
+                    this.pending_root_focus = true;
                     this.run_palette_action(act, cx);
                 }
             }
@@ -1757,6 +1762,9 @@ impl OxideGitApp {
             ram_mb: process_memory_mb(),
             last_ram_check: Instant::now(),
             root_focus,
+            pending_root_focus: true,
+            index_lock_age_secs: None,
+            selected_branch_name: None,
             file_filter_input,
             branch_filter_input,
             palette_scroll: UniformListScrollHandle::new(),
@@ -2077,7 +2085,7 @@ impl OxideGitApp {
             }
             "3" if ctrl => {
                 self.active_tab = ActiveTab::Stashes;
-                self.branches_subtab = BranchesSubTab::Stashes;
+                self.branches_subtab = BranchesSubTab::Branches;
                 cx.notify();
             }
             "/" if ctrl => {
@@ -2228,9 +2236,11 @@ impl OxideGitApp {
                 } else if self.modal.is_some() {
                     self.settings_confirm_reset_all = false;
                     self.modal = None;
+                    self.pending_root_focus = true;
                     cx.notify();
                 } else if self.popover != ActivePopover::None {
                     self.popover = ActivePopover::None;
+                    self.pending_root_focus = true;
                     cx.notify();
                 } else if !self.selected_file_keys.is_empty() {
                     self.selected_file_keys.clear();
@@ -2325,6 +2335,7 @@ impl OxideGitApp {
                         Ok(snap) => {
                             let prev_sel = self.selected_file.clone();
                             self.repo_path = Some(path.clone());
+                            self.index_lock_age_secs = git_ops::detect_index_lock(&path).map(|(_, age)| age);
                             self.status = snap.status;
                             self.branches = snap.branches;
                             self.remotes = snap.remotes;
@@ -4242,6 +4253,8 @@ impl OxideGitApp {
             self.config.save();
         }
         self.repo_path = Some(root.clone());
+        self.pending_root_focus = true;
+        self.index_lock_age_secs = git_ops::detect_index_lock(&root).map(|(_, age)| age);
         self.selected_file = None;
         self.current_diff = None;
         self.diff_rows.clear();
@@ -5754,6 +5767,7 @@ impl OxideGitApp {
     fn do_remove_index_lock(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
         self.modal = None;
+        self.index_lock_age_secs = None;
         self.run_write_action(WriteAction::RemoveIndexLock, "Removing index.lock...",
             move || git_ops::remove_index_lock(&repo).map(|_| "Removed stale .git/index.lock".to_string()),
             false,
@@ -8338,7 +8352,7 @@ impl OxideGitApp {
         let active_op_label = if self.busy && !self.busy_label.is_empty() {
             Some(self.busy_label.clone())
         } else if self.status.active_op != ActiveGitOp::None {
-            Some(format!("{} in progress", self.status.active_op.label()))
+            Some(self.status.active_op.label().to_string())
         } else {
             None
         };
@@ -11848,23 +11862,25 @@ impl OxideGitApp {
                                                 .child(
                                                     div()
                                                         .id(("sgl", ix))
-                                                        .w(px(18.0))
+                                                        .w(px(20.0))
                                                         .h(px(row_h))
                                                         .flex_shrink_0()
                                                         .flex()
                                                         .items_center()
                                                         .justify_center()
-                                                        .bg(rgb(p.bg_panel))
-                                                        .hover(|s| s.bg(rgb(if is_staged { p.del_bg } else { p.add_bg })))
-                                                        .text_size(px(11.0))
+                                                        .bg(rgb(p.bg_canvas))
+                                                        .border_r_1()
+                                                        .border_color(rgb(p.border_subtle))
+                                                        .hover(|s| s.bg(rgb(if is_staged { p.mod_bg } else { p.accent_bg })))
+                                                        .text_size(px(10.0))
                                                         .font_family("Cascadia Mono")
-                                                        .text_color(rgb(if is_staged { p.del_fg } else { p.add_fg }))
+                                                        .text_color(rgb(if is_staged { p.mod_fg } else { p.text_muted }))
                                                         .cursor_pointer()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.do_stage_single_line(li, is_staged);
                                                             cx.notify();
                                                         }))
-                                                        .child(if is_staged { "−" } else { "+" }),
+                                                        .child(if is_staged { "✓" } else { "·" }),
                                                 )
                                                 .child(div().flex_1().min_w_0().child(rendered_row))
                                                 .into_any_element()
@@ -12152,7 +12168,337 @@ impl OxideGitApp {
     // Apply/Pop/Rename/Branch/Drop/Clear All, single-file Restore)
     // ========================================================================
 
+    fn render_index_lock_banner(&self, age_secs: u64, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let age_txt = if age_secs < 60 {
+            format!("{age_secs}s old")
+        } else if age_secs < 3600 {
+            format!("{}m old", age_secs / 60)
+        } else {
+            format!("{}h old", age_secs / 3600)
+        };
+        div()
+            .min_h(px(36.0))
+            .w_full()
+            .px(px(SPACE_3))
+            .py(px(6.0))
+            .bg(rgb(p.mod_bg))
+            .border_b_1()
+            .border_color(rgb(p.mod_fg))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(SPACE_2))
+            .flex_shrink_0()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(SPACE_2))
+                    .min_w_0()
+                    .flex_1()
+                    .child(icon("icons/alert.svg", 14.0, p.mod_fg))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(px(FONT_XS))
+                            .text_color(rgb(p.mod_fg))
+                            .child(format!(
+                                "Repository is locked (.git/index.lock, {age_txt}). Stage and commit will fail until the lock is removed."
+                            )),
+                    ),
+            )
+            .child(
+                secondary_btn("btn_unlock_idx", "Check / Unlock…", &p)
+                    .h(px(24.0))
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.do_check_index_lock();
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn render_branches_sub_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let locals: Vec<BranchInfo> = self.branches.iter().filter(|b| !b.is_remote).cloned().collect();
+        let remotes: Vec<BranchInfo> = self.branches.iter().filter(|b| b.is_remote).cloned().collect();
+        let sel_name = self
+            .selected_branch_name
+            .clone()
+            .filter(|n| self.branches.iter().any(|b| &b.name == n))
+            .or_else(|| self.branches.iter().find(|b| b.is_current).map(|b| b.name.clone()))
+            .or_else(|| self.branches.first().map(|b| b.name.clone()));
+        let sel_info = sel_name
+            .as_ref()
+            .and_then(|n| self.branches.iter().find(|b| &b.name == n).cloned());
+
+        let strip = div()
+            .px(px(6.0))
+            .py(px(5.0))
+            .border_b_1()
+            .border_color(rgb(p.border_subtle))
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .overflow_hidden()
+            .child(
+                div()
+                    .px(px(5.0))
+                    .py(px(2.0))
+                    .rounded(px(R_SM))
+                    .bg(rgb(p.accent_bg))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.accent))
+                    .flex_shrink_0()
+                    .child("Branches"),
+            )
+            .child(
+                secondary_btn("bst_stashes_sw", "Stashes", &p)
+                    .h(px(20.0))
+                    .px(px(5.0))
+                    .text_size(px(10.0))
+                    .flex_shrink_0()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.branches_subtab = BranchesSubTab::Stashes;
+                        if this.selected_stash_ref.is_none() {
+                            if let Some(first) = this.stashes.first().map(|s| s.reference.clone()) {
+                                this.select_stash(first);
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(secondary_btn("bst_tags_b", "Tags", &p).h(px(20.0)).px(px(5.0)).text_size(px(10.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| { this.open_tags_modal(); cx.notify(); })))
+            .child(secondary_btn("bst_wt_b", "Worktrees", &p).h(px(20.0)).px(px(5.0)).text_size(px(10.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| { this.open_worktrees_modal(); cx.notify(); })))
+            .child(secondary_btn("bst_cln_b", "Clean", &p).h(px(20.0)).px(px(5.0)).text_size(px(10.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| { this.open_branch_cleanup_modal(); cx.notify(); })))
+            .child(secondary_btn("bst_cp_b", "Cherry", &p).h(px(20.0)).px(px(5.0)).text_size(px(10.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| { this.open_cherry_pick_view(); cx.notify(); })));
+
+        let left_list = div()
+            .id("branches_tab_list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(SPACE_3))
+                    .pt(px(8.0))
+                    .pb(px(4.0))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.text_muted))
+                    .child(format!("LOCAL ({})", locals.len())),
+            )
+            .children(locals.into_iter().enumerate().map(|(ix, b)| {
+                let is_sel = sel_name.as_deref() == Some(b.name.as_str());
+                let is_def = b.name == "main" || b.name == "master";
+                let b_click = b.name.clone();
+                div()
+                    .id(("bt_loc", ix))
+                    .h(px(30.0))
+                    .px(px(SPACE_3))
+                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                    .hover(|s| if is_sel { s } else { s.bg(rgb(p.bg_hover)) })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_branch_name = Some(b_click.clone());
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(icon(if b.is_current { "icons/check.svg" } else { "icons/branch.svg" }, 12.0, if b.is_current { p.accent } else { p.text_muted }))
+                            .child(div().truncate().text_size(px(FONT_XS)).font_weight(if b.is_current || is_sel { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(rgb(if b.is_current { p.accent } else { p.text_pri })).child(b.name)),
+                    )
+                    .when(is_def, |d| d.child(pill_badge("DEFAULT", p.add_fg, p.add_bg)))
+                    .when(b.is_current && !is_def, |d| d.child(pill_badge("CURRENT", p.accent, p.accent_bg)))
+            }))
+            .when(!remotes.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px(px(SPACE_3))
+                        .pt(px(12.0))
+                        .pb(px(4.0))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("REMOTE ({})", remotes.len())),
+                )
+                .children(remotes.into_iter().enumerate().map(|(ix, b)| {
+                    let is_sel = sel_name.as_deref() == Some(b.name.as_str());
+                    let b_click = b.name.clone();
+                    div()
+                        .id(("bt_rem", ix))
+                        .h(px(28.0))
+                        .px(px(SPACE_3))
+                        .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                        .hover(|s| if is_sel { s } else { s.bg(rgb(p.bg_hover)) })
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_branch_name = Some(b_click.clone());
+                            cx.notify();
+                        }))
+                        .child(icon("icons/branch.svg", 11.5, p.text_muted))
+                        .child(div().truncate().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(b.name))
+                }))
+            });
+
+        let right_pane = if let Some(b) = sel_info {
+            let b_sw = b.name.clone();
+            let b_ren = b.name.clone();
+            let b_del = b.name.clone();
+            let b_cmp = b.name.clone();
+            let is_cur = b.is_current;
+            let is_rem = b.is_remote;
+            let cur_branch = self.status.branch.clone();
+            div()
+                .flex_1()
+                .min_w_0()
+                .bg(rgb(p.bg_canvas))
+                .p(px(24.0))
+                .flex()
+                .flex_col()
+                .gap(px(SPACE_3))
+                .child(
+                    div()
+                        .max_w(px(640.0))
+                        .p(px(20.0))
+                        .rounded(px(R_LG))
+                        .bg(rgb(p.bg_panel))
+                        .border_1()
+                        .border_color(rgb(p.border_subtle))
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_3))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_wrap()
+                                .child(icon("icons/branch.svg", 16.0, if is_cur { p.accent } else { p.text_sec }))
+                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(b.name.clone()))
+                                .when(is_cur, |d| d.child(pill_badge("CURRENT", p.accent, p.accent_bg)))
+                                .when(is_rem, |d| d.child(pill_badge("REMOTE", p.text_sec, p.bg_elevated))),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_XS))
+                                .text_color(rgb(p.text_sec))
+                                .child(if is_cur {
+                                    "You are currently checked out on this branch.".to_string()
+                                } else if is_rem {
+                                    "Remote tracking branch. Switch to create or check out a local copy.".to_string()
+                                } else {
+                                    format!("Local branch. Current branch is '{cur_branch}'.")
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .flex_wrap()
+                                .when(!is_cur, |d| {
+                                    d.child(primary_btn("bt_act_sw", "Switch to branch", true, &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.request_checkout_branch(b_sw.clone(), is_rem);
+                                        cx.notify();
+                                    })))
+                                })
+                                .when(!is_rem, |d| {
+                                    d.child(secondary_btn("bt_act_ren", "Rename…", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.rename_branch_input.update(cx, |i, cx| i.set_value(b_ren.clone(), cx));
+                                        this.modal = Some(Modal::RenameBranch { current: b_ren.clone() });
+                                        cx.notify();
+                                    })))
+                                })
+                                .when(!is_cur, |d| {
+                                    d.child(secondary_btn("bt_act_mrg", "Merge into current…", &p).on_click(cx.listener(|this, _, _, cx| {
+                                        this.modal = Some(Modal::MergeBranch { no_ff: false, squash: false });
+                                        cx.notify();
+                                    })))
+                                    .child(secondary_btn("bt_act_rbs", "Rebase current onto…", &p).on_click(cx.listener(|this, _, _, cx| {
+                                        this.modal = Some(Modal::RebaseBranch);
+                                        cx.notify();
+                                    })))
+                                    .child(secondary_btn("bt_act_cmp", "Compare with current", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_compare_branches(cur_branch.clone(), b_cmp.clone());
+                                        cx.notify();
+                                    })))
+                                })
+                                .when(!is_cur && !is_rem, |d| {
+                                    d.child(danger_btn("bt_act_del", "Delete…", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                        this.modal = Some(Modal::ConfirmDeleteBranch(b_del.clone()));
+                                        cx.notify();
+                                    })))
+                                }),
+                        ),
+                )
+        } else {
+            div()
+                .flex_1()
+                .bg(rgb(p.bg_canvas))
+                .flex()
+                .child(render_diff_empty_state(
+                    "icons/branch.svg",
+                    "No branches yet",
+                    "Create your first branch to start working on changes separately.",
+                    p.text_muted,
+                    &p,
+                ))
+        };
+
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(
+                div()
+                    .w(px(self.sidebar_width))
+                    .flex_shrink_0()
+                    .bg(rgb(p.bg_panel))
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(self.render_sidebar_tabs(cx))
+                    .child(strip)
+                    .child(
+                        div()
+                            .p(px(SPACE_2))
+                            .border_b_1()
+                            .border_color(rgb(p.border_subtle))
+                            .child(
+                                primary_btn("btn_bt_new", "New branch…", true, &p)
+                                    .w_full()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.modal = Some(Modal::NewBranch);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(left_list),
+            )
+            .child(div().w(px(1.0)).bg(rgb(p.border_subtle)))
+            .child(right_pane)
+    }
+
     fn render_stashes_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.branches_subtab == BranchesSubTab::Branches {
+            return self.render_branches_sub_view(cx).into_any_element();
+        }
         let p = self.palette;
         let has_changes = self.status.total_changes() > 0;
         let stash_count = self.stashes.len();
@@ -12180,6 +12526,7 @@ impl OxideGitApp {
             .flex()
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .child(
                 // LEFT: Resizable Stash sidebar
                 div()
@@ -12201,6 +12548,17 @@ impl OxideGitApp {
                             .items_center()
                             .gap(px(3.0))
                             .overflow_hidden()
+                            .child(
+                                secondary_btn("bst_branches_sw", "Branches", &p)
+                                    .h(px(20.0))
+                                    .px(px(5.0))
+                                    .text_size(px(10.0))
+                                    .flex_shrink_0()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.branches_subtab = BranchesSubTab::Branches;
+                                        cx.notify();
+                                    })),
+                            )
                             .child(div().px(px(5.0)).py(px(2.0)).rounded(px(R_SM)).bg(rgb(p.accent_bg)).text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent)).flex_shrink_0().child("Stashes"))
                             .child(secondary_btn("bst_tags", "Tags", &p).h(px(20.0)).px(px(5.0)).text_size(px(10.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| {
                                 this.open_tags_modal();
@@ -12545,6 +12903,7 @@ impl OxideGitApp {
             )
             // RIGHT: Stash Preview Pane
             .child(self.render_stash_preview_pane(cx))
+            .into_any_element()
     }
 
     fn render_stash_preview_pane(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -12552,6 +12911,8 @@ impl OxideGitApp {
         let Some(ref sel_ref) = self.selected_stash_ref else {
             return div()
                 .flex_1()
+                .min_w_0()
+                .overflow_hidden()
                 .bg(rgb(p.bg_canvas))
                 .flex()
                 .child(render_diff_empty_state(
@@ -17796,9 +18157,10 @@ impl OxideGitApp {
                 .child(div().h(px(1.0)).bg(rgb(p.border_subtle)))
                 .child({
                     let total = items.len();
-                    let list_h = crate::popup_list::max_popup_height(self.config.window_height, 260.0, 340.0);
+                    let raw_list_h = crate::popup_list::max_popup_height(self.config.window_height, 260.0, 340.0);
                     let row_h = 32.0_f32;
-                    let vis_rows = ((list_h / row_h).floor() as usize).max(1);
+                    let vis_rows = ((raw_list_h / row_h).floor() as usize).max(1);
+                    let list_h = (vis_rows as f32) * row_h;
                     let sel_ix = self.palette_selected_ix.min(total.saturating_sub(1));
                     let sb = crate::popup_list::render_popup_scrollbar_live(&self.palette_scroll, total, vis_rows, list_h, &p);
                     div()
@@ -23394,6 +23756,10 @@ include!("settings_dialog_impl.rs");
 
 impl Render for OxideGitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_root_focus && self.modal.is_none() && self.popover == ActivePopover::None {
+            self.pending_root_focus = false;
+            self.root_focus.focus(window, cx);
+        }
         let bnds = window.bounds();
         let vw: f32 = bnds.size.width.into();
         let vh: f32 = bnds.size.height.into();
@@ -23558,6 +23924,12 @@ impl Render for OxideGitApp {
 
         if self.repo_path.is_some() && (self.status.active_op != ActiveGitOp::None || self.status.has_conflicts) {
             root = root.child(self.render_active_op_banner(cx));
+        }
+
+        if let Some(lock_age) = self.index_lock_age_secs {
+            if self.repo_path.is_some() {
+                root = root.child(self.render_index_lock_banner(lock_age, cx));
+            }
         }
 
         root = root
@@ -23883,7 +24255,13 @@ impl Render for OxideGitApp {
             root = root.child(self.render_toast(cx));
         }
 
-        if self.tooltip_active.is_some() && self.config.tooltip_mode != TooltipMode::Off {
+        if self.tooltip_active.is_some()
+            && self.modal.is_none()
+            && self.popover == ActivePopover::None
+            && self.ctx_menu.is_none()
+            && self.commit_ctx_menu.is_none()
+            && self.config.tooltip_mode != TooltipMode::Off
+        {
             root = root.child(self.render_smart_tooltip());
         }
 
