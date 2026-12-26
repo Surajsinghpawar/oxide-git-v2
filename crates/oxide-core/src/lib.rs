@@ -17,7 +17,8 @@ pub use graph::{compute_graph, GraphEdge, GraphRow};
 pub use models::{
     author_avatar, branch_sort_key, format_count, format_full_date, format_local_date,
     format_relative_time, repo_has_remote, ActiveGitOp, BlameLine, BranchInfo, CommitDetail,
-    CommitFileStat, CommitRow, ConflictBlock, ConflictFile, DiffLine, DiffLineKind, FileDiff,
+    CommitFileStat, CommitRow, ConflictBlock, ConflictDiagnosis, ConflictFile, ConflictKind,
+    ConflictRecommendation, DiffLine, DiffLineKind, FileDiff,
     FileEntry, FileStatusKind, RefBadge, RefBadgeKind, ReflogEntry, RemoteInfo, RepoSnapshot,
     RepoStatus, StashEntry, SubmoduleInfo, TagInfo, UndoneCommit, WorktreeInfo,
 };

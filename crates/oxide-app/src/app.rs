@@ -1171,10 +1171,10 @@ impl OxideGitApp {
         let wt_path_input = cx.new(|cx| TextInput::new(cx, "Worktree folder path", palette));
         let wt_branch_input = cx.new(|cx| TextInput::new(cx, "Branch name", palette));
         let conflict_result_input = cx.new(|cx| {
-            TextInput::new(cx, "Choose Ours / Theirs / Both above, or edit the result here…", palette)
+            TextInput::new(cx, "Pick Accept Yours, Accept Incoming, or Accept Both above — or type your own result…", palette)
                 .with_multiline(true)
                 .with_mono(true)
-                .with_min_height(88.0)
+                .with_min_height(64.0)
         });
         let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command, branch, or repo...", palette));
         let commit_summary_input = cx.new(|cx| TextInput::new(cx, "Summary (required)", palette));
@@ -10907,24 +10907,40 @@ impl OxideGitApp {
         let can_undo = !self.conflict_undo_stack.is_empty();
         let show_base = self.conflict_show_base;
 
-        // Compact neutral button helper — selected highlight ONLY after explicitly clicked!
-        let choice_btn = |id: &'static str, label: &'static str, shortcut: &'static str, selected: bool, tint_fg: u32, tint_bg: u32, cb: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>| {
+        // Compact neutral button helper — selected highlight ONLY after explicitly clicked;
+        // subtle dashed/amber border when recommended while still unresolved.
+        let choice_btn = |id: &'static str, label: &'static str, shortcut: &'static str, selected: bool, recommended: bool, tint_fg: u32, tint_bg: u32, cb: Box<dyn Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static>| {
+            let border_col = if selected {
+                tint_fg
+            } else if recommended {
+                p.mod_fg
+            } else {
+                p.border
+            };
+            let bg_col = if selected {
+                tint_bg
+            } else if recommended {
+                p.mod_bg
+            } else {
+                p.bg_elevated
+            };
             div()
                 .id(id)
                 .h(px(26.0))
                 .px(px(9.0))
                 .rounded(px(R_MD))
-                .bg(rgb(if selected { tint_bg } else { p.bg_elevated }))
+                .bg(rgb(bg_col))
                 .border_1()
-                .border_color(rgb(if selected { tint_fg } else { p.border }))
-                .hover(|s| s.bg(rgb(if selected { tint_bg } else { p.bg_hover })))
+                .border_color(rgb(border_col))
+                .hover(|s| s.bg(rgb(if selected { tint_bg } else if recommended { p.mod_bg } else { p.bg_hover })))
                 .flex()
                 .items_center()
                 .gap(px(5.0))
                 .cursor_pointer()
                 .on_click(move |e, w, cx| cb(e, w, cx))
                 .when(selected, |d| d.child(icon("icons/check.svg", 11.0, tint_fg)))
-                .child(div().text_size(px(FONT_XS)).font_weight(if selected { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(rgb(if selected { tint_fg } else { p.text_pri })).child(label))
+                .when(!selected && recommended, |d| d.child(icon("icons/sparkles.svg", 10.5, p.mod_fg)))
+                .child(div().text_size(px(FONT_XS)).font_weight(if selected || recommended { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(rgb(if selected { tint_fg } else if recommended { p.mod_fg } else { p.text_pri })).child(label))
                 .child(div().text_size(px(9.5)).font_family("Cascadia Mono").text_color(rgb(p.text_muted)).child(shortcut))
         };
 
@@ -11019,7 +11035,7 @@ impl OxideGitApp {
                                     .child("Undo"),
                             )
                             .child(
-                                secondary_btn("cf_all_ours", "All Ours…", &p)
+                                secondary_btn("cf_all_ours", "All Yours…", &p)
                                     .h(px(26.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.modal = Some(Modal::ConfirmAcceptAllConflicts {
@@ -11031,7 +11047,7 @@ impl OxideGitApp {
                                     })),
                             )
                             .child(
-                                secondary_btn("cf_all_theirs", "All Theirs…", &p)
+                                secondary_btn("cf_all_theirs", "All Incoming…", &p)
                                     .h(px(26.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.modal = Some(Modal::ConfirmAcceptAllConflicts {
@@ -11098,6 +11114,35 @@ impl OxideGitApp {
                     let active_choice = self.conflict_choices.get(active_idx).copied().unwrap_or(ConflictBlockChoice::Unresolved);
                     let can_prev = active_idx > 0;
                     let can_next = active_idx + 1 < total;
+                    let next_unresolved_idx = self
+                        .conflict_choices
+                        .iter()
+                        .enumerate()
+                        .find(|(i, c)| *i != active_idx && **c == ConflictBlockChoice::Unresolved)
+                        .map(|(i, _)| i);
+
+                    let diag = git_ops::diagnose_conflict_block(blk);
+                    let rec_both = active_choice == ConflictBlockChoice::Unresolved
+                        && diag.recommendation == oxide_core::ConflictRecommendation::Both;
+                    let rec_yours = active_choice == ConflictBlockChoice::Unresolved
+                        && diag.recommendation == oxide_core::ConflictRecommendation::Yours;
+
+                    let ours_lbl = git_ops::short_conflict_label(&blk.ours_label);
+                    let theirs_lbl = git_ops::short_conflict_label(&blk.theirs_label);
+                    let base_lbl = git_ops::short_conflict_label(&blk.base_label);
+
+                    let ours_set: std::collections::HashSet<&str> = blk
+                        .ours
+                        .lines()
+                        .map(|l| l.trim())
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    let theirs_set: std::collections::HashSet<&str> = blk
+                        .theirs
+                        .lines()
+                        .map(|l| l.trim())
+                        .filter(|l| !l.is_empty())
+                        .collect();
 
                     // 3 lines of unchanged context BEFORE and AFTER the conflict
                     let ctx_start = blk.start_line.saturating_sub(3);
@@ -11120,35 +11165,79 @@ impl OxideGitApp {
                         .collect();
                     let indent = Self::common_indent_len(&all_disp_lines);
 
-                    let render_code_lines = |raw_lines: Vec<(usize, &str)>, bg_col: u32, default_fg: u32| {
+                    const MAX_CONFLICT_LINES: usize = 500;
+                    let render_code_lines = |raw_lines: Vec<(usize, &str)>, bg_col: u32, default_fg: u32, diff_against: Option<&std::collections::HashSet<&str>>, accent_col: u32, diff_tint: u32| {
+                        let total_lines = raw_lines.len();
+                        let hidden_lines = total_lines.saturating_sub(MAX_CONFLICT_LINES);
                         div()
                             .w_full()
+                            .min_w_0()
+                            .overflow_hidden()
                             .bg(rgb(bg_col))
                             .font_family("Cascadia Mono")
                             .text_size(px(FONT_XS + 0.5))
                             .flex()
                             .flex_col()
-                            .children(raw_lines.into_iter().take(48).map(|(ln_no, txt)| {
-                                let trimmed = Self::dedent_line(txt, indent);
+                            .children(raw_lines.into_iter().take(MAX_CONFLICT_LINES).map(|(ln_no, txt)| {
+                                let trimmed_key = txt.trim();
+                                let is_diff = diff_against
+                                    .map(|other| !trimmed_key.is_empty() && !other.contains(trimmed_key))
+                                    .unwrap_or(false);
+                                let row_bg = if is_diff { diff_tint } else { bg_col };
+                                let row_fg = if is_diff { default_fg } else if diff_against.is_some() { p.text_sec } else { default_fg };
+                                let dedented = Self::dedent_line(txt, indent);
                                 div()
-                                    .h(px(19.0))
-                                    .px(px(6.0))
+                                    .w_full()
+                                    .min_w_0()
+                                    .h(px(20.0))
+                                    .bg(rgb(row_bg))
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
                                     .overflow_hidden()
+                                    // 3 px left diff bar for lines unique to this side
                                     .child(
                                         div()
-                                            .w(px(34.0))
+                                            .w(px(3.0))
+                                            .h_full()
+                                            .flex_shrink_0()
+                                            .when(is_diff, |d| d.bg(rgb(accent_col))),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(36.0))
+                                            .pr(px(6.0))
                                             .flex_shrink_0()
                                             .flex()
                                             .justify_end()
                                             .text_size(px(10.5))
-                                            .text_color(rgb(p.text_muted))
+                                            .text_color(rgb(if is_diff { accent_col } else { p.text_muted }))
                                             .child(format!("{ln_no}")),
                                     )
-                                    .child(crate::diff_view::render_highlighted_text(trimmed, None, bg_col, default_fg, lang, &p))
+                                    // Fixed-clip text wrapper so long lines NEVER bleed across the divider
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .pr(px(8.0))
+                                            .overflow_hidden()
+                                            .flex()
+                                            .items_center()
+                                            .child(crate::diff_view::render_highlighted_text(dedented, None, row_bg, row_fg, lang, &p)),
+                                    )
                             }))
+                            .when(hidden_lines > 0, |d| {
+                                d.child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(5.0))
+                                        .bg(rgb(p.bg_panel))
+                                        .border_t_1()
+                                        .border_color(rgb(p.border_subtle))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(p.text_muted))
+                                        .child(format!("… {hidden_lines} more lines hidden — open in editor or Mergetool to view all")),
+                                )
+                            })
                     };
 
                     let ours_raw: Vec<(usize, &str)> = blk
@@ -11176,12 +11265,28 @@ impl OxideGitApp {
                     let ctx_b_refs: Vec<(usize, &str)> = ctx_before.iter().map(|(n, s)| (*n, s.as_str())).collect();
                     let ctx_a_refs: Vec<(usize, &str)> = ctx_after.iter().map(|(n, s)| (*n, s.as_str())).collect();
 
+                    let ours_line_badge = if diag.ours_lines == 1 {
+                        "1 line".to_string()
+                    } else {
+                        format!("{} lines", diag.ours_lines)
+                    };
+                    let theirs_line_badge = if diag.theirs_lines == 1 {
+                        "1 line".to_string()
+                    } else {
+                        format!("{} lines", diag.theirs_lines)
+                    };
+                    let base_line_badge = if base_raw.len() == 1 {
+                        "1 line".to_string()
+                    } else {
+                        format!("{} lines", base_raw.len())
+                    };
+
                     div()
                         .flex_1()
                         .min_h_0()
                         .flex()
                         .flex_col()
-                        // Navigation & per-block neutral choice strip
+                        // Navigation & per-block neutral choice strip (pinned above scrollable body)
                         .child(
                             div()
                                 .h(px(40.0))
@@ -11237,73 +11342,288 @@ impl OxideGitApp {
                                                 .child(format!("lines {}–{}  ·  [ / ]", blk.start_line + 1, blk.end_line + 1)),
                                         ),
                                 )
-                                // Neutral unselected buttons — highlight ONLY when clicked!
+                                // Action buttons — labels match pane headers ("Yours" / "Incoming" / "Both")
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .gap(px(6.0))
-                                        .child(choice_btn("cb_ours", "Accept Ours", "⇧^O", active_choice == ConflictBlockChoice::Ours, p.add_fg, p.add_bg, Box::new(cx.listener(|this, _, _, cx| this.apply_conflict_choice(ConflictBlockChoice::Ours, cx)))))
-                                        .child(choice_btn("cb_theirs", "Accept Theirs", "⇧^T", active_choice == ConflictBlockChoice::Theirs, p.accent, p.accent_bg, Box::new(cx.listener(|this, _, _, cx| this.apply_conflict_choice(ConflictBlockChoice::Theirs, cx)))))
-                                        .child(choice_btn("cb_both", "Accept Both", "⇧^B", active_choice == ConflictBlockChoice::Both, p.mod_fg, p.mod_bg, Box::new(cx.listener(|this, _, _, cx| this.apply_conflict_choice(ConflictBlockChoice::Both, cx))))),
+                                        .child(choice_btn("cb_ours", "Accept Yours", "⇧^O", active_choice == ConflictBlockChoice::Ours, rec_yours, p.add_fg, p.add_bg, Box::new(cx.listener(|this, _, _, cx| this.apply_conflict_choice(ConflictBlockChoice::Ours, cx)))))
+                                        .child(choice_btn("cb_theirs", "Accept Incoming", "⇧^T", active_choice == ConflictBlockChoice::Theirs, false, p.accent, p.accent_bg, Box::new(cx.listener(|this, _, _, cx| this.apply_conflict_choice(ConflictBlockChoice::Theirs, cx)))))
+                                        .child(choice_btn("cb_both", "Accept Both", "⇧^B", active_choice == ConflictBlockChoice::Both, rec_both, p.mod_fg, p.mod_bg, Box::new(cx.listener(|this, _, _, cx| this.apply_conflict_choice(ConflictBlockChoice::Both, cx))))),
                                 ),
                         )
-                        // Main scrollable content: Context Before -> Ours | (Base) | Theirs -> Editable Result -> Context After
+                        // Main SCROLLABLE content: Diagnosis -> Context Before -> Yours | (Base) | Incoming -> Editable Result -> Context After
                         .child(
                             div()
+                                .id("cf_body_scroll")
                                 .flex_1()
                                 .min_h_0()
+                                .overflow_y_scroll()
                                 .p(px(12.0))
                                 .flex()
                                 .flex_col()
                                 .gap(px(8.0))
-                                .overflow_hidden()
+                                // Plain-English conflict diagnosis banner
+                                .child(if active_choice == ConflictBlockChoice::Unresolved {
+                                    let (bar_col, bg_col, ic_path) = match diag.kind {
+                                        oxide_core::ConflictKind::BothAddedDifferent
+                                        | oxide_core::ConflictKind::YoursDeletedIncomingChanged
+                                        | oxide_core::ConflictKind::IncomingDeletedYoursChanged => (p.mod_fg, p.mod_bg, "icons/info.svg"),
+                                        oxide_core::ConflictKind::Identical => (p.add_fg, p.add_bg, "icons/check-circle.svg"),
+                                        oxide_core::ConflictKind::BothModified => (p.accent, p.accent_bg, "icons/info.svg"),
+                                    };
+                                    div()
+                                        .id("cf_diagnosis_banner")
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .rounded(px(R_MD))
+                                        .bg(rgb(bg_col))
+                                        .border_1()
+                                        .border_color(rgb(p.border_subtle))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_stretch()
+                                        .child(div().w(px(3.0)).flex_shrink_0().bg(rgb(bar_col)))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .px(px(10.0))
+                                                .py(px(8.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(10.0))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(px(2.0))
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(6.0))
+                                                                .child(icon(ic_path, 13.0, bar_col))
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(px(FONT_XS + 0.5))
+                                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                                        .text_color(rgb(p.text_pri))
+                                                                        .child(diag.headline.clone()),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(FONT_XS))
+                                                                .text_color(rgb(p.text_sec))
+                                                                .whitespace_normal()
+                                                                .child(diag.detail.clone()),
+                                                        ),
+                                                )
+                                                .when(rec_both, |d| {
+                                                    d.child(
+                                                        div()
+                                                            .id("cf_diag_accept_both")
+                                                            .flex_shrink_0()
+                                                            .h(px(26.0))
+                                                            .px(px(10.0))
+                                                            .rounded(px(R_MD))
+                                                            .bg(rgb(p.bg_elevated))
+                                                            .border_1()
+                                                            .border_color(rgb(p.mod_fg))
+                                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(5.0))
+                                                            .cursor_pointer()
+                                                            .text_size(px(FONT_XS))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(rgb(p.mod_fg))
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.apply_conflict_choice(ConflictBlockChoice::Both, cx);
+                                                            }))
+                                                            .child(icon("icons/sparkles.svg", 11.0, p.mod_fg))
+                                                            .child("Accept Both"),
+                                                    )
+                                                }),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    let chosen_txt = match active_choice {
+                                        ConflictBlockChoice::Ours => "Resolved using Yours — check the Result preview below.",
+                                        ConflictBlockChoice::Theirs => "Resolved using Incoming — check the Result preview below.",
+                                        ConflictBlockChoice::Both => "Resolved by keeping Both sides — check the Result preview below.",
+                                        ConflictBlockChoice::Manual => "Resolved with a custom edit — check the Result preview below.",
+                                        ConflictBlockChoice::Unresolved => "",
+                                    };
+                                    div()
+                                        .id("cf_diagnosis_banner")
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .rounded(px(R_MD))
+                                        .bg(rgb(p.add_bg))
+                                        .border_1()
+                                        .border_color(rgb(p.border_subtle))
+                                        .overflow_hidden()
+                                        .flex()
+                                        .items_stretch()
+                                        .child(div().w(px(3.0)).flex_shrink_0().bg(rgb(p.add_fg)))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .px(px(10.0))
+                                                .py(px(7.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap(px(10.0))
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(6.0))
+                                                        .child(icon("icons/check-circle.svg", 13.0, p.add_fg))
+                                                        .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(chosen_txt)),
+                                                )
+                                                .when_some(next_unresolved_idx, |d, next_i| {
+                                                    d.child(
+                                                        div()
+                                                            .id("cf_jump_next_unres")
+                                                            .flex_shrink_0()
+                                                            .h(px(24.0))
+                                                            .px(px(8.0))
+                                                            .rounded(px(R_SM))
+                                                            .bg(rgb(p.bg_elevated))
+                                                            .border_1()
+                                                            .border_color(rgb(p.add_fg))
+                                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .cursor_pointer()
+                                                            .text_size(px(FONT_XS))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(rgb(p.add_fg))
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                this.conflict_active_idx = next_i;
+                                                                this.sync_result_input_from_active(cx);
+                                                                cx.notify();
+                                                            }))
+                                                            .child(format!("Next unresolved ({}/{total})", next_i + 1)),
+                                                    )
+                                                }),
+                                        )
+                                        .into_any_element()
+                                })
                                 // Context BEFORE (3 unchanged lines)
                                 .when(!ctx_b_refs.is_empty(), |d| {
                                     d.child(
                                         div()
+                                            .flex_shrink_0()
                                             .rounded(px(R_MD))
                                             .border_1()
                                             .border_color(rgb(p.border_subtle))
                                             .overflow_hidden()
-                                            .child(render_code_lines(ctx_b_refs, p.bg_panel, p.text_muted)),
+                                            .child(render_code_lines(ctx_b_refs, p.bg_panel, p.text_muted, None, p.text_muted, p.bg_panel)),
                                     )
                                 })
-                                // Side-by-side OURS | (BASE) | THEIRS
+                                // Side-by-side YOURS | (BASE) | INCOMING
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .rounded(px(R_MD))
                                         .border_1()
                                         .border_color(rgb(p.border))
                                         .overflow_hidden()
                                         .flex()
                                         .child(
-                                            div().flex_1().min_w_0().flex().flex_col()
-                                                .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(if active_choice == ConflictBlockChoice::Ours { p.add_bg } else { p.bg_panel })).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.add_fg)).child(format!("Yours ({})", blk.ours_label)))
-                                                .child(render_code_lines(ours_raw, p.bg_canvas, p.text_pri)),
+                                            div().flex_1().min_w_0().overflow_hidden().flex().flex_col()
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0)).py(px(5.0))
+                                                        .bg(rgb(if active_choice == ConflictBlockChoice::Ours { p.add_bg } else { p.bg_panel }))
+                                                        .border_b_1().border_color(rgb(p.border_subtle))
+                                                        .flex().items_center().justify_between().gap(px(6.0))
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            div().min_w_0().truncate().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.add_fg))
+                                                                .child(format!("Yours ({ours_lbl})")),
+                                                        )
+                                                        .child(
+                                                            div().flex_shrink_0().flex().items_center().gap(px(4.0))
+                                                                .when(diag.unique_ours_lines > 0 && diag.shared_lines > 0, |dd| {
+                                                                    dd.child(pill_badge(format!("{} differ", diag.unique_ours_lines), p.add_fg, p.add_bg))
+                                                                })
+                                                                .child(pill_badge(ours_line_badge, p.text_muted, p.bg_elevated)),
+                                                        ),
+                                                )
+                                                .child(if ours_raw.is_empty() {
+                                                    div().p(px(10.0)).bg(rgb(p.bg_canvas)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("(Removed on your branch)").into_any_element()
+                                                } else {
+                                                    render_code_lines(ours_raw, p.bg_canvas, p.text_pri, Some(&theirs_set), p.add_fg, p.add_bg).into_any_element()
+                                                }),
                                         )
                                         .when(show_base, |d| {
-                                            d.child(div().w(px(1.0)).bg(rgb(p.border_subtle)))
+                                            d.child(div().w(px(1.0)).flex_shrink_0().bg(rgb(p.border_subtle)))
                                                 .child(
-                                                    div().flex_1().min_w_0().flex().flex_col()
-                                                        .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(p.bg_panel)).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child(if blk.base_label.is_empty() { "BASE (no ancestor)".to_string() } else { format!("BASE ({})", blk.base_label) }))
+                                                    div().flex_1().min_w_0().overflow_hidden().flex().flex_col()
+                                                        .child(
+                                                            div()
+                                                                .px(px(8.0)).py(px(5.0))
+                                                                .bg(rgb(p.bg_panel))
+                                                                .border_b_1().border_color(rgb(p.border_subtle))
+                                                                .flex().items_center().justify_between().gap(px(6.0))
+                                                                .overflow_hidden()
+                                                                .child(
+                                                                    div().min_w_0().truncate().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg))
+                                                                        .child(if base_lbl.is_empty() { "Base (no ancestor)".to_string() } else { format!("Base ({base_lbl})") }),
+                                                                )
+                                                                .when(!base_raw.is_empty(), |dd| dd.child(pill_badge(base_line_badge, p.text_muted, p.bg_elevated))),
+                                                        )
                                                         .child(if base_raw.is_empty() {
-                                                            div().p(px(8.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("No base section available for this conflict.").into_any_element()
+                                                            div().p(px(10.0)).bg(rgb(p.bg_canvas)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("No common ancestor lines recorded for this conflict.").into_any_element()
                                                         } else {
-                                                            render_code_lines(base_raw, p.bg_canvas, p.text_sec).into_any_element()
+                                                            render_code_lines(base_raw, p.bg_canvas, p.text_sec, None, p.mod_fg, p.mod_bg).into_any_element()
                                                         }),
                                                 )
                                         })
-                                        .child(div().w(px(1.0)).bg(rgb(p.border_subtle)))
+                                        .child(div().w(px(1.0)).flex_shrink_0().bg(rgb(p.border_subtle)))
                                         .child(
-                                            div().flex_1().min_w_0().flex().flex_col()
-                                                .child(div().px(px(8.0)).py(px(4.0)).bg(rgb(if active_choice == ConflictBlockChoice::Theirs { p.accent_bg } else { p.bg_panel })).border_b_1().border_color(rgb(p.border_subtle)).text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent)).child(format!("Incoming ({})", blk.theirs_label)))
-                                                .child(render_code_lines(theirs_raw, p.bg_canvas, p.text_pri)),
+                                            div().flex_1().min_w_0().overflow_hidden().flex().flex_col()
+                                                .child(
+                                                    div()
+                                                        .px(px(8.0)).py(px(5.0))
+                                                        .bg(rgb(if active_choice == ConflictBlockChoice::Theirs { p.accent_bg } else { p.bg_panel }))
+                                                        .border_b_1().border_color(rgb(p.border_subtle))
+                                                        .flex().items_center().justify_between().gap(px(6.0))
+                                                        .overflow_hidden()
+                                                        .child(
+                                                            div().min_w_0().truncate().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent))
+                                                                .child(format!("Incoming ({theirs_lbl})")),
+                                                        )
+                                                        .child(
+                                                            div().flex_shrink_0().flex().items_center().gap(px(4.0))
+                                                                .when(diag.unique_theirs_lines > 0 && diag.shared_lines > 0, |dd| {
+                                                                    dd.child(pill_badge(format!("{} differ", diag.unique_theirs_lines), p.accent, p.accent_bg))
+                                                                })
+                                                                .child(pill_badge(theirs_line_badge, p.text_muted, p.bg_elevated)),
+                                                        ),
+                                                )
+                                                .child(if theirs_raw.is_empty() {
+                                                    div().p(px(10.0)).bg(rgb(p.bg_canvas)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("(Removed in incoming changes)").into_any_element()
+                                                } else {
+                                                    render_code_lines(theirs_raw, p.bg_canvas, p.text_pri, Some(&ours_set), p.accent, p.accent_bg).into_any_element()
+                                                }),
                                         ),
                                 )
-                                // EDITABLE RESULT PANE directly below Ours & Theirs
+                                // EDITABLE RESULT PANE directly below Yours & Incoming
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .rounded(px(R_MD))
                                         .border_1()
                                         .border_color(rgb(if active_choice == ConflictBlockChoice::Unresolved { p.border } else { p.accent }))
@@ -11313,7 +11633,7 @@ impl OxideGitApp {
                                         .flex_col()
                                         .child(
                                             div()
-                                                .px(px(8.0)).py(px(4.0))
+                                                .px(px(8.0)).py(px(5.0))
                                                 .border_b_1().border_color(rgb(p.border_subtle))
                                                 .flex().items_center().justify_between()
                                                 .child(
@@ -11322,8 +11642,8 @@ impl OxideGitApp {
                                                         .child(pill_badge(
                                                             match active_choice {
                                                                 ConflictBlockChoice::Unresolved => "Unresolved",
-                                                                ConflictBlockChoice::Ours => "Ours",
-                                                                ConflictBlockChoice::Theirs => "Theirs",
+                                                                ConflictBlockChoice::Ours => "Yours",
+                                                                ConflictBlockChoice::Theirs => "Incoming",
                                                                 ConflictBlockChoice::Both => "Both",
                                                                 ConflictBlockChoice::Manual => "Edited manually",
                                                             },
@@ -11331,9 +11651,13 @@ impl OxideGitApp {
                                                             if active_choice == ConflictBlockChoice::Unresolved { p.bg_elevated } else { p.add_bg },
                                                         )),
                                                 )
-                                                .when(self.config.ui_mode == UiMode::Advanced, |d| {
-                                                    d.child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("parsed in {:.1} ms", self.conflict_parse_ms)))
-                                                }),
+                                                .child(
+                                                    div().flex().items_center().gap(px(8.0))
+                                                        .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child("Saved only when you click Mark Resolved"))
+                                                        .when(self.config.ui_mode == UiMode::Advanced, |d| {
+                                                            d.child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("· {:.1} ms", self.conflict_parse_ms)))
+                                                        }),
+                                                ),
                                         )
                                         .child(div().p(px(6.0)).child(self.conflict_result_input.clone())),
                                 )
@@ -11341,11 +11665,12 @@ impl OxideGitApp {
                                 .when(!ctx_a_refs.is_empty(), |d| {
                                     d.child(
                                         div()
+                                            .flex_shrink_0()
                                             .rounded(px(R_MD))
                                             .border_1()
                                             .border_color(rgb(p.border_subtle))
                                             .overflow_hidden()
-                                            .child(render_code_lines(ctx_a_refs, p.bg_panel, p.text_muted)),
+                                            .child(render_code_lines(ctx_a_refs, p.bg_panel, p.text_muted, None, p.text_muted, p.bg_panel)),
                                     )
                                 }),
                         )
@@ -19700,10 +20025,11 @@ impl OxideGitApp {
             }
             Modal::ConfirmAcceptAllConflicts { path, mode, count } => {
                 let p_ok = path.clone();
-                let side_lbl = if mode == "ours" { "OURS" } else { "THEIRS" };
+                let side_lbl = if mode == "ours" { "Yours" } else { "Incoming" };
+                let conflict_word = if count == 1 { "conflict" } else { "conflicts" };
                 dialog_card(size_for_width(460.0), max_h, &p)
                     .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.mod_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Accept All {side_lbl}?"))))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Overwrite all {count} conflict(s) in '{path}' with {side_lbl} and stage it?")))
+                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Overwrite all {count} {conflict_word} in '{path}' with {side_lbl} and stage it?")))
                     .child(div().flex().justify_end().gap(px(8.0))
                         .child(secondary_btn("aa_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
                         .child(danger_btn("aa_ok", format!("Accept All {side_lbl}"), &p).on_click(cx.listener(move |this, _, _, cx| {
