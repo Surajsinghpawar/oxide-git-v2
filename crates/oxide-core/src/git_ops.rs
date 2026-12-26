@@ -1471,6 +1471,91 @@ pub fn restore_file_from_commit(repo: &Path, commit_hash: &str, path: &str) -> R
     run_git(repo, &["checkout", commit_hash, "--", path]).map(|_| ())
 }
 
+/// Removes one or more files from a commit (either by amending `HEAD` or by creating a new
+/// PR-safe commit that restores modified files from the commit's parent and untracks added ones).
+/// When `keep_in_worktree` is true, local copies on disk are preserved.
+pub fn remove_files_from_commit(
+    repo: &Path,
+    commit_hash: &str,
+    paths: &[String],
+    amend_head: bool,
+    keep_in_worktree: bool,
+) -> Result<String, String> {
+    if paths.is_empty() {
+        return Err("Select at least one file to remove.".to_string());
+    }
+    for p in paths {
+        if !crate::ai::is_safe_repo_relative_path(p) {
+            return Err(format!("Refusing unsafe file path: {p}"));
+        }
+    }
+    let head = run_git(repo, &["rev-parse", "HEAD"])?.trim().to_string();
+    let target = run_git(repo, &["rev-parse", commit_hash])?.trim().to_string();
+    if amend_head && head != target {
+        return Err(
+            "Only the latest (HEAD) commit can be amended. Use 'New commit (safe for pushed PRs)' for older commits."
+                .to_string(),
+        );
+    }
+    let parent_ref = format!("{target}^");
+    let has_parent = run_git(repo, &["cat-file", "-e", &format!("{parent_ref}^{{commit}}")]).is_ok();
+
+    for path in paths {
+        let existed_in_parent = has_parent
+            && run_git(repo, &["cat-file", "-e", &format!("{parent_ref}:{path}")]).is_ok();
+        if existed_in_parent {
+            if keep_in_worktree {
+                run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])?;
+            } else {
+                run_git(
+                    repo,
+                    &["restore", &format!("--source={parent_ref}"), "--staged", "--worktree", "--", path],
+                )?;
+            }
+        } else if keep_in_worktree {
+            let _ = run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])?;
+        } else {
+            let _ = run_git(repo, &["rm", "-f", "--ignore-unmatch", "--", path])?;
+        }
+    }
+
+    let n = paths.len();
+    let word = if n == 1 { "file" } else { "files" };
+    let short: String = target.chars().take(7).collect();
+    if amend_head {
+        // Ensure amending won't create an empty commit when every file from HEAD was removed.
+        if has_parent {
+            let remaining = run_git(repo, &["diff", "--cached", "--name-only", &parent_ref])?;
+            if remaining.trim().is_empty() {
+                return Err(
+                    "Removing all changes from HEAD would leave an empty commit. Undo the commit instead, or keep at least one file."
+                        .to_string(),
+                );
+            }
+        }
+        run_git(repo, &["commit", "--amend", "--no-edit"])?;
+        Ok(format!(
+            "Amended HEAD — removed {n} {word}{}",
+            if keep_in_worktree { " (kept in working tree)" } else { "" }
+        ))
+    } else {
+        let diff_check = run_git(repo, &["diff", "--cached", "--name-only"])?;
+        if diff_check.trim().is_empty() {
+            return Err("Those files already match the parent commit (nothing to remove).".to_string());
+        }
+        let msg = if n == 1 {
+            format!("chore: remove {} from {short}", paths[0])
+        } else {
+            format!("chore: remove {n} files from {short}")
+        };
+        run_git(repo, &["commit", "-m", &msg])?;
+        Ok(format!(
+            "Created commit removing {n} {word} from {short}{}",
+            if keep_in_worktree { " (kept in working tree)" } else { "" }
+        ))
+    }
+}
+
 /// Pickaxe history search (`git log -S <needle>`): returns full commit SHAs where `needle`
 /// was added or removed.
 pub fn search_history_pickaxe(
@@ -5906,5 +5991,71 @@ mod superpower_tests {
         assert_eq!(after_sha, local_sha);
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_files_from_commit_handles_added_modified_and_modes() {
+        let tmp = std::env::temp_dir().join(format!(
+            "oxide_rm_files_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        run_git(&tmp, &["init", "-b", "main"]).unwrap();
+        run_git(&tmp, &["config", "user.name", "Test"]).unwrap();
+        run_git(&tmp, &["config", "user.email", "t@example.com"]).unwrap();
+
+        std::fs::write(tmp.join("a.txt"), "v1\n").unwrap();
+        std::fs::write(tmp.join("b.txt"), "base\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "init"]).unwrap();
+
+        // Commit 2 modifies a.txt and adds c.txt and d.txt.
+        std::fs::write(tmp.join("a.txt"), "v2\n").unwrap();
+        std::fs::write(tmp.join("c.txt"), "added c\n").unwrap();
+        std::fs::write(tmp.join("d.txt"), "added d\n").unwrap();
+        run_git(&tmp, &["add", "."]).unwrap();
+        run_git(&tmp, &["commit", "-m", "feat: multi"]).unwrap();
+        let c2 = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+
+        // 1) Amend HEAD removing added c.txt + modified a.txt while keeping working tree files.
+        let msg = remove_files_from_commit(
+            &tmp,
+            &c2,
+            &["a.txt".to_string(), "c.txt".to_string()],
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(msg.contains("Amended HEAD"));
+        let amended_files = run_git(&tmp, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).unwrap();
+        assert_eq!(amended_files.trim(), "d.txt");
+        // Working tree copies kept intact!
+        assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "v2\n");
+        assert!(tmp.join("c.txt").exists());
+
+        // 2) Safe new commit (for pushed PRs) removing d.txt from HEAD without amending.
+        let head_before = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let msg2 = remove_files_from_commit(
+            &tmp,
+            &head_before,
+            &["d.txt".to_string()],
+            false,
+            true,
+        )
+        .unwrap();
+        assert!(msg2.contains("Created commit removing"));
+        let parent = run_git(&tmp, &["rev-parse", "HEAD^"]).unwrap().trim().to_string();
+        assert_eq!(parent, head_before);
+        assert!(tmp.join("d.txt").exists());
+
+        // 3) Rejects path traversal.
+        assert!(remove_files_from_commit(&tmp, &head_before, &["../evil.txt".to_string()], false, true).is_err());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }
