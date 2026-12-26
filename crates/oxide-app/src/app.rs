@@ -10201,6 +10201,7 @@ impl OxideGitApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(SPACE_2))
+                                    .min_w_0()
                                     .child(
                                         primary_btn(
                                             "btn_commit",
@@ -10213,6 +10214,8 @@ impl OxideGitApp {
                                             &p,
                                         )
                                         .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if !this.busy {
                                                 this.do_commit(cx);
@@ -10223,6 +10226,7 @@ impl OxideGitApp {
                                         d.child(
                                             secondary_btn("btn_commit_push", "Push", &p)
                                                 .h(px(30.0))
+                                                .flex_shrink_0()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if !this.busy {
                                                         this.do_commit_opts(true, cx);
@@ -10236,6 +10240,7 @@ impl OxideGitApp {
                                                 .id("btn_redo_commit")
                                                 .h(px(30.0))
                                                 .px(px(8.0))
+                                                .flex_shrink_0()
                                                 .rounded(px(R_MD))
                                                 .bg(rgb(p.accent_bg))
                                                 .border_1()
@@ -10261,6 +10266,7 @@ impl OxideGitApp {
                                             .id("btn_undo_commit")
                                             .h(px(30.0))
                                             .px(px(10.0))
+                                            .flex_shrink_0()
                                             .rounded(px(R_MD))
                                             .bg(rgb(p.bg_elevated))
                                             .border_1()
