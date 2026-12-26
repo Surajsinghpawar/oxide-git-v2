@@ -273,27 +273,10 @@ pub fn detect_large_staged_files(repo: &std::path::Path, paths: &[String], thres
     out
 }
 
-/// Redacts common personal access tokens, Bearer headers, and inline secrets from logs/diagnostics.
+/// Redacts common personal access tokens, JWTs, Bearer headers, basic-auth URLs, private keys, and `.env` secrets.
+/// Delegates to the single shared redactor in `oxide_core::ai`.
 pub fn redact_secrets(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for line in input.lines() {
-        let low = line.to_ascii_lowercase();
-        let redacted = if low.contains("bearer ") {
-            let idx = low.find("bearer ").unwrap();
-            format!("{}Bearer [REDACTED]", &line[..idx])
-        } else if let Some(idx) = line.find("ghp_").or_else(|| line.find("github_pat_")) {
-            let prefix = if line[idx..].starts_with("github_pat_") { "github_pat_" } else { "ghp_" };
-            format!("{}{prefix}[REDACTED]", &line[..idx])
-        } else {
-            line.to_string()
-        };
-        out.push_str(&redacted);
-        out.push('\n');
-    }
-    if !input.ends_with('\n') && out.ends_with('\n') {
-        out.pop();
-    }
-    out
+    crate::ai::redact_secrets(input).0
 }
 
 /// Extracts linked issue numbers from PR body text (`Fixes #123`, `Closes #45`, `Resolves #9`).

@@ -4396,6 +4396,7 @@ impl OxideGitApp {
     }
 
     fn show_error(&mut self, err: String) {
+        let err = oxide_core::ai::redact_secrets(&err).0;
         let auto_lock = err.to_ascii_lowercase().contains("index.lock")
             && self.modal.is_none()
             && self
@@ -6277,14 +6278,15 @@ impl OxideGitApp {
         std::thread::spawn(move || {
             match github::fetch_workflow_run_jobs_summary(&gh, tok.as_deref(), run_id) {
                 Ok((summary, _)) => {
+                    let safe_summary = oxide_core::ai::redact_secrets(&summary).0;
                     if explain_with_ai && ai_cfg.is_enabled() {
-                        let (sys, user) = oxide_core::ai::build_error_explain_prompt(&summary, &branch, "GitHub Actions CI");
+                        let (sys, user) = oxide_core::ai::build_error_explain_prompt(&safe_summary, &branch, "GitHub Actions CI");
                         let res = oxide_core::ai::invoke_ai_chat(&ai_cfg, ai_tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
                         let _ = tx.send(WorkerEvent::AiTextResult {
                             title: format!("AI CI Diagnosis — {title}"),
                             subtitle: format!("Run #{run_id}"),
                             pr_number: None,
-                            error_actions: oxide_core::ai::suggest_safe_error_actions(&summary),
+                            error_actions: oxide_core::ai::suggest_safe_error_actions(&safe_summary),
                             is_review: false,
                             result: res,
                         });
@@ -6296,7 +6298,7 @@ impl OxideGitApp {
                             error_actions: Vec::new(),
                             is_review: false,
                             result: Ok(oxide_core::AiReply {
-                                text: summary,
+                                text: safe_summary,
                                 model: "github-actions".to_string(),
                                 elapsed_ms: 0,
                                 redacted_count: 0,
@@ -6385,6 +6387,7 @@ impl OxideGitApp {
                 files.push(f.path.clone());
             }
         }
+        files.retain(|f| oxide_core::ai::is_safe_repo_relative_path(f));
         if files.len() < 2 {
             self.show_error("Need at least 2 changed files to split into commits.".to_string());
             cx.notify();
