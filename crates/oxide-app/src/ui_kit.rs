@@ -81,10 +81,11 @@ pub fn primary_btn(
         .items_center()
         .justify_center()
         .gap(px(6.0))
+        .overflow_hidden()
         .text_size(px(12.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(if enabled { 0xffffff } else { p.text_muted }))
-        .child(label.into())
+        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
 }
 
 pub fn danger_btn(
