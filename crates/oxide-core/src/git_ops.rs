@@ -1,6 +1,7 @@
 use crate::models::{
     format_full_date, format_local_date, format_relative_time, format_relative_time_at, ActiveGitOp,
-    BlameLine, BranchInfo, CommitDetail, CommitFileStat, CommitRow, ConflictBlock, ConflictFile,
+    BlameLine, BranchInfo, CommitDetail, CommitFileStat, CommitRow, ConflictBlock,
+    ConflictDiagnosis, ConflictFile, ConflictKind, ConflictRecommendation,
     DiffLine, DiffLineKind, FileDiff, FileEntry, FileStatusKind, RefBadge, RefBadgeKind,
     ReflogEntry, RemoteInfo, RepoSnapshot, RepoStatus, StashEntry, SubmoduleInfo, TagInfo,
     UndoneCommit, WorktreeInfo,
@@ -4134,6 +4135,231 @@ pub fn parse_conflict_text(path: &str, raw: &str) -> ConflictFile {
     }
 }
 
+fn is_hex_sha(s: &str) -> bool {
+    (12..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Shortens raw commit hashes in conflict marker labels (e.g. 40-char SHA -> 7 chars)
+/// while keeping branch names like `HEAD`, `main`, or `origin/feat/foo` intact.
+pub fn short_conflict_label(label: &str) -> String {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_hex_sha(trimmed) {
+        return trimmed[..7].to_string();
+    }
+    trimmed
+        .split_whitespace()
+        .map(|tok| if is_hex_sha(tok) { &tok[..7] } else { tok })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_decl_label(text: &str) -> Option<String> {
+    let prefixes = [
+        "pub(crate) async fn ",
+        "pub(crate) fn ",
+        "pub(crate) struct ",
+        "pub(crate) enum ",
+        "pub(crate) trait ",
+        "pub(crate) mod ",
+        "pub async fn ",
+        "pub fn ",
+        "async fn ",
+        "fn ",
+        "pub struct ",
+        "struct ",
+        "pub enum ",
+        "enum ",
+        "pub trait ",
+        "trait ",
+        "pub mod ",
+        "mod ",
+        "impl ",
+        "export async function ",
+        "export function ",
+        "async function ",
+        "function ",
+        "export default class ",
+        "export class ",
+        "class ",
+        "def ",
+    ];
+    for raw in text.lines() {
+        let t = raw.trim();
+        if t.is_empty() || t.starts_with("#[") || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with('@') {
+            continue;
+        }
+        for p in prefixes {
+            if let Some(rest) = t.strip_prefix(p) {
+                let ident: String = rest
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '<' || *c == '>' || *c == ':')
+                    .collect();
+                if !ident.is_empty() {
+                    let clean = ident.trim_end_matches(|c| c == '<' || c == '>' || c == ':');
+                    if !clean.is_empty() {
+                        return Some(clean.to_string());
+                    }
+                }
+            }
+        }
+        return None;
+    }
+    None
+}
+
+fn plural_lines(n: usize) -> String {
+    if n == 1 {
+        "1 line".to_string()
+    } else {
+        format!("{n} lines")
+    }
+}
+
+/// Analyzes a conflict block and returns a plain-English summary, exact line diff counts,
+/// and a suggested resolution to help users understand *what* conflicts without reading raw markers.
+pub fn diagnose_conflict_block(blk: &ConflictBlock) -> ConflictDiagnosis {
+    use std::collections::HashSet;
+
+    let ours_vec: Vec<&str> = blk.ours.lines().collect();
+    let theirs_vec: Vec<&str> = blk.theirs.lines().collect();
+    let ours_lines = ours_vec.len();
+    let theirs_lines = theirs_vec.len();
+
+    let ours_trimmed: HashSet<&str> = ours_vec
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let theirs_trimmed: HashSet<&str> = theirs_vec
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+
+    let unique_ours_lines = ours_vec
+        .iter()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !theirs_trimmed.contains(t)
+        })
+        .count();
+    let unique_theirs_lines = theirs_vec
+        .iter()
+        .filter(|l| {
+            let t = l.trim();
+            !t.is_empty() && !ours_trimmed.contains(t)
+        })
+        .count();
+    let shared_lines = ours_trimmed.intersection(&theirs_trimmed).count();
+
+    if blk.ours == blk.theirs {
+        return ConflictDiagnosis {
+            kind: ConflictKind::Identical,
+            ours_lines,
+            theirs_lines,
+            shared_lines,
+            unique_ours_lines: 0,
+            unique_theirs_lines: 0,
+            headline: "Both sides have the exact same code".to_string(),
+            detail: "Pick Accept Yours or Accept Incoming — the result will be identical.".to_string(),
+            recommendation: ConflictRecommendation::Yours,
+        };
+    }
+
+    let ours_empty = blk.ours.trim().is_empty();
+    let theirs_empty = blk.theirs.trim().is_empty();
+
+    if ours_empty && !theirs_empty {
+        return ConflictDiagnosis {
+            kind: ConflictKind::YoursDeletedIncomingChanged,
+            ours_lines,
+            theirs_lines,
+            shared_lines,
+            unique_ours_lines,
+            unique_theirs_lines,
+            headline: "Yours removed this block; Incoming kept or changed it".to_string(),
+            detail: format!(
+                "Accept Yours to leave it deleted, or Accept Incoming to keep their {}.",
+                plural_lines(theirs_lines)
+            ),
+            recommendation: ConflictRecommendation::Review,
+        };
+    }
+
+    if !ours_empty && theirs_empty {
+        return ConflictDiagnosis {
+            kind: ConflictKind::IncomingDeletedYoursChanged,
+            ours_lines,
+            theirs_lines,
+            shared_lines,
+            unique_ours_lines,
+            unique_theirs_lines,
+            headline: "Incoming removed this block; Yours kept or changed it".to_string(),
+            detail: format!(
+                "Accept Yours to keep your {}, or Accept Incoming to delete it.",
+                plural_lines(ours_lines)
+            ),
+            recommendation: ConflictRecommendation::Review,
+        };
+    }
+
+    let ours_decl = extract_decl_label(&blk.ours);
+    let theirs_decl = extract_decl_label(&blk.theirs);
+    let distinct_decls = match (&ours_decl, &theirs_decl) {
+        (Some(a), Some(b)) => a != b,
+        _ => false,
+    };
+
+    if distinct_decls || (blk.base.trim().is_empty() && shared_lines == 0 && ours_lines.min(theirs_lines) >= 2) {
+        let detail = if let (Some(a), Some(b)) = (ours_decl, theirs_decl) {
+            format!(
+                "Yours adds `{a}` ({}), Incoming adds `{b}` ({}). Click Accept Both to keep both.",
+                plural_lines(ours_lines),
+                plural_lines(theirs_lines),
+            )
+        } else {
+            format!(
+                "Yours has {}, Incoming has {}, with no matching lines between them. Click Accept Both if both should be kept.",
+                plural_lines(ours_lines),
+                plural_lines(theirs_lines),
+            )
+        };
+        return ConflictDiagnosis {
+            kind: ConflictKind::BothAddedDifferent,
+            ours_lines,
+            theirs_lines,
+            shared_lines,
+            unique_ours_lines,
+            unique_theirs_lines,
+            headline: "Both sides added different code at the same spot".to_string(),
+            detail,
+            recommendation: ConflictRecommendation::Both,
+        };
+    }
+
+    let ours_diff_phrase = if unique_ours_lines == 1 {
+        "1 line differs".to_string()
+    } else {
+        format!("{unique_ours_lines} lines differ")
+    };
+    ConflictDiagnosis {
+        kind: ConflictKind::BothModified,
+        ours_lines,
+        theirs_lines,
+        shared_lines,
+        unique_ours_lines,
+        unique_theirs_lines,
+        headline: "Both sides changed the same lines".to_string(),
+        detail: format!(
+            "{ours_diff_phrase} in Yours, {unique_theirs_lines} in Incoming, and {shared_lines} match on both sides. Highlighted lines show the differences."
+        ),
+        recommendation: ConflictRecommendation::Review,
+    }
+}
+
 /// Fetches the common ancestor (`:1:<path>`) for a conflicted file when diff3 markers aren't present.
 pub fn fetch_conflict_base_lines(repo: &Path, path: &str) -> Vec<String> {
     run_git(repo, &["show", &format!(":1:{path}")])
@@ -4292,6 +4518,72 @@ mod conflict_tests {
         }
         let cf = parse_conflict_text("src/big.rs", &raw);
         assert_eq!(cf.blocks.len(), 50);
+    }
+
+    #[test]
+    fn shortens_sha_conflict_labels() {
+        assert_eq!(
+            short_conflict_label("f6269d20479d8edd7592d3b9370d6eba896a8ca1"),
+            "f6269d2"
+        );
+        assert_eq!(
+            short_conflict_label("commit f6269d20479d8edd7592d3b9370d6eba896a8ca1"),
+            "commit f6269d2"
+        );
+        assert_eq!(short_conflict_label("HEAD"), "HEAD");
+        assert_eq!(short_conflict_label("origin/main"), "origin/main");
+        assert_eq!(short_conflict_label(""), "");
+    }
+
+    #[test]
+    fn diagnoses_distinct_added_functions_as_accept_both() {
+        let blk = ConflictBlock {
+            ours_label: "HEAD".to_string(),
+            base_label: String::new(),
+            theirs_label: "f6269d20479d8edd7592d3b9370d6eba896a8ca1".to_string(),
+            ours: "fn checkout_pr_branch_succeeds_when_already_checked_out() {\n    let tmp = std::env::temp_dir();\n    assert!(true);\n}".to_string(),
+            base: String::new(),
+            theirs: "fn hotspots_and_html_diff_export_work_on_real_repo() {\n    let tmp = std::env::temp_dir();\n    assert!(true);\n}".to_string(),
+            start_line: 10,
+            end_line: 20,
+        };
+        let d = diagnose_conflict_block(&blk);
+        assert_eq!(d.kind, ConflictKind::BothAddedDifferent);
+        assert_eq!(d.recommendation, ConflictRecommendation::Both);
+        assert!(d.detail.contains("checkout_pr_branch_succeeds_when_already_checked_out"));
+        assert!(d.detail.contains("hotspots_and_html_diff_export_work_on_real_repo"));
+        assert_eq!(d.unique_ours_lines, 1);
+        assert_eq!(d.unique_theirs_lines, 1);
+    }
+
+    #[test]
+    fn diagnoses_modified_line_and_deletions_and_identical() {
+        let mod_blk = ConflictBlock {
+            ours_label: "HEAD".to_string(),
+            base_label: String::new(),
+            theirs_label: "feat".to_string(),
+            ours: "let timeout = 30;".to_string(),
+            base: String::new(),
+            theirs: "let timeout = 60;".to_string(),
+            start_line: 0,
+            end_line: 4,
+        };
+        assert_eq!(diagnose_conflict_block(&mod_blk).kind, ConflictKind::BothModified);
+        assert_eq!(diagnose_conflict_block(&mod_blk).recommendation, ConflictRecommendation::Review);
+
+        let del_blk = ConflictBlock {
+            ours: String::new(),
+            theirs: "keep_me();\n".to_string(),
+            ..mod_blk.clone()
+        };
+        assert_eq!(diagnose_conflict_block(&del_blk).kind, ConflictKind::YoursDeletedIncomingChanged);
+
+        let same_blk = ConflictBlock {
+            ours: "let x = 1;".to_string(),
+            theirs: "let x = 1;".to_string(),
+            ..mod_blk
+        };
+        assert_eq!(diagnose_conflict_block(&same_blk).kind, ConflictKind::Identical);
     }
 
     #[test]
@@ -4617,7 +4909,9 @@ pub fn open_external_diff(repo: &Path, rel_path: &str) -> Result<(), String> {
 
 pub fn open_external_mergetool(repo: &Path, rel_path: &str) -> Result<(), String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).args(["mergetool", "-y", "--", rel_path]);
+    cmd.arg("-C")
+        .arg(repo)
+        .args(["-c", "mergetool.keepBackup=false", "mergetool", "-y", "--", rel_path]);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd.spawn().map(|_| ()).map_err(|e| format!("Failed launching git mergetool: {e}"))

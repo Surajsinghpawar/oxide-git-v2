@@ -152,6 +152,36 @@ pub struct ConflictBlock {
     pub end_line: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictKind {
+    BothAddedDifferent,
+    BothModified,
+    YoursDeletedIncomingChanged,
+    IncomingDeletedYoursChanged,
+    Identical,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictRecommendation {
+    Yours,
+    Incoming,
+    Both,
+    Review,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictDiagnosis {
+    pub kind: ConflictKind,
+    pub ours_lines: usize,
+    pub theirs_lines: usize,
+    pub shared_lines: usize,
+    pub unique_ours_lines: usize,
+    pub unique_theirs_lines: usize,
+    pub headline: String,
+    pub detail: String,
+    pub recommendation: ConflictRecommendation,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConflictFile {
     pub path: String,
