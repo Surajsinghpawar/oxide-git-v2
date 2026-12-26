@@ -291,6 +291,15 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         restart_required: false,
     },
     SettingMeta {
+        id: "ai_auto_fetch_models",
+        category: SettingsCategory::Ai,
+        label: "Auto-fetch available options",
+        description: "Automatically detect local servers, CLIs, and fetch available models when opening AI settings, switching providers, or saving a key.",
+        keywords: &["ai", "auto", "fetch", "models", "detect", "ollama", "lm studio", "cli", "refresh"],
+        config_key: None,
+        restart_required: false,
+    },
+    SettingMeta {
         id: "ai_redact_secrets",
         category: SettingsCategory::Ai,
         label: "Redact secrets before sending",

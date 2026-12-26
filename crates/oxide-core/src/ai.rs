@@ -171,6 +171,9 @@ pub struct AiConfig {
     pub base_url: String,
     pub fast_model: String,
     pub smart_model: String,
+    /// Automatically detect local servers, CLIs, and fetch available models in AI settings.
+    #[serde(default = "default_true")]
+    pub auto_fetch_models: bool,
     /// Redact common API keys, tokens, private keys, and `.env` secrets before sending.
     pub redact_secrets: bool,
     /// Optional CLI tool name for `CliBridge` (`"claude"`, `"codex"`, `"gemini"`, or `"gh"`).
@@ -181,6 +184,10 @@ pub struct AiConfig {
     pub local_only_repos: Vec<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
@@ -188,6 +195,7 @@ impl Default for AiConfig {
             base_url: String::new(),
             fast_model: String::new(),
             smart_model: String::new(),
+            auto_fetch_models: true,
             redact_secrets: true,
             cli_tool: String::new(),
             custom_style_prompt: String::new(),
@@ -1786,5 +1794,9 @@ mod tests {
             parsed,
             vec!["gemini-3.1-flash-lite", "gemini-3.5-flash", "gpt-4o-mini"]
         );
+
+        // Existing configs without auto_fetch_models default to true.
+        let legacy: AiConfig = serde_json::from_str(r#"{"provider":"Gemini"}"#).unwrap();
+        assert!(legacy.auto_fetch_models);
     }
 }
