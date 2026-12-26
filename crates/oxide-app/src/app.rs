@@ -3080,6 +3080,15 @@ impl OxideGitApp {
                                     self.self_tab_id,
                                     invalidation_for(WriteAction::MergePr),
                                 );
+                                // Silently fetch so the new remote merge/squash commit and Pull count appear automatically
+                                let fetch_repo = repo.clone();
+                                let (h, tok) = self.active_auth();
+                                let fetch_tx = self.tx.clone();
+                                std::thread::spawn(move || {
+                                    if git_ops::fetch_remote(&fetch_repo, h.as_deref(), tok.as_deref(), false).is_ok() {
+                                        let _ = fetch_tx.send(WorkerEvent::WatchEvent(WatchUpdate::RefsChange));
+                                    }
+                                });
                             }
                             if let Some(pref) = self.config.after_merge_choice.filter(|_| !is_default) {
                                 let (want_loc, want_rem) = pref.flags();
@@ -6215,7 +6224,12 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         let q = self.last_history_filter.trim().to_string();
         if q.is_empty() {
-            self.show_error("Type a symbol or string in the History filter box first, then click -S.".to_string());
+            self.push_toast(
+                ToastKind::Info,
+                "Type a symbol or string in the History filter box first, then click -S.",
+                None,
+                Vec::new(),
+            );
             return;
         }
         let tx = self.tx.clone();
