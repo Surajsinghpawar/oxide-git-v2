@@ -676,3 +676,21 @@ fn ai_03_endpoint_validator_blocks_file_ssrf_and_plaintext_cloud() {
     assert!(validate_ai_endpoint_url("http://localhost:11434/v1/chat/completions", true).is_ok());
     assert!(validate_ai_endpoint_url("http://127.0.0.1:1234/v1/chat/completions", false).is_ok());
 }
+
+#[test]
+fn race_03_watcher_normalizes_verbatim_and_case_insensitive_paths() {
+    use oxide_core::watcher::normalize_watch_rel_path;
+    let repo = Path::new(r"C:\Repos\MyApp");
+    assert_eq!(
+        normalize_watch_rel_path(repo, Path::new(r"\\?\c:\repos\myapp\src\main.rs")).as_deref(),
+        Some("src/main.rs")
+    );
+    assert_eq!(
+        normalize_watch_rel_path(repo, Path::new(r"C:\Repos\Other\src\main.rs")),
+        None
+    );
+    assert_eq!(
+        normalize_watch_rel_path(repo, Path::new(r"C:\Repos\MyApp")),
+        None
+    );
+}
