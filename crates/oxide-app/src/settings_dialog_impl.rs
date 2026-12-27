@@ -1142,17 +1142,47 @@ impl OxideGitApp {
                             p,
                         ));
 
+                        let auto_fast = self.config.ai.is_auto_model(false);
+                        let auto_smart = self.config.ai.is_auto_model(true);
                         content = content.child(settings_row(
                             "Fast model",
-                            &format!("Commit messages, PR drafts & explanations (default: {}).", prov.default_fast_model()),
+                            &if auto_fast {
+                                format!("Auto (best available) — currently {}", prov.default_fast_model())
+                            } else {
+                                format!("Commit messages, PR drafts & explanations (default: {}).", prov.default_fast_model())
+                            },
                             false,
                             None,
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .w(px(290.0))
-                                .child(div().flex_1().child(self.settings_ai_fast_model_input.clone()))
+                                .w(px(330.0))
+                                .child(
+                                    div()
+                                        .id("s_ai_fast_auto_btn")
+                                        .h(px(28.0))
+                                        .px(px(8.0))
+                                        .rounded(px(R_SM))
+                                        .bg(rgb(if auto_fast { p.accent } else { p.bg_elevated }))
+                                        .border_1()
+                                        .border_color(rgb(if auto_fast { p.accent } else { p.border_subtle }))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if auto_fast { p.text_on_accent } else { p.text_sec }))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.config.ai.fast_model.clear();
+                                            this.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value("", cx));
+                                            this.config.save();
+                                            this.settings_saved_at = Some(Instant::now());
+                                            cx.notify();
+                                        }))
+                                        .child("Auto"),
+                                )
+                                .child(div().flex_1().min_w_0().child(self.settings_ai_fast_model_input.clone()))
                                 .child(secondary_btn("s_ai_save_fast", "Apply", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.config.ai.fast_model = this.settings_ai_fast_model_input.read(cx).value().trim().to_string();
                                     this.config.save();
@@ -1166,15 +1196,43 @@ impl OxideGitApp {
 
                         content = content.child(settings_row(
                             "Smart model",
-                            &format!("Merge conflict drafting (default: {}).", prov.default_smart_model()),
+                            &if auto_smart {
+                                format!("Auto (best available) — currently {}", prov.default_smart_model())
+                            } else {
+                                format!("Merge conflict drafting (default: {}).", prov.default_smart_model())
+                            },
                             false,
                             None,
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .w(px(290.0))
-                                .child(div().flex_1().child(self.settings_ai_smart_model_input.clone()))
+                                .w(px(330.0))
+                                .child(
+                                    div()
+                                        .id("s_ai_smart_auto_btn")
+                                        .h(px(28.0))
+                                        .px(px(8.0))
+                                        .rounded(px(R_SM))
+                                        .bg(rgb(if auto_smart { p.mod_fg } else { p.bg_elevated }))
+                                        .border_1()
+                                        .border_color(rgb(if auto_smart { p.mod_fg } else { p.border_subtle }))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(if auto_smart { p.text_on_warn } else { p.text_sec }))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.config.ai.smart_model.clear();
+                                            this.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value("", cx));
+                                            this.config.save();
+                                            this.settings_saved_at = Some(Instant::now());
+                                            cx.notify();
+                                        }))
+                                        .child("Auto"),
+                                )
+                                .child(div().flex_1().min_w_0().child(self.settings_ai_smart_model_input.clone()))
                                 .child(secondary_btn("s_ai_save_smart", "Apply", p).h(px(28.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.config.ai.smart_model = this.settings_ai_smart_model_input.read(cx).value().trim().to_string();
                                     this.config.save();
@@ -1391,13 +1449,18 @@ impl OxideGitApp {
                                 })),
                         );
                     }
-                    if !self.ai_available_models.is_empty() {
+                    if prov != AiProviderKind::Off && prov != AiProviderKind::CliBridge {
                         let auto_fast = self.config.ai.is_auto_model(false);
                         let auto_smart = self.config.ai.is_auto_model(true);
                         let active_fast = self.config.ai.effective_model(false);
                         let active_smart = self.config.ai.effective_model(true);
+                        let models_empty = self.ai_available_models.is_empty();
                         content = content.child(settings_section_header(
-                            &format!("Available models ({}) — click Auto, Fast, or Smart", self.ai_available_models.len()),
+                            &if models_empty {
+                                "Available models — Auto ready (click Fetch models to load all)".to_string()
+                            } else {
+                                format!("Available models ({}) — click Auto, Fast, or Smart", self.ai_available_models.len())
+                            },
                             p,
                         ));
                         content = content.child(
@@ -1449,6 +1512,16 @@ impl OxideGitApp {
                                                 .child("Smart"),
                                         ),
                                 )
+                                .when(models_empty, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(3.0))
+                                            .text_size(px(10.5))
+                                            .text_color(rgb(p.text_muted))
+                                            .child("No model list loaded yet — click Fetch models above to browse all available models."),
+                                    )
+                                })
                                 .children(self.ai_available_models.iter().cloned().enumerate().map(|(ix, m)| {
                                     let m_fast = m.clone();
                                     let m_smart = m.clone();
