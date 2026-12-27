@@ -1570,6 +1570,14 @@ pub fn remove_files_from_commit(
             return Err(format!("Refusing unsafe file path: {p}"));
         }
     }
+    // Refuse while merge/rebase/cherry-pick/revert is in progress.
+    let op = detect_active_op(repo);
+    if op != ActiveGitOp::None {
+        return Err(format!(
+            "Finish or abort the active {:?} operation before removing files from a commit.",
+            op
+        ));
+    }
     // Never silently mix unrelated staged changes into a commit amendment or PR-safe removal commit.
     let pre_staged = run_git(repo, &["diff", "--cached", "--name-only"])?;
     if !pre_staged.trim().is_empty() {
@@ -1577,6 +1585,20 @@ pub fn remove_files_from_commit(
             "You have staged changes in the index. Commit or unstage them first before removing files from a commit."
                 .to_string(),
         );
+    }
+    // Never silently overwrite unstaged edits when deleting/reverting target files from the working tree.
+    if !keep_in_worktree {
+        let mut diff_args = vec!["diff", "--name-only", "--"];
+        for p in paths {
+            diff_args.push(p.as_str());
+        }
+        let dirty = run_git(repo, &diff_args)?;
+        if !dirty.trim().is_empty() {
+            return Err(format!(
+                "Target file(s) have unstaged local edits: {}. Commit, stash, or discard them first (or choose 'Keep files in working tree').",
+                dirty.lines().collect::<Vec<_>>().join(", ")
+            ));
+        }
     }
 
     let head = run_git(repo, &["rev-parse", "HEAD"])?.trim().to_string();
@@ -1590,62 +1612,58 @@ pub fn remove_files_from_commit(
     let parent_ref = format!("{target}^");
     let has_parent = run_git(repo, &["cat-file", "-e", &format!("{parent_ref}^{{commit}}")]).is_ok();
 
-    let mut touched_paths: Vec<&str> = Vec::with_capacity(paths.len());
-    let rollback_index = |repo: &Path, touched: &[&str]| {
+    let mut touched_paths: Vec<(&str, bool)> = Vec::with_capacity(paths.len());
+    let rollback_index = |repo: &Path, touched: &[(&str, bool)]| {
         if !touched.is_empty() {
             let mut args = vec!["reset", "-q", "HEAD", "--"];
-            args.extend_from_slice(touched);
+            for (p, _) in touched {
+                args.push(*p);
+            }
             let _ = run_git(repo, &args);
         }
     };
 
+    // Phase 1: mutate ONLY the index so any error or empty-commit refusal never destroys working-tree files.
     for path in paths {
         let existed_in_parent = has_parent
             && run_git(repo, &["cat-file", "-e", &format!("{parent_ref}:{path}")]).is_ok();
         let step_res = if existed_in_parent {
-            if keep_in_worktree {
-                run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])
-            } else {
-                run_git(
-                    repo,
-                    &["restore", &format!("--source={parent_ref}"), "--staged", "--worktree", "--", path],
-                )
-            }
-        } else if keep_in_worktree {
-            run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])
+            run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])
         } else {
-            run_git(repo, &["rm", "-f", "--ignore-unmatch", "--", path])
+            run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])
         };
         if let Err(e) = step_res {
             rollback_index(repo, &touched_paths);
             return Err(e);
         }
-        touched_paths.push(path.as_str());
+        touched_paths.push((path.as_str(), existed_in_parent));
     }
 
     let n = paths.len();
     let word = if n == 1 { "file" } else { "files" };
     let short: String = target.chars().take(7).collect();
-    if amend_head {
-        // Ensure amending won't create an empty commit when every file from HEAD was removed.
-        if has_parent {
-            let remaining = run_git(repo, &["diff", "--cached", "--name-only", &parent_ref])?;
-            if remaining.trim().is_empty() {
-                rollback_index(repo, &touched_paths);
-                return Err(
-                    "Removing all changes from HEAD would leave an empty commit. Undo the commit instead, or keep at least one file."
-                        .to_string(),
-                );
-            }
+    let result_msg = if amend_head {
+        // Ensure amending won't create an empty commit (both normal and root commits).
+        let remaining = if has_parent {
+            run_git(repo, &["diff", "--cached", "--name-only", &parent_ref])?
+        } else {
+            run_git(repo, &["ls-files", "--cached"])?
+        };
+        if remaining.trim().is_empty() {
+            rollback_index(repo, &touched_paths);
+            return Err(
+                "Removing all changes from HEAD would leave an empty commit. Undo the commit instead, or keep at least one file."
+                    .to_string(),
+            );
         }
         if let Err(e) = run_git(repo, &["commit", "--amend", "--no-edit"]) {
             rollback_index(repo, &touched_paths);
             return Err(e);
         }
-        Ok(format!(
+        format!(
             "Amended HEAD — removed {n} {word}{}",
             if keep_in_worktree { " (kept in working tree)" } else { "" }
-        ))
+        )
     } else {
         let diff_check = run_git(repo, &["diff", "--cached", "--name-only"])?;
         if diff_check.trim().is_empty() {
@@ -1661,11 +1679,26 @@ pub fn remove_files_from_commit(
             rollback_index(repo, &touched_paths);
             return Err(e);
         }
-        Ok(format!(
+        format!(
             "Created commit removing {n} {word} from {short}{}",
             if keep_in_worktree { " (kept in working tree)" } else { "" }
-        ))
+        )
+    };
+
+    // Phase 2: only AFTER the commit succeeds, sync the working tree when keep_in_worktree == false.
+    if !keep_in_worktree {
+        for (path, existed_in_parent) in &touched_paths {
+            if *existed_in_parent {
+                let _ = run_git(repo, &["restore", &format!("--source={parent_ref}"), "--worktree", "--", path]);
+            } else {
+                let full = repo.join(path);
+                if full.is_file() {
+                    let _ = std::fs::remove_file(&full);
+                }
+            }
+        }
     }
+    Ok(result_msg)
 }
 
 /// Pickaxe history search (`git log -S <needle>`): returns full commit SHAs where `needle`

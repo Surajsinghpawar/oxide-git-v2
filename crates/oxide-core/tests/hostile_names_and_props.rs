@@ -694,3 +694,32 @@ fn race_03_watcher_normalizes_verbatim_and_case_insensitive_paths() {
         None
     );
 }
+
+#[test]
+fn data_01_remove_files_preserves_worktree_on_empty_guard_and_dirty_file() {
+    let repo = TempRepo::new("rm-files-safe");
+    std::fs::write(repo.path().join("only.txt"), "v1\n").unwrap();
+    repo.git(&["add", "only.txt"]);
+    repo.git(&["commit", "-m", "only file"]);
+    let head = run_git(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+
+    // 1. Empty-commit guard must fail AND leave only.txt intact on disk!
+    assert!(git_ops::remove_files_from_commit(repo.path(), &head, &["only.txt".into()], true, false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("only.txt")).unwrap(),
+        "v1\n",
+        "DATA-01: worktree file was deleted when amend failed empty-commit guard!"
+    );
+
+    // 2. Unstaged local edits must refuse when keep_in_worktree == false.
+    std::fs::write(repo.path().join("keep.txt"), "k1\n").unwrap();
+    repo.git(&["add", "keep.txt"]);
+    repo.git(&["commit", "-m", "second"]);
+    let head2 = run_git(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    std::fs::write(repo.path().join("keep.txt"), "dirty local edit\n").unwrap();
+    assert!(git_ops::remove_files_from_commit(repo.path(), &head2, &["keep.txt".into()], true, false).is_err());
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("keep.txt")).unwrap(),
+        "dirty local edit\n"
+    );
+}
