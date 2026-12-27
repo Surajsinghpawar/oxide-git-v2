@@ -878,7 +878,7 @@ impl OxideGitApp {
                             .border_color(rgb(p.border_subtle))
                             .text_size(px(10.5))
                             .text_color(rgb(p.accent))
-                            .cursor_default()
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings_ai_show_advanced = !this.settings_ai_show_advanced;
                                 cx.notify();
@@ -933,8 +933,11 @@ impl OxideGitApp {
                                     .child(icon("icons/info.svg", 12.5, if prov == AiProviderKind::Off { p.text_muted } else { p.accent }))
                                     .child(div().flex_1().min_w_0().whitespace_normal().child(info_txt)),
                             )
-                            .when(prov == AiProviderKind::GitHubModels && !has_gh, |d| {
+                            .when(!has_gh && (prov == AiProviderKind::Off || prov == AiProviderKind::GitHubModels || (prov.needs_api_key() && !has_key)), |d| {
                                 d.child(secondary_btn("s_ai_gh_browser_login", "Sign in with Browser", p).h(px(26.0)).flex_shrink_0().on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.ai.provider = AiProviderKind::GitHubModels;
+                                    this.config.ai.base_url.clear();
+                                    this.config.save();
                                     this.do_gcm_browser_login("github.com".to_string(), this.repo_path.is_some(), false);
                                     this.settings_ai_status_msg = Some((true, "Opening GitHub browser sign-in — no API key needed.".to_string()));
                                     cx.notify();
@@ -1389,19 +1392,68 @@ impl OxideGitApp {
                         );
                     }
                     if !self.ai_available_models.is_empty() {
+                        let auto_fast = self.config.ai.is_auto_model(false);
+                        let auto_smart = self.config.ai.is_auto_model(true);
                         let active_fast = self.config.ai.effective_model(false);
                         let active_smart = self.config.ai.effective_model(true);
                         content = content.child(settings_section_header(
-                            &format!("Available models ({}) — click Fast or Smart", self.ai_available_models.len()),
+                            &format!("Available models ({}) — click Auto, Fast, or Smart", self.ai_available_models.len()),
                             p,
                         ));
                         content = content.child(
-                            div().flex().flex_wrap().gap(px(5.0))
+                            div()
+                                .id("s_ai_models_scroll")
+                                .max_h(px(176.0))
+                                .overflow_y_scroll()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .id("s_ai_mdl_auto")
+                                        .px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
+                                        .bg(rgb(if auto_fast || auto_smart { p.bg_elevated } else { p.bg_panel }))
+                                        .border_1()
+                                        .border_color(rgb(if auto_fast || auto_smart { p.accent } else { p.border_subtle }))
+                                        .flex().items_center().gap(px(5.0))
+                                        .text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent))
+                                        .child("Auto (best available)")
+                                        .child(
+                                            div().id("s_ai_auto_f").px(px(4.0)).rounded(px(2.0))
+                                                .bg(rgb(if auto_fast { p.accent } else { p.accent_bg }))
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(if auto_fast { p.text_on_accent } else { p.accent }))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.config.ai.fast_model.clear();
+                                                    this.settings_ai_fast_model_input.update(cx, |i, cx| i.set_value("", cx));
+                                                    this.config.save();
+                                                    this.settings_saved_at = Some(Instant::now());
+                                                    cx.notify();
+                                                }))
+                                                .child("Fast"),
+                                        )
+                                        .child(
+                                            div().id("s_ai_auto_s").px(px(4.0)).rounded(px(2.0))
+                                                .bg(rgb(if auto_smart { p.mod_fg } else { p.mod_bg }))
+                                                .text_size(px(9.5))
+                                                .text_color(rgb(if auto_smart { p.text_on_warn } else { p.mod_fg }))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.config.ai.smart_model.clear();
+                                                    this.settings_ai_smart_model_input.update(cx, |i, cx| i.set_value("", cx));
+                                                    this.config.save();
+                                                    this.settings_saved_at = Some(Instant::now());
+                                                    cx.notify();
+                                                }))
+                                                .child("Smart"),
+                                        ),
+                                )
                                 .children(self.ai_available_models.iter().cloned().enumerate().map(|(ix, m)| {
                                     let m_fast = m.clone();
                                     let m_smart = m.clone();
-                                    let is_fast = m == active_fast;
-                                    let is_smart = m == active_smart;
+                                    let is_fast = !auto_fast && m == active_fast;
+                                    let is_smart = !auto_smart && m == active_smart;
                                     div().id(("s_ai_mdl", ix)).px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
                                         .bg(rgb(if is_fast || is_smart { p.bg_elevated } else { p.bg_panel }))
                                         .border_1()
@@ -1413,7 +1465,7 @@ impl OxideGitApp {
                                             .bg(rgb(if is_fast { p.accent } else { p.accent_bg }))
                                             .text_size(px(9.5))
                                             .text_color(rgb(if is_fast { p.text_on_accent } else { p.accent }))
-                                            .cursor_default()
+                                            .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let v = m_fast.clone();
                                                 this.config.ai.fast_model = v.clone();
@@ -1427,7 +1479,7 @@ impl OxideGitApp {
                                             .bg(rgb(if is_smart { p.mod_fg } else { p.mod_bg }))
                                             .text_size(px(9.5))
                                             .text_color(rgb(if is_smart { p.text_on_warn } else { p.mod_fg }))
-                                            .cursor_default()
+                                            .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let v = m_smart.clone();
                                                 this.config.ai.smart_model = v.clone();

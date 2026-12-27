@@ -346,13 +346,22 @@ impl AiConfig {
         } else {
             self.fast_model.trim()
         };
-        if !chosen.is_empty() {
+        if !chosen.is_empty() && !chosen.eq_ignore_ascii_case("auto") {
             chosen.to_string()
         } else if smart {
             self.provider.default_smart_model().to_string()
         } else {
             self.provider.default_fast_model().to_string()
         }
+    }
+
+    pub fn is_auto_model(&self, smart: bool) -> bool {
+        let chosen = if smart {
+            self.smart_model.trim()
+        } else {
+            self.fast_model.trim()
+        };
+        chosen.is_empty() || chosen.eq_ignore_ascii_case("auto")
     }
 
     pub fn is_repo_cloud_blocked(&self, repo_key: &str) -> bool {
@@ -1340,7 +1349,7 @@ pub fn fetch_available_models(cfg: &AiConfig, auth_token: Option<&str>) -> Resul
     };
     models.sort();
     models.dedup();
-    models.truncate(40);
+    models.truncate(200);
     if models.is_empty() {
         Err("No models returned by endpoint.".to_string())
     } else {
@@ -2621,5 +2630,23 @@ mod tests {
             let (sum, _body) = parse_commit_suggestion(fake_reply);
             assert!(!sum.is_empty() && sum.len() <= 72, "subject invalid for {branch}: {sum}");
         }
+    }
+
+    #[test]
+    fn auto_model_selects_best_default_and_handles_explicit_auto_keyword() {
+        let mut cfg = AiConfig {
+            provider: AiProviderKind::Gemini,
+            fast_model: "auto".to_string(),
+            smart_model: "AUTO".to_string(),
+            ..AiConfig::default()
+        };
+        assert!(cfg.is_auto_model(false));
+        assert!(cfg.is_auto_model(true));
+        assert_eq!(cfg.effective_model(false), AiProviderKind::Gemini.default_fast_model());
+        assert_eq!(cfg.effective_model(true), AiProviderKind::Gemini.default_smart_model());
+
+        cfg.fast_model = "gemini-3-flash-preview".to_string();
+        assert!(!cfg.is_auto_model(false));
+        assert_eq!(cfg.effective_model(false), "gemini-3-flash-preview");
     }
 }
