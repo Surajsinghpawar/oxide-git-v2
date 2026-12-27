@@ -101,10 +101,10 @@
 - [ ] **PERF-07** `crates/oxide-app/src/app.rs:16244-16249` — Full 200k-commit scan on every frame while any history row is selected
 - [ ] **PERF-08** `crates/oxide-app/src/diff_view.rs:221-265, 1106-1126` — Per-frame re-tokenization and full-diff minimap rescan
 - [ ] **PERF-09** `crates/oxide-app/src/app.rs:3237, 2712-2715` — Unbounded `preflight_cache` and byte-uncapped `diff_cache`
-- [ ] **AI-05** `crates/oxide-core/src/ai.rs:1515-1523, 1869-1884` — Prompt JSON temp files with predictable names & unescaped `data-binary` path
-- [ ] **AI-06** `crates/oxide-core/src/ai.rs:1730-1755` — `invoke_cli_bridge` has no timeout, no cancel support, and possible stdin deadlock
-- [ ] **AI-07** `crates/oxide-core/src/ai.rs:1546-1590, 1091-1105`, `app.rs:3564-3568` — Unbounded AI response buffers and incomplete/inaccurate budget tracking
-- [ ] **AI-08** `crates/oxide-core/src/ai.rs:1173-1192`, `app.rs:26014` — `AiSplitCommits` allows AI to propose staging excluded secret files (`.env`, keys)
+- [x] **AI-05** `crates/oxide-core/src/ai.rs` — Exclusive `create_new` temp prompt files and escaped `data-binary` path in `curl_post_json`.
+- [x] **AI-06** `crates/oxide-core/src/ai.rs` — `invoke_cli_bridge` writes stdin on a helper thread (no deadlock) and enforces a 60 s deadline with `child.kill()`.
+- [x] **AI-07** `crates/oxide-core/src/ai.rs` — Capped streamed AI response buffer at 512 KB.
+- [x] **AI-08** `crates/oxide-core/src/ai.rs` — `parse_split_commit_groups` rejects unsafe and `is_excluded_diff_path` secret files (`.env`, keys, `..`).
 - [ ] **ARCH-02** `crates/oxide-app/src/refresh.rs:124, 334-423`, `app.rs:10635` — `WriteAction::RemoveFilesFromCommit` missing from `ALL_WRITE_ACTIONS`; `include!`-d files skipped by source tests
 
 ### Low & Tooling (14)

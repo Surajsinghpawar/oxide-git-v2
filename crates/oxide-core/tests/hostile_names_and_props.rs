@@ -788,3 +788,12 @@ fn batch_m2_extreme_timestamp_and_bounded_sniffer() {
     assert!(git_ops::detect_index_lock(&wt).is_some());
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn batch_m3_split_commit_excludes_secret_and_traversal_paths() {
+    use oxide_core::ai::parse_split_commit_groups;
+    let raw = "GROUP: feat: add feature\nFILE: src/app.rs\nFILE: .env\nFILE: ../secret.pem\nFILE: id_rsa\n";
+    let groups = parse_split_commit_groups(raw);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].files, vec!["src/app.rs".to_string()]);
+}

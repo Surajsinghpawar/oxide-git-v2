@@ -1279,7 +1279,8 @@ pub fn parse_split_commit_groups(raw: &str) -> Vec<CommitGroup> {
             }
         } else if let Some(fp) = t.strip_prefix("FILE:") {
             let f = fp.trim().trim_matches('`').to_string();
-            if !f.is_empty() {
+            // AI-08: never accept unsafe or excluded secret paths (e.g. .env, keys) in split commit proposals.
+            if !f.is_empty() && is_safe_repo_relative_path(&f) && !is_excluded_diff_path(&f) {
                 if let Some(last) = groups.last_mut() {
                     last.files.push(f);
                 }
@@ -1752,9 +1753,12 @@ fn invoke_ai_chat_streaming_single(
                         .and_then(|d| d.get("content"))
                         .and_then(|s| s.as_str())
                     {
-                        full_text.push_str(delta);
-                        if let Some(cb) = on_chunk.as_mut() {
-                            cb(delta);
+                        // AI-07: cap streamed AI response buffer at 512 KB to avoid OOM.
+                        if full_text.len() + delta.len() <= 512 * 1024 {
+                            full_text.push_str(delta);
+                            if let Some(cb) = on_chunk.as_mut() {
+                                cb(delta);
+                            }
                         }
                     } else if let Some(msg) = v.get("error").and_then(|e| e.get("message")).and_then(|m| m.as_str()) {
                         let _ = child.kill();
@@ -1943,12 +1947,31 @@ fn invoke_cli_bridge(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("Failed launching '{tool}': {e}"))?;
+    // AI-06: write stdin on a helper thread (avoids pipe deadlock) and enforce a 60s timeout.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(combined.as_bytes());
+        let bytes = combined.into_bytes();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&bytes);
+        });
+    }
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("CLI '{tool}' timed out after 60 seconds and was terminated."));
+            }
+            Err(e) => return Err(format!("Failed waiting for '{tool}': {e}")),
+        }
     }
     let out = child
         .wait_with_output()
-        .map_err(|e| format!("Failed waiting for '{tool}': {e}"))?;
+        .map_err(|e| format!("Failed reading output from '{tool}': {e}"))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         return Err(if err.is_empty() {
@@ -2122,11 +2145,18 @@ fn curl_post_json(
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    std::fs::write(&tmp_body, json_body).map_err(|e| e.to_string())?;
+    // AI-05: create temp file exclusively and escape its path in curl --config.
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_body)
+        .map_err(|e| e.to_string())?;
+    f.write_all(json_body.as_bytes()).map_err(|e| e.to_string())?;
+    drop(f);
     let _body_guard = TempFileGuard(tmp_body.clone());
     cfg.push_str(&format!(
         "data-binary = \"@{}\"\n",
-        tmp_body.to_string_lossy().replace('\\', "/")
+        escape_curl_val(&tmp_body.to_string_lossy().replace('\\', "/"))
     ));
 
     let mut cmd = Command::new(curl_bin);
