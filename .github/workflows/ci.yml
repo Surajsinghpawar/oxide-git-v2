@@ -7,7 +7,29 @@ on:
     branches: [main]
 
 jobs:
+  fmt:
+    name: Format check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+
+  clippy:
+    name: Clippy
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --all-targets -- -W clippy::all
+
   test:
+    name: Tests
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,5 +43,39 @@ jobs:
         run: cargo test -p oxide-core --lib
       - name: Integration tests (repo_suite)
         run: cargo test -p oxide-core --test repo_suite
+      - name: Hostile names & parser property tests
+        run: cargo test -p oxide-core --test hostile_names_and_props
       - name: Unit tests (oxide-app)
         run: cargo test -p oxide-app
+
+  audit:
+    name: Security audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  deny:
+    name: Supply chain (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  bench:
+    name: Benchmark check
+    runs-on: windows-latest
+    # Currently 3 synthetic budgets are tracked as over-budget; keep visible without blocking unrelated PRs
+    # until Phase 14 perf items land.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Configure git identity
+        run: |
+          git config --global user.name "CI Bot"
+          git config --global user.email "ci@example.com"
+      - run: cargo run --release -p oxide-core --example bench_v1 -- --check

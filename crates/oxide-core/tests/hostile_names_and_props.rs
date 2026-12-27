@@ -1,0 +1,442 @@
+//! Real-repository hostile-name tests, PowerShell quoting checks, and deterministic
+//! property tests for `oxide-core` parsers (added during Phase 14 code review gap closure).
+//!
+//! Tests that assert *safe* behavior for currently-known unpatched findings are marked
+//! `#[ignore = "Known finding <ID> — awaiting approval to fix"]` so they can be executed
+//! explicitly via `cargo test -p oxide-core --test hostile_names_and_props -- --ignored`
+//! without altering application code before approval.
+
+use oxide_core::ai::{is_safe_repo_relative_path, redact_secrets};
+use oxide_core::git_ops::{
+    self, parse_conflict_text, parse_status_porcelain_v2_z, parse_unified_diff, run_git,
+};
+use oxide_core::github::{normalize_host, parse_github_remote};
+use oxide_core::highlight::{tokenize_line, Lang};
+use oxide_core::models::{FileEntry, FileStatusKind};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+struct TempRepo(PathBuf);
+
+impl TempRepo {
+    fn new(label: &str) -> Self {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "oxide-hostile-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let r = Self(dir);
+        r.git(&["init", "-b", "main"]);
+        r.git(&["config", "user.name", "Test"]);
+        r.git(&["config", "user.email", "test@example.com"]);
+        std::fs::write(r.0.join("README.md"), "init\n").unwrap();
+        r.git(&["add", "README.md"]);
+        r.git(&["commit", "-m", "initial commit"]);
+        r
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .expect("git executable available");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Deterministic xorshift64 PRNG so property tests need zero extra crates.
+struct Rng(u64);
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    fn range(&mut self, max: usize) -> usize {
+        if max == 0 {
+            0
+        } else {
+            (self.next_u64() as usize) % max
+        }
+    }
+    fn byte(&mut self) -> u8 {
+        (self.next_u64() & 0xff) as u8
+    }
+}
+
+#[test]
+fn hostile_filenames_stage_unstage_status_and_blame() {
+    let repo = TempRepo::new("files");
+    // Subset legal on both Windows NTFS and POSIX:
+    // leading `-`, spaces, single quote, backtick, `$()`, `;`, `&`, `%`, `^`, Unicode.
+    let names = [
+        "-dash-file.txt",
+        "--help.txt",
+        "file with spaces.txt",
+        "it's-a-quote.txt",
+        "tick`echo`.txt",
+        "$(whoami).txt",
+        "semi;amp&pct%caret^.txt",
+        "café-日本語-🦀.txt",
+    ];
+    for name in &names {
+        let p = repo.path().join(name);
+        std::fs::write(&p, format!("hello from {name}\nsecond line\n")).unwrap();
+    }
+
+    // Status must report every hostile filename cleanly without losing or mangling it.
+    let st = git_ops::fetch_status_full(repo.path()).expect("fetch_status_full");
+    for name in &names {
+        assert!(
+            st.unstaged.iter().any(|e| e.path == *name),
+            "missing unstaged entry for hostile filename: {name:?}; got: {:?}",
+            st.unstaged.iter().map(|e| &e.path).collect::<Vec<_>>()
+        );
+    }
+
+    // Stage -> commit -> modify -> blame each hostile filename.
+    for name in &names {
+        git_ops::stage_file(repo.path(), name)
+            .unwrap_or_else(|e| panic!("stage_file({name:?}) failed: {e}"));
+    }
+    let st_staged = git_ops::fetch_status_full(repo.path()).expect("status after stage");
+    for name in &names {
+        assert!(
+            st_staged.staged.iter().any(|e| e.path == *name),
+            "missing staged entry for {name:?}"
+        );
+    }
+
+    // Unstage one leading-dash file and re-stage to verify `--` handling.
+    git_ops::unstage_file(repo.path(), "-dash-file.txt").expect("unstage -dash-file.txt");
+    git_ops::stage_file(repo.path(), "-dash-file.txt").expect("re-stage -dash-file.txt");
+
+    repo.git(&["commit", "-m", "add hostile filenames"]);
+
+    for name in &names {
+        let blame = git_ops::fetch_blame(repo.path(), name)
+            .unwrap_or_else(|e| panic!("fetch_blame({name:?}) failed: {e}"));
+        assert_eq!(blame.len(), 2, "expected 2 blame lines for {name:?}");
+        assert!(blame[0].content.contains("hello from"));
+    }
+
+    // Modify and discard via oxide-core without touching neighboring files.
+    std::fs::write(repo.path().join("-dash-file.txt"), "dirty\n").unwrap();
+    git_ops::discard_file(
+        repo.path(),
+        &FileEntry {
+            path: "-dash-file.txt".to_string(),
+            status: FileStatusKind::Modified,
+            staged: false,
+        },
+    )
+    .expect("discard -dash-file.txt");
+    let restored = std::fs::read_to_string(repo.path().join("-dash-file.txt")).unwrap();
+    assert!(restored.starts_with("hello from -dash-file.txt"));
+}
+
+#[test]
+fn hostile_branch_tag_and_remote_names_behavior() {
+    let repo = TempRepo::new("refs");
+
+    // Valid Unicode branch works end-to-end.
+    let unicode_br = "feat/café-日本語";
+    git_ops::create_branch(repo.path(), unicode_br).expect("create unicode branch");
+    let branches = git_ops::fetch_branches(repo.path());
+    assert!(branches.iter().any(|b| b.name == unicode_br));
+
+    // Git itself rejects spaces / newlines / trailing dots / leading `-` in branch & tag names.
+    for bad in ["-bad", "--all", "bad branch", "bad\nname", "bad..name"] {
+        assert!(
+            git_ops::create_branch(repo.path(), bad).is_err(),
+            "expected create_branch({bad:?}) to fail"
+        );
+        assert!(
+            git_ops::create_tag(repo.path(), bad, "HEAD").is_err(),
+            "expected create_tag({bad:?}) to fail"
+        );
+    }
+
+    // Valid remote with spaces/quotes is rejected or safely stored without executing anything.
+    let marker = std::env::temp_dir().join(format!("oxide-marker-ref-{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let _ = git_ops::set_remote(repo.path(), "-origin", "https://example.com/a/b.git");
+    let _ = git_ops::set_remote(
+        repo.path(),
+        "safe",
+        &format!("https://example.com/a.git&echo>\"{}\"", marker.display()),
+    );
+    assert!(
+        !marker.exists(),
+        "command execution occurred while setting remote!"
+    );
+    let _ = std::fs::remove_file(&marker);
+}
+
+#[test]
+fn safe_repo_path_validator_blocks_classic_traversal() {
+    for bad in [
+        "../secret.txt",
+        "a/../../b",
+        "/etc/passwd",
+        "C:\\Windows\\System32\\cmd.exe",
+        ".git/config",
+        ".git/hooks/pre-commit",
+    ] {
+        assert!(
+            !is_safe_repo_relative_path(bad),
+            "expected {bad:?} to be rejected"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Known finding SEC-08: is_safe_repo_relative_path is case-sensitive and misses Windows reserved names / trailing dots"]
+fn safe_repo_path_validator_blocks_windows_edge_cases() {
+    for bad in [
+        ".GIT/config",
+        ".Git/hooks/pre-commit",
+        "CON",
+        "NUL",
+        "COM1.txt",
+        "trailing-dot.",
+        "trailing-space ",
+    ] {
+        assert!(
+            !is_safe_repo_relative_path(bad),
+            "expected {bad:?} to be rejected on Windows"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Known finding SEC-09: clone_repo_opts_full does not validate leading '-' or ext:: URLs or pass '--'"]
+fn clone_rejects_argument_injection_and_ext_urls() {
+    let tmp = std::env::temp_dir().join(format!("oxide-clone-inj-{}", std::process::id()));
+    let marker = tmp.join("pwned.txt");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dest = tmp.join("dest");
+
+    let evil = format!("ext::sh -c 'echo pwn > {}'", marker.display());
+    let res = git_ops::clone_repo_opts_full(
+        &evil,
+        &tmp,
+        "dest",
+        None,
+        false,
+        false,
+        None,
+        None,
+    );
+    let _ = &dest;
+    let pwned = marker.exists();
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(!pwned, "ext:: URL executed code during clone!");
+    assert!(res.is_err(), "expected ext:: URL to be rejected");
+}
+
+#[test]
+#[ignore = "Known finding SEC-02 / SEC-07: PowerShell AST shows U+2019 smart quote breaks out of single-quoted string"]
+fn powershell_escaping_blocks_unicode_smart_quote_breakout() {
+    #[cfg(target_os = "windows")]
+    {
+        // Mirrors the exact interpolation in git_ops::open_in_terminal (L5045)
+        // and git_ops::send_windows_toast (L5350).
+        let rsq = '\u{2019}';
+        let lsq = '\u{2018}';
+        let evil_path = format!(r"C:\repos\test{rsq}; Write-Output PWNED; {lsq}");
+        let ps_cmd = format!("Set-Location '{}'", evil_path);
+        let check = format!(
+            "$t=$null;$e=$null;$a=[System.Management.Automation.Language.Parser]::ParseInput(@'\n{ps_cmd}\n'@,[ref]$t,[ref]$e);($a.FindAll({{param($n) $n -is [System.Management.Automation.Language.CommandAst]}},$true)|ForEach-Object{{$_.GetCommandName()}}) -join ','"
+        );
+        let out = Command::new("pwsh")
+            .args(["-NoProfile", "-Command", &check])
+            .output()
+            .expect("pwsh available");
+        let cmds = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(cmds, "Set-Location", "injected command parsed: {cmds}");
+    }
+}
+
+#[test]
+#[ignore = "Known finding AI-01: redact_secrets misses JSON quoted keys like \"password\": \"...\""]
+fn redact_secrets_catches_json_quoted_keys_and_multi_bearer() {
+    let sample = r#"+"password": "supersecretvalue123""#;
+    let (out, n) = redact_secrets(sample);
+    assert!(n >= 1 && !out.contains("supersecretvalue123"), "leaked: {out}");
+
+    let multi = "Authorization: Bearer tok_first_12345 and Bearer tok_second_67890";
+    let (out2, n2) = redact_secrets(multi);
+    assert!(
+        n2 >= 2 && !out2.contains("tok_first_12345") && !out2.contains("tok_second_67890"),
+        "leaked 2nd bearer: {out2}"
+    );
+}
+
+#[test]
+#[ignore = "Known finding CORR-01: highlight::tokenize_line panics on escaped multi-byte UTF-8 char"]
+fn tokenize_line_handles_escaped_multibyte_utf8() {
+    let sample = r#"let s = "\é"; let x = 1;"#;
+    let spans = tokenize_line(sample, Lang::Rust);
+    assert!(!spans.is_empty());
+}
+
+#[test]
+fn property_status_porcelain_v2_z_never_panics_on_arbitrary_bytes() {
+    let mut rng = Rng::new(0x5EED_0001);
+    let alphabet: &[u8] = b"12?u \t\0\n\r/.-aAbBcC\x80\xff\xfe\"'\\";
+    for _ in 0..500 {
+        let len = rng.range(240);
+        let mut buf = Vec::with_capacity(len);
+        for _ in 0..len {
+            if rng.range(5) == 0 {
+                buf.push(rng.byte());
+            } else {
+                buf.push(alphabet[rng.range(alphabet.len())]);
+            }
+        }
+        let st = parse_status_porcelain_v2_z(&buf);
+        // Basic structural invariant: branch is never empty only when present; no NaN/crash.
+        let _ = st.staged.len() + st.unstaged.len();
+    }
+    // Real-sample rename + non-UTF-8 + spaces check.
+    let sample = b"# branch.head main\02 R. N... 100644 100644 100644 aaa bbb R100 new name.txt\0old name.txt\0? untracked \xff.txt\0";
+    let st = parse_status_porcelain_v2_z(sample);
+    assert_eq!(st.branch, "main");
+    assert_eq!(st.staged.len(), 1);
+    assert_eq!(st.staged[0].path, "new name.txt");
+    assert_eq!(st.staged[0].status, FileStatusKind::Renamed);
+    assert_eq!(st.unstaged.len(), 1);
+}
+
+#[test]
+fn property_unified_diff_parser_never_panics_and_preserves_counts() {
+    let mut rng = Rng::new(0x5EED_0002);
+    let lines = [
+        "diff --git a/x b/x",
+        "@@ -1,3 +1,4 @@ fn main()",
+        "@@ bad header @@",
+        "+added line café 🦀",
+        "-removed line",
+        " context line",
+        "\\ No newline at end of file",
+        "+++ b/x",
+        "--- a/x",
+        "Binary files a/x and b/x differ",
+        "",
+    ];
+    for _ in 0..400 {
+        let count = rng.range(40);
+        let mut raw = String::new();
+        let mut expected_add = 0usize;
+        let mut expected_del = 0usize;
+        for _ in 0..count {
+            let l = lines[rng.range(lines.len())];
+            raw.push_str(l);
+            if rng.range(3) == 0 {
+                raw.push_str("\r\n");
+            } else {
+                raw.push('\n');
+            }
+            if l.starts_with('+') && !l.starts_with("+++") {
+                expected_add += 1;
+            }
+            if l.starts_with('-') && !l.starts_with("---") {
+                expected_del += 1;
+            }
+        }
+        let d = parse_unified_diff("x.rs", &raw, "prop", 0.0);
+        assert_eq!(d.additions, expected_add);
+        assert_eq!(d.deletions, expected_del);
+    }
+    // Very long single line must not panic or hang.
+    let huge = format!("@@ -1,1 +1,1 @@\n+{}\n", "a".repeat(200_000));
+    let d = parse_unified_diff("huge.txt", &huge, "prop", 0.0);
+    assert_eq!(d.additions, 1);
+}
+
+#[test]
+fn property_conflict_parser_never_panics() {
+    let mut rng = Rng::new(0x5EED_0003);
+    let pieces = [
+        "<<<<<<< HEAD\n",
+        "||||||| base\n",
+        "=======\n",
+        ">>>>>>> feat\n",
+        "<<<<<<< HEAD\r\n",
+        "=======\r\n",
+        ">>>>>>> other\r\n",
+        "normal line café\n",
+        "line with === inside\n",
+    ];
+    for _ in 0..400 {
+        let n = rng.range(30);
+        let mut raw = String::new();
+        for _ in 0..n {
+            raw.push_str(pieces[rng.range(pieces.len())]);
+        }
+        let cf = parse_conflict_text("conflict.rs", &raw);
+        let _ = cf.blocks.len();
+    }
+}
+
+#[test]
+fn property_log_blame_and_url_parsers_handle_odd_inputs() {
+    let repo = TempRepo::new("prop-log-blame");
+    let fname = "odd café.txt";
+    std::fs::write(repo.path().join(fname), "one\r\ntwo\r\nthree\r\n").unwrap();
+    repo.git(&["add", "--", fname]);
+    repo.git(&["commit", "-m", "feat: café\n\nbody line"]);
+
+    let blame = git_ops::fetch_blame(repo.path(), fname).expect("blame");
+    assert_eq!(blame.len(), 3);
+
+    // Log sanity via run_git --format with odd commit message.
+    let log_out = run_git(repo.path(), &["log", "-n", "1", "--format=%H%x00%s"]).expect("log");
+    let (sha, subj) = log_out.trim_end().split_once('\0').unwrap();
+    assert_eq!(sha.len(), 40);
+    assert_eq!(subj, "feat: café");
+
+    // URL / host parsers must never panic on weird inputs.
+    let mut rng = Rng::new(0x5EED_0004);
+    let chars = ":/@.?#[]!$&'()*+,;=-_~%abcXYZ012 \r\n\t";
+    let cb = chars.as_bytes();
+    for _ in 0..500 {
+        let len = rng.range(80);
+        let mut s = String::with_capacity(len);
+        for _ in 0..len {
+            s.push(cb[rng.range(cb.len())] as char);
+        }
+        let _ = normalize_host(&s);
+        let _ = parse_github_remote(&s);
+    }
+}

@@ -43,3 +43,88 @@
 - [x] **6.4 Commit message quality regression suite** (`commit_message_quality_regression_suite` — 5 diffs).
 - [x] **6.5 Policy, consent, budget & ToS test** (`org_policy_budget_consent_and_tos_flags`).
 - [x] **6.6 CLI Bridge lockdown & path traversal tests** (`cli_bridge_is_locked_down_and_blocks_gh_arg_injection`, `excludes_sensitive_binary_and_build_paths_and_blocks_traversal`).
+
+---
+
+## Phase 14: Code review findings (status: not started)
+
+> Full read-only code review of `oxide-core` and `oxide-app` (awaiting approval before code changes). Note: shares the "Phase 14" label with "AI hardening" above as requested.
+
+### Critical (5)
+- [ ] **SEC-01** `crates/oxide-core/src/git_ops.rs:5011-5019` — `open_url` passes unvalidated URLs to `cmd.exe /C start` (command injection / arbitrary protocol launch)
+- [ ] **SEC-02** `crates/oxide-core/src/git_ops.rs:5045-5049` — `open_in_terminal` interpolates repo path into `cmd /C start powershell -Command "Set-Location '...'"` (verified via PowerShell AST: U+2019 smart quote produces `Set-Location,Write-Output` with 0 parse errors; reachable from cloned repo folder path)
+- [ ] **SEC-03** `crates/oxide-core/src/git_ops.rs:1238-1244, 1262-1266` — `open_in_editor` / `open_in_editor_at_line` invoke `cmd.exe /C` with untrusted repo filenames
+- [ ] **SEC-04** `crates/oxide-core/src/git_ops.rs:4948, 5155-5157` — `clone_repo_opts_full` and `submodule_add` omit URL validation, `protocol.allow`, and `--` (note: modern Git blocks `ext::` by default, verified by test; still needed for leading-`-` defense-in-depth)
+- [ ] **PERF-01** `crates/oxide-app/src/app.rs:25738-25745` — `Modal::BranchDiff` spawns 2 synchronous `git` subprocesses inside `render_modal()` on every frame
+
+### High (21)
+- [ ] **DATA-01** `crates/oxide-core/src/git_ops.rs:1513-1558` — `remove_files_from_commit` partial failure / empty-commit guard leaves overwritten/deleted worktree files unrestored; skips unstaged-edit, active-op, and root-commit checks
+- [ ] **DATA-02** `crates/oxide-core/src/git_ops.rs:4140-4150` — `stash_rename` drops stash before `stash store` (non-atomic data loss window)
+- [ ] **DATA-03** `crates/oxide-app/src/app.rs:15179-15198, 22322-22331, 25154-25160` — Bulk stash drop, bulk tag delete, and `branch -f` force-reset execute with zero confirmation modal
+- [ ] **SEC-05** `crates/oxide-core/src/github.rs:981-984, 1005-1008, 1205-1214` — Unescaped GraphQL string interpolation for `node_id`/`thread_id` (plus `/api/graphql` host bug on `*.ghe.com`)
+- [ ] **SEC-06** `crates/oxide-core/src/git_ops.rs:38-49, 856-858, 949, 1804, 3215, 3250, 3611, 5220, 5330` — Untrusted `.git/config` execution (`core.fsmonitor`, `diff.external`, `textconv`)
+- [ ] **SEC-07** `crates/oxide-core/src/git_ops.rs:5350-5363` — `send_windows_toast` vulnerable to PowerShell Unicode smart-quote (`’`) injection in AST (latent: both current callers at `app.rs:4032, 4047` only pass numeric counts, so not currently reachable from a cloned repo)
+- [ ] **SEC-08** `crates/oxide-core/src/ai.rs:890-901`, `git_ops.rs:1349-1354, 1389-1392, 2608-2635, 4132-4137, 4647, 4668`, `service.rs:205-233` — Missing path traversal / symlink / case-insensitive `.GIT` checks on direct FS ops
+- [ ] **SEC-09** `crates/oxide-core/src/git_ops.rs:1148-1169, 1463, 2810, 3883-3987, 4152, 4224, 4234, 4287, 4303, 4965, 5175, 5375`, `accounts.rs:270-280` — Missing `--` and leading-`-` validation on Git refs/tags/branches/paths and `gh auth token`
+- [ ] **SEC-10** `crates/oxide-core/src/accounts.rs:183-185` — Newline injection into `git credential fill` stdin (`normalize_host` / `username`)
+- [ ] **SEC-11** `crates/oxide-app/src/main.rs:38-75` — Unauthenticated, unbounded-read single-instance TCP IPC allowing UNC path NTLM probing
+- [ ] **RACE-01** `crates/oxide-app/src/app.rs:7709-7745, 4021-4051` — No per-repo write mutex/queue; concurrent writes and `auto_fetch` race `.git/index.lock`
+- [ ] **RACE-02** `crates/oxide-app/src/app.rs:480-645, 2584-2625, 2669-2680` — Missing `repo_gen` guard on `WorkerEvent`s lets stale repo results overwrite active repo
+- [ ] **RACE-03** `crates/oxide-core/src/watcher.rs:85, 96, 113, 119`, `crates/oxide-app/src/app.rs:3992-4006` — Watcher debounce starvation, swallowed overflow errors, case-sensitive ignores, thread-per-batch storms
+- [ ] **PERF-02** `crates/oxide-app/src/app.rs:13753-13764, 26441, 27171, 12668` — Synchronous full-file reads, `metadata`, `detect_index_lock`, and `has_cherry_pick_in_progress` inside `render()`
+- [ ] **PERF-03** `crates/oxide-app/src/app.rs:28700-28721` — Synchronous `config.save()` inside `render()` on window resize/move
+- [ ] **PERF-04** `crates/oxide-app/src/app.rs:20198-20230, 14191-14200` — Unvirtualized `pr_diff_scroll_body` and per-frame `diff_rows.clone()` in wrapped mode
+- [ ] **ARCH-01** `crates/oxide-app/src/app.rs` — 29,433-line god-file (32,075 effective lines with `include!`) and 7,242-line `render_modal`
+- [ ] **AI-01** `crates/oxide-core/src/ai.rs:649-676, 568-578, 681-696` — Redaction bypass on JSON quoted keys (`"password":`), 2nd+ `Bearer` token per line, and truncated PEM blocks
+- [ ] **AI-02** `crates/oxide-core/src/ai.rs:887-894, 946, 965, 989, 1016, 1034, 1044, 1060, 1066, 1254, 1664` — Case-sensitive XML tag escaping and unwrapped untrusted fields in prompts
+- [ ] **AI-03** `crates/oxide-core/src/ai.rs:1318-1325, 1519-1525, 1865-1870` — AI `curl` calls follow redirects without `--proto =https` / SSRF validation
+- [ ] **AI-04** `crates/oxide-app/src/app.rs:6267-6276` — `needs_cloud_consent()` banner never enforced before sending data to cloud AI
+
+### Medium (25)
+- [ ] **SEC-12** `crates/oxide-core/src/git_ops.rs:3800-3809` — Single-quote shell breakout & predictable temp filename in `run_interactive_rebase`
+- [ ] **SEC-13** `crates/oxide-core/src/github.rs:229-263`, `ai.rs:1926-1958` — GitHub `curl` calls lack `--proto =https`/`--proto-redir`, size caps, `pid` + `Drop` cleanup guard
+- [ ] **SEC-14** `crates/oxide-core/src/github.rs:64-90, 349-354, 847-855, 1350-1353` — Unencoded API path segments (`branch`, `label`, `owner`, `repo`)
+- [ ] **SEC-15** `crates/oxide-core/src/git_ops.rs:1809, 1916, 1938` — Unescaped `short` hash / path traversal in `export_commit_html_diff`
+- [ ] **DATA-04** `crates/oxide-core/src/config.rs:290, 293-309` — Non-atomic `AppConfig::save()` with silent errors, CWD fallback, plaintext proxy password
+- [ ] **DATA-05** `crates/oxide-core/src/git_ops.rs:3703-3709` — Orphaned temp worktrees left in `%TEMP%` on cherry-pick conflict/error
+- [ ] **DATA-06** `crates/oxide-core/src/git_ops.rs:1350-1354` — `discard_files_bulk` silently swallows deletion errors
+- [ ] **PARSE-01** `crates/oxide-core/src/git_ops.rs:38-49, 886-924, 1447-1458, 2863, 3688, 4030-4058, 5066-5090` — Missing `LC_ALL=C`, `-z` / `core.quotepath=false`, and rename status mismatch
+- [ ] **PARSE-02** `crates/oxide-core/src/git_ops.rs:367, 1975, 2131, 2548, 2561, 3446, 3462, 5728`, `watcher.rs:58-82` — Hardcoded `.git/` paths break linked worktrees and submodules
+- [ ] **CORR-02** `crates/oxide-core/src/git_ops.rs:464, 801, 809, 2752, 2826, 4599, 5062, 5115` — Unbounded `std::fs::read` on huge files risks OOM
+- [ ] **CORR-03** `crates/oxide-core/src/models.rs:421` — Integer overflow in `format_local_date` on extreme timestamps
+- [ ] **RACE-04** `crates/oxide-app/src/app.rs:5240-5243, 22327-22331, 25154-25161` — Reloads launched in parallel with mutating write action
+- [ ] **CORR-04** `crates/oxide-app/src/app.rs:26024-26035` — `AiSplitCommits` swallows staging errors and shows false success toast
+- [ ] **CORR-05** `crates/oxide-app/src/diff_view.rs:1040-1052` — Broken word-diff highlight in wrapped split view
+- [ ] **CORR-06** `crates/oxide-app/src/app.rs:26980-26985` — Hardcoded `"v1.0.0-beta.3"` update check and auto-opening browser URL from worker
+- [ ] **PERF-05** `crates/oxide-app/src/app.rs:2084-2092, 4114-4122, 8203` — Permanent 24ms poll loop, forced 2s RAM redraw, 60 FPS ticks while unfocused
+- [ ] **PERF-06** `crates/oxide-app/src/app.rs:4275-4276, 12267, 25084, 26025-26027` — `O(N log N)` `fs::metadata` in sort comparator and sync `git_ops` in click handlers
+- [ ] **PERF-07** `crates/oxide-app/src/app.rs:16244-16249` — Full 200k-commit scan on every frame while any history row is selected
+- [ ] **PERF-08** `crates/oxide-app/src/diff_view.rs:221-265, 1106-1126` — Per-frame re-tokenization and full-diff minimap rescan
+- [ ] **PERF-09** `crates/oxide-app/src/app.rs:3237, 2712-2715` — Unbounded `preflight_cache` and byte-uncapped `diff_cache`
+- [ ] **AI-05** `crates/oxide-core/src/ai.rs:1515-1523, 1869-1884` — Prompt JSON temp files with predictable names & unescaped `data-binary` path
+- [ ] **AI-06** `crates/oxide-core/src/ai.rs:1730-1755` — `invoke_cli_bridge` has no timeout, no cancel support, and possible stdin deadlock
+- [ ] **AI-07** `crates/oxide-core/src/ai.rs:1546-1590, 1091-1105`, `app.rs:3564-3568` — Unbounded AI response buffers and incomplete/inaccurate budget tracking
+- [ ] **AI-08** `crates/oxide-core/src/ai.rs:1173-1192`, `app.rs:26014` — `AiSplitCommits` allows AI to propose staging excluded secret files (`.env`, keys)
+- [ ] **ARCH-02** `crates/oxide-app/src/refresh.rs:124, 334-423`, `app.rs:10635` — `WriteAction::RemoveFilesFromCommit` missing from `ALL_WRITE_ACTIONS`; `include!`-d files skipped by source tests
+
+### Low & Tooling (14)
+- [ ] **PARSE-03** `crates/oxide-core/src/git_ops.rs:4647, 4668` — Conflict resolution converts CRLF files to LF
+- [ ] **PARSE-04** `crates/oxide-core/src/git_ops.rs:4608-4614` — Misaligned ancestor slice in `parse_conflict_file` fallback
+- [ ] **WIN-01** `crates/oxide-core/src/watcher.rs:51-53, 58, 86` — Missing `\\?\` strip and case-insensitive checks in watcher
+- [ ] **PERF-10** `crates/oxide-core/src/git_ops.rs:453-460` — Racy-git `mtime.nsecs` blind spot and `u32` file size truncation in incremental cache
+- [ ] **CORR-07** `crates/oxide-core/src/git_ops.rs:5079, 3340, 3424` — Potential multi-byte slice panic in `fetch_submodules` and `join().unwrap()` panics
+- [ ] **SEC-16** `crates/oxide-core/src/git_ops.rs:3665` — `__oxide_no_hooks__` placeholder dir instead of `NUL`/`/dev/null`
+- [ ] **SEC-17** `crates/oxide-core/src/accounts.rs:343-385` — Secret strings not zeroized; generic CredWriteW error without `GetLastError()`
+- [ ] **SEC-18** `scripts/OxideGit.iss:1-42` — Installer lacks `SignTool` code signing
+- [ ] **PERF-11** `crates/oxide-core/src/graph.rs:151-162, 176` — O(N × L²) edge deduplication on wide parallel histories
+- [ ] **PERF-12** `crates/oxide-core/src/highlight.rs:117-120` — Missing line-length cap in `tokenize_line`
+- [ ] **ARCH-03** `crates/oxide-app/src/app.rs` — 387 `let _ =` swallowed errors; `refresh.rs:562` non-atomic ping writes
+- [ ] **ARCH-04** `crates/oxide-app/Cargo.toml`, `crates/oxide-core/Cargo.toml` — Pre-1.0 GPUI/gix caret ranges; typed error enum missing in `oxide-core` (~247 `Result<_, String>`)
+- [ ] **AI-09** `crates/oxide-app/src/app.rs:6295-6306` — `record_ai_prompt_preview` always displays fast model
+- [ ] **CI-01** `.github/workflows/ci.yml`, repo-wide — Run `cargo fmt` (27 files), add `fmt --check`, `clippy`, `release` build, `audit`/`deny`, and fuzz/property tests for parsers *(partial: CI workflow, `deny.toml`, `hostile_names_and_props.rs`, and `fuzz/` added on `chore/code-review-gaps-tests-ci`; `cargo fmt` not yet run)*
+
+### Supply-Chain, Audit & Benchmark Gap Findings (added after installing tools)
+- [ ] **AUDIT-01** `Cargo.lock` (`zbus 6.8.0`, `RUSTSEC-2026-0724`, medium 5.5) — Linux-only transitive dep (`gpui_platform_linux → ashpd/notify-rust/oo7 → zbus`); **not compiled or used on Windows**. Fix: `cargo update -p zbus` (`>=6.9.0`).
+- [ ] **AUDIT-02** `Cargo.lock` (`ttf-parser 0.25.1`, `RUSTSEC-2026-0192`, unmaintained) — Transitive dep of `gpui 0.3.0` (**used on Windows** for font parsing). No patched upgrade available yet; track upstream GPUI migration.
+- [ ] **AUDIT-03** `Cargo.lock` (`paste 1.0.15`, `RUSTSEC-2024-0436`, unmaintained) — Lockfile-only transitive dep (not in Windows normal graph). No patched upgrade available.
+- [ ] **BENCH-01** `bench_v1 --check` (uncontended) — 2 synthetic budgets over limit: `Changes 100k` full status `402.2 ms` (budget `<= 300 ms`) and `History 200k` full stream `2487.5 ms` (budget `<= 2000 ms`). *(Reclassified `CORR-01`: verified by real test + source inspection of `highlight.rs:148-165` that `tokenize_line` does NOT panic on escaped multi-byte UTF-8.)*

@@ -1,0 +1,58 @@
+# cargo-deny policy for OxideGit
+
+[graph]
+targets = []
+all-features = false
+no-default-features = false
+
+[output]
+feature-depth = 1
+
+[advisories]
+# Keep advisories strict; do NOT ignore real vulnerabilities silently.
+# Unmaintained transitive crates tracked in feature_parity_checklist.md (Phase 14):
+# - RUSTSEC-2024-0436 (paste 1.0.15, non-Windows/dev transitive lockfile dep)
+# - RUSTSEC-2026-0192 (ttf-parser 0.25.1, transitive dep of gpui 0.3.0)
+unmaintained = "all"
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained transitive dep (not used by oxide-core or Windows build); tracked in Phase 14" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is a transitive dep of gpui 0.3.0 with no upstream fix yet; tracked in Phase 14" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CC0-1.0",
+    "BSL-1.0",
+    "0BSD",
+    "OpenSSL",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    # Enforce zero C git / curl / openssl in OxideGit's pure-Rust workspace.
+    { name = "git2" },
+    { name = "libgit2-sys" },
+    { name = "openssl-sys" },
+    { name = "curl-sys" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
