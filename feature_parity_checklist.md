@@ -50,12 +50,12 @@
 
 > Full read-only code review of `oxide-core` and `oxide-app` (awaiting approval before code changes). Note: shares the "Phase 14" label with "AI hardening" above as requested.
 
-### Critical (5)
-- [ ] **SEC-01** `crates/oxide-core/src/git_ops.rs:5011-5019` — `open_url` passes unvalidated URLs to `cmd.exe /C start` (command injection / arbitrary protocol launch)
-- [ ] **SEC-02** `crates/oxide-core/src/git_ops.rs:5045-5049` — `open_in_terminal` interpolates repo path into `cmd /C start powershell -Command "Set-Location '...'"` (verified via PowerShell AST: U+2019 smart quote produces `Set-Location,Write-Output` with 0 parse errors; reachable from cloned repo folder path)
-- [ ] **SEC-03** `crates/oxide-core/src/git_ops.rs:1238-1244, 1262-1266` — `open_in_editor` / `open_in_editor_at_line` invoke `cmd.exe /C` with untrusted repo filenames
-- [ ] **SEC-04** `crates/oxide-core/src/git_ops.rs:4948, 5155-5157` — `clone_repo_opts_full` and `submodule_add` omit URL validation, `protocol.allow`, and `--` (note: modern Git blocks `ext::` by default, verified by test; still needed for leading-`-` defense-in-depth)
-- [ ] **PERF-01** `crates/oxide-app/src/app.rs:25738-25745` — `Modal::BranchDiff` spawns 2 synchronous `git` subprocesses inside `render_modal()` on every frame
+### Critical (5 — all fixed ✅)
+- [x] **SEC-01** (`cf00bc0`) `crates/oxide-core/src/git_ops.rs` — Replaced `cmd.exe /C start` in `open_url` with `validate_external_url` + direct `ShellExecuteW`, plus `open_local_file` for PDF/HTML local opens.
+- [x] **SEC-02** (`a710bd1`) `crates/oxide-core/src/git_ops.rs` — Removed `cmd.exe` & PowerShell path interpolation in `open_in_terminal`; spawns `powershell.exe` with `Set-Location -LiteralPath $env:OXIDE_REPO_DIR` (`terminal_launch_spec`).
+- [x] **SEC-03** (`ba46b8a`) `crates/oxide-core/src/git_ops.rs` — Removed `cmd.exe /C` in `open_in_editor` / `open_in_editor_at_line`; resolves `.exe` first and rejects `cmd.exe` metacharacters on `.cmd`/`.bat` shims.
+- [x] **SEC-04** (`5b7d4d2`) `crates/oxide-core/src/git_ops.rs` — Added `validate_git_remote_url` (rejects leading `-` and `ext::`), `-c protocol.ext.allow=never`, and `--` before URLs/paths in `clone_repo_opts_full` and `submodule_add`.
+- [x] **PERF-01** (`d3c7467`) `crates/oxide-app/src/app.rs` — Moved `Modal::BranchDiff` Git calls off the UI thread into `open_branch_diff_modal` + `WorkerEvent::BranchDiffLoaded` with stale-gen guard and regression test.
 
 ### High (21)
 - [ ] **DATA-01** `crates/oxide-core/src/git_ops.rs:1513-1558` — `remove_files_from_commit` partial failure / empty-commit guard leaves overwritten/deleted worktree files unrestored; skips unstaged-edit, active-op, and root-commit checks

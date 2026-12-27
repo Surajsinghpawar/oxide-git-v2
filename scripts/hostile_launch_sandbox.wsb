@@ -1,0 +1,14 @@
+<Configuration>
+  <VGpu>Disable</VGpu>
+  <Networking>Disable</Networking>
+  <MappedFolders>
+    <MappedFolder>
+      <HostFolder>F:\Project\Desktop\oxide-git-v2</HostFolder>
+      <SandboxFolder>C:\OxideGit</SandboxFolder>
+      <ReadOnly>true</ReadOnly>
+    </MappedFolder>
+  </MappedFolders>
+  <LogonCommand>
+    <Command>powershell.exe -NoExit -ExecutionPolicy Bypass -File C:\OxideGit\scripts\hostile_launch_test.ps1</Command>
+  </LogonCommand>
+</Configuration>
