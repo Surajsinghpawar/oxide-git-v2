@@ -60,25 +60,25 @@
 ### High (21)
 - [x] **DATA-01** (`c28c3ec`) `crates/oxide-core/src/git_ops.rs` — `remove_files_from_commit` now refuses active ops & dirty unstaged target edits (`!keep_in_worktree`), runs index-only mutations first, checks empty-commit guard for both normal and root commits, and syncs worktree only after commit succeeds.
 - [x] **DATA-02** (`60c3802`) `crates/oxide-core/src/git_ops.rs` — `stash_rename` now rewrites only the stash reflog message field via temp file + atomic rename (never drops `refs/stash` first).
-- [ ] **DATA-03** `crates/oxide-app/src/app.rs:15179-15198, 22322-22331, 25154-25160` — Bulk stash drop, bulk tag delete, and `branch -f` force-reset execute with zero confirmation modal
+- [x] **DATA-03** `crates/oxide-app/src/app.rs` — Routed bulk stash drop, bulk tag delete, and `branch -f` force-update through `Modal::ConfirmBulkAction` (destructive Confirm + `dlg_safe_focus`); surfaced fetch errors on `cp_upd_tgt`.
 - [x] **SEC-05** (`390e372`) `crates/oxide-core/src/github.rs` — Parameterized GraphQL mutations with JSON `variables` and fixed `*.ghe.com` GraphQL URL via `graphql_url_for_host`.
 - [x] **SEC-06** (`4aea8ce`) `crates/oxide-core/src/git_ops.rs` — `git_cmd` now disables `core.fsmonitor=false`, `diff.external=`, and `core.pager=cat`; `fetch_commit_file_diff` adds `--no-ext-diff --no-textconv`.
 - [x] **SEC-07** (`f188a4d`) `crates/oxide-core/src/git_ops.rs` — `send_windows_toast` uses a constant PS script reading `$env:OXIDE_TOAST_TITLE` / `$env:OXIDE_TOAST_BODY` (zero string interpolation).
 - [x] **SEC-08** (`b39641d`) `crates/oxide-core/src/ai.rs`, `service.rs` — `is_safe_repo_relative_path` now blocks case-insensitive `.GIT`, Windows reserved names, trailing dots/spaces, and control chars; `restore_discard_backup` enforces path & canonical parent bounds.
-- [x] **SEC-09** `crates/oxide-core/src/git_ops.rs`, `accounts.rs` — Added `validate_git_arg_not_flag` and `--` separators across ref/branch/tag/stash/patch ops and `gh auth token`.
+- [x] **SEC-09** (`dfb481b`) `crates/oxide-core/src/git_ops.rs`, `accounts.rs` — Added `validate_git_arg_not_flag` and `--` separators across ref/branch/tag/stash/patch ops and `gh auth token`.
 - [x] **SEC-10** (`6c7c7db`) `crates/oxide-core/src/accounts.rs`, `github.rs` — `format_credential_fill_query` rejects control/newline chars in `host`/`username`; `normalize_host` strips `\r`/`\n`/`\0`.
 - [x] **SEC-11** (`696b7d6`) `crates/oxide-app/src/main.rs` — Single-instance TCP IPC now requires random auth token, caps reads at 4096 bytes, rejects UNC paths, validates `.is_dir() && .git`, and removes `.unwrap()`.
-- [ ] **RACE-01** `crates/oxide-app/src/app.rs:7709-7745, 4021-4051` — No per-repo write mutex/queue; concurrent writes and `auto_fetch` race `.git/index.lock`
-- [ ] **RACE-02** `crates/oxide-app/src/app.rs:480-645, 2584-2625, 2669-2680` — Missing `repo_gen` guard on `WorkerEvent`s lets stale repo results overwrite active repo
+- [x] **RACE-01** (`5d496ed`) `crates/oxide-app/src/app.rs` — Added per-repo `write_lock: Arc<Mutex<()>>` and `in_flight_writes` counter serializing `run_write_action_optimistic` and background `auto_fetch`.
+- [x] **RACE-02** (`bcbfe7a`) `crates/oxide-app/src/app.rs` — Guarded `WorkerEvent::Snapshot` with `same_repo_path` so stale snapshots from an older repo can never revert `self.repo_path`.
 - [x] **RACE-03** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Added `max_wait` cap against debounce starvation, error-triggered `StructuralChange` rescan, 256-path `pending` cap, and `normalize_watch_rel_path` (verbatim `\\?\` + case-insensitive).
 - [ ] **PERF-02** `crates/oxide-app/src/app.rs:13753-13764, 26441, 27171, 12668` — Synchronous full-file reads, `metadata`, `detect_index_lock`, and `has_cherry_pick_in_progress` inside `render()`
-- [x] **PERF-03** (`app.rs`) — Debounced `config.save()` 500 ms off the render thread during window resize/move.
+- [x] **PERF-03** (`add1166`) `crates/oxide-app/src/app.rs` — Debounced `config.save()` 500 ms off the render thread during window resize/move.
 - [ ] **PERF-04** `crates/oxide-app/src/app.rs:20198-20230, 14191-14200` — Unvirtualized `pr_diff_scroll_body` and per-frame `diff_rows.clone()` in wrapped mode
 - [ ] **ARCH-01** `crates/oxide-app/src/app.rs` — 29,433-line god-file (32,075 effective lines with `include!`) and 7,242-line `render_modal`
 - [x] **AI-01** (`aadc1d6`) `crates/oxide-core/src/ai.rs` — Trims quotes on JSON/YAML keys, redacts all `Bearer ` tokens per line, adds `TOKEN`, and resets truncated PEM skipping at 100 lines / `diff --git `.
 - [x] **AI-02** (`82e0f36`) `crates/oxide-core/src/ai.rs` — Case-insensitive & cross-tag XML delimiter neutralization (`neutralize_delimiter_tags`), wrapped all untrusted repo fields in prompt builders, hardened `build_nl_history_prompt`.
 - [x] **AI-03** (`35d6642`) `crates/oxide-core/src/ai.rs` — `validate_ai_endpoint_url` blocks `file://`, cloud metadata SSRF, and plaintext HTTP on non-local endpoints; `curl` calls enforce `proto = "=https"`/`"=http"` and `max-redirs = 0`.
-- [x] **AI-04** (`app.rs`) — `ensure_ai_ready_or_prompt` now enforces `needs_cloud_consent()` and routes to `Settings → AI assistant` before any cloud AI call.
+- [x] **AI-04** (`e83bd06`) `crates/oxide-app/src/app.rs` — `ensure_ai_ready_or_prompt` now enforces `needs_cloud_consent()` and routes to `Settings → AI assistant` before any cloud AI call.
 
 ### Medium (25)
 - [ ] **SEC-12** `crates/oxide-core/src/git_ops.rs:3800-3809` — Single-quote shell breakout & predictable temp filename in `run_interactive_rebase`

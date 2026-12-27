@@ -124,6 +124,13 @@ pub enum SettingsTab {
 }
 
 #[derive(Debug, Clone)]
+pub enum BulkConfirmAction {
+    DropStashes { refs: Vec<String> },
+    DeleteTags { tags: Vec<String> },
+    ForceUpdateBranch { target: String, source: String, orig_ref: String },
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     CommandPalette,
     Accounts,
@@ -278,6 +285,12 @@ pub enum Modal {
     },
     ConfirmRemoveRemote {
         name: String,
+    },
+    ConfirmBulkAction {
+        title: String,
+        description: String,
+        confirm_label: String,
+        action: BulkConfirmAction,
     },
     BranchCleanup {
         items: Vec<git_ops::CleanupBranch>,
@@ -15273,20 +15286,14 @@ impl OxideGitApp {
                                                 let refs_drop: Vec<String> = self.selected_stash_refs.iter().cloned().collect();
                                                 div().id("st_sel_drp").text_size(px(10.0)).text_color(rgb(p.del_fg)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(repo) = this.repo_path.clone() {
-                                                            let mut sorted = refs_drop.clone();
-                                                            sorted.sort_by(|a, b| {
-                                                                let idx = |s: &str| s.split('{').nth(1).and_then(|x| x.trim_end_matches('}').parse::<usize>().ok()).unwrap_or(0);
-                                                                idx(b).cmp(&idx(a))
+                                                        if !refs_drop.is_empty() {
+                                                            let n = refs_drop.len();
+                                                            this.modal = Some(Modal::ConfirmBulkAction {
+                                                                title: format!("Drop {n} selected stash{}?", if n == 1 { "" } else { "es" }),
+                                                                description: "Dropped stashes cannot be easily recovered. Verify you no longer need these changes.".to_string(),
+                                                                confirm_label: format!("Drop {n} stash{}", if n == 1 { "" } else { "es" }),
+                                                                action: BulkConfirmAction::DropStashes { refs: refs_drop.clone() },
                                                             });
-                                                            this.selected_stash_refs.clear();
-                                                            this.run_write_action(WriteAction::StashDrop, "Dropping selected stashes…", move || {
-                                                                let n = sorted.len();
-                                                                for r in &sorted {
-                                                                    git_ops::run_git(&repo, &["stash", "drop", r])?;
-                                                                }
-                                                                Ok(format!("Dropped {n} stash(es)"))
-                                                            }, false);
                                                         }
                                                         cx.notify();
                                                     }))
@@ -20919,6 +20926,7 @@ impl OxideGitApp {
             | Modal::ConfirmContinueOp { .. }
             | Modal::ConfirmRemoveIndexLock { .. }
             | Modal::ConfirmRemoveRemote { .. }
+            | Modal::ConfirmBulkAction { .. }
             | Modal::ConfirmBranchCleanup { .. }
             | Modal::ConfirmInteractiveRebase { .. }
             | Modal::ConfirmClosePr { .. }
@@ -22415,14 +22423,14 @@ impl OxideGitApp {
                                 cx.notify();
                             })))
                             .child(danger_btn("tg_sel_del", "Delete selected", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(repo) = this.repo_path.clone() {
-                                    let dl = del_list.clone();
-                                    this.selected_tag_names.clear();
-                                    this.run_write_action(WriteAction::DeleteTag, "Deleting selected tags…", move || {
-                                        let n = git_ops::delete_tags_batch(&repo, &dl)?;
-                                        Ok(format!("Deleted {n} tag(s)"))
-                                    }, false);
-                                    this.open_tags_modal();
+                                if !del_list.is_empty() {
+                                    let n = del_list.len();
+                                    this.modal = Some(Modal::ConfirmBulkAction {
+                                        title: format!("Delete {n} selected tag{}?", if n == 1 { "" } else { "s" }),
+                                        description: "Selected local tags will be deleted immediately.".to_string(),
+                                        confirm_label: format!("Delete {n} tag{}", if n == 1 { "" } else { "s" }),
+                                        action: BulkConfirmAction::DeleteTags { tags: del_list.clone() },
+                                    });
                                 }
                                 cx.notify();
                             })))
@@ -23378,6 +23386,82 @@ impl OxideGitApp {
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_remove_index_lock(); cx.notify(); }); },
+                    None,
+                );
+            }
+            Modal::ConfirmBulkAction { title, description, confirm_label, action } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: title.into(),
+                        description: Some(description.into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(confirm_label.into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            if let Some(repo) = this.repo_path.clone() {
+                                match action.clone() {
+                                    BulkConfirmAction::DropStashes { mut refs } => {
+                                        refs.sort_by(|a, b| {
+                                            let idx = |s: &str| s.split('{').nth(1).and_then(|x| x.trim_end_matches('}').parse::<usize>().ok()).unwrap_or(0);
+                                            idx(b).cmp(&idx(a))
+                                        });
+                                        this.selected_stash_refs.clear();
+                                        this.run_write_action(WriteAction::StashDrop, "Dropping selected stashes…", move || {
+                                            let n = refs.len();
+                                            for r in &refs {
+                                                git_ops::run_git(&repo, &["stash", "drop", r])?;
+                                            }
+                                            Ok(format!("Dropped {n} stash(es)"))
+                                        }, false);
+                                    }
+                                    BulkConfirmAction::DeleteTags { tags } => {
+                                        this.selected_tag_names.clear();
+                                        this.run_write_action(WriteAction::DeleteTag, "Deleting selected tags…", move || {
+                                            let n = git_ops::delete_tags_batch(&repo, &tags)?;
+                                            Ok(format!("Deleted {n} tag(s)"))
+                                        }, false);
+                                    }
+                                    BulkConfirmAction::ForceUpdateBranch { target, source, orig_ref } => {
+                                        let (h, tok) = this.active_auth();
+                                        let t = target.clone();
+                                        let o = orig_ref.clone();
+                                        this.run_write_action(WriteAction::ResetBranch, "Updating target branch…", move || {
+                                            git_ops::fetch_remote(&repo, h.as_deref(), tok.as_deref(), false)?;
+                                            let t_safe = git_ops::validate_git_arg_not_flag("branch name", &t)?;
+                                            let o_safe = git_ops::validate_git_arg_not_flag("remote ref", &o)?;
+                                            git_ops::run_git(&repo, &["branch", "-f", "--", t_safe, o_safe])?;
+                                            Ok(format!("Updated '{t_safe}' to match '{o_safe}'"))
+                                        }, false);
+                                        this.load_cherry_pick_compare(source, target, HashSet::new());
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    },
                     None,
                 );
             }
@@ -25242,18 +25326,19 @@ impl OxideGitApp {
                                                                     cx.notify();
                                                                 })))
                                                                 .child(secondary_btn("cp_upd_tgt", "Update", &p).h(px(20.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                                                    if let Some(repo) = this.repo_path.clone() {
-                                                                        let t = tgt_upd.clone();
-                                                                        let o = format!("origin/{t}");
-                                                                        let s = src_upd.clone();
-                                                                        let (h, tok) = this.active_auth();
-                                                                        this.run_write_action(WriteAction::Fetch, "Updating target branch…", move || {
-                                                                            let _ = git_ops::fetch_remote(&repo, h.as_deref(), tok.as_deref(), false);
-                                                                            git_ops::run_git(&repo, &["branch", "-f", &t, &o])?;
-                                                                            Ok(format!("Updated '{t}' to match '{o}'"))
-                                                                        }, false);
-                                                                        this.load_cherry_pick_compare(s, tgt_upd.clone(), HashSet::new());
-                                                                    }
+                                                                    let t = tgt_upd.clone();
+                                                                    let o = format!("origin/{t}");
+                                                                    let s = src_upd.clone();
+                                                                    this.modal = Some(Modal::ConfirmBulkAction {
+                                                                        title: format!("Force-update '{t}'?"),
+                                                                        description: format!("Fetch origin and move local branch '{t}' to match '{o}'. Any unpushed local commits on '{t}' will be detached."),
+                                                                        confirm_label: format!("Update '{t}'"),
+                                                                        action: BulkConfirmAction::ForceUpdateBranch {
+                                                                            target: t,
+                                                                            source: s,
+                                                                            orig_ref: o,
+                                                                        },
+                                                                    });
                                                                     cx.notify();
                                                                 })))
                                                             })
@@ -28840,6 +28925,7 @@ impl Render for OxideGitApp {
                         | Modal::ConfirmAcceptAllConflicts { .. }
                         | Modal::ConfirmRemoveIndexLock { .. }
                         | Modal::ConfirmRemoveRemote { .. }
+                        | Modal::ConfirmBulkAction { .. }
                         | Modal::ConfirmBranchCleanup { .. }
                         | Modal::ConfirmInteractiveRebase { .. }
                         | Modal::ConfirmClosePr { .. }
@@ -29616,5 +29702,18 @@ mod pr_markdown_tests {
             .find("WorkerEvent::Snapshot(path, res, ms) => {")
             .expect("Snapshot handler exists");
         assert!(src[start..start + 450].contains("same_repo_path(cur, &path)"));
+    }
+
+    #[test]
+    fn data_03_bulk_destructive_actions_require_confirm_modal() {
+        let src = include_str!("app.rs");
+        for id in ["st_sel_drp", "tg_sel_del", "cp_upd_tgt"] {
+            let pos = src.find(&format!("\"{id}\"")).expect(id);
+            let slice = &src[pos..pos + 900];
+            assert!(
+                slice.contains("ConfirmBulkAction"),
+                "DATA-03: {id} must open Modal::ConfirmBulkAction before mutating"
+            );
+        }
     }
 }
