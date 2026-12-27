@@ -508,6 +508,11 @@ enum WorkerEvent {
     RepoWarningsLoaded(Vec<String>),
     ExplorerStatusLoaded(bool),
     StartupRepoRootDiscovered(PathBuf),
+    BranchDiffLoaded {
+        req_gen: u64,
+        commits: Vec<(String, String)>,
+        paths: Vec<String>,
+    },
     ImageDiffPairLoaded {
         key: String,
         before_path: Option<PathBuf>,
@@ -1178,6 +1183,10 @@ pub struct OxideGitApp {
     ai_cancel: Arc<AtomicBool>,
     initial_loading: bool,
     initial_loading_repo: Option<String>,
+    branch_diff_gen: u64,
+    branch_diff_loading: bool,
+    branch_diff_commits: Vec<(String, String)>,
+    branch_diff_paths: Vec<String>,
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
     ai_detected_clis: Vec<String>,
     ai_available_models: Vec<String>,
@@ -2018,6 +2027,10 @@ impl OxideGitApp {
             ai_cancel: Arc::new(AtomicBool::new(false)),
             initial_loading: false,
             initial_loading_repo: None,
+            branch_diff_gen: 0,
+            branch_diff_loading: false,
+            branch_diff_commits: Vec::new(),
+            branch_diff_paths: Vec::new(),
             ai_local_probes: Vec::new(),
             ai_detected_clis: Vec::new(),
             ai_available_models: Vec::new(),
@@ -2733,6 +2746,13 @@ impl OxideGitApp {
                 }
                 WorkerEvent::StartupRepoRootDiscovered(root) => {
                     self.open_repo(root, cx);
+                }
+                WorkerEvent::BranchDiffLoaded { req_gen, commits, paths } => {
+                    if req_gen == self.branch_diff_gen {
+                        self.branch_diff_commits = commits;
+                        self.branch_diff_paths = paths;
+                        self.branch_diff_loading = false;
+                    }
                 }
                 WorkerEvent::DeviceFlowStarted(res) => match res {
                     Ok((host, client_id, device_code, user_code, verification_uri, interval)) => {
@@ -5889,6 +5909,32 @@ impl OxideGitApp {
             move || github::set_pr_state(&gh, &tok, pr_number, state).map(|_| lbl),
             false,
         );
+    }
+
+    fn open_branch_diff_modal(&mut self, base: String, head: String) {
+        self.branch_diff_gen = self.branch_diff_gen.wrapping_add(1);
+        let req_gen = self.branch_diff_gen;
+        self.branch_diff_commits.clear();
+        self.branch_diff_paths.clear();
+        self.branch_diff_loading = self.repo_path.is_some();
+        self.modal = Some(Modal::BranchDiff {
+            base: base.clone(),
+            head: head.clone(),
+        });
+        if let Some(repo) = self.repo_path.clone() {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let commits = git_ops::fetch_commit_subjects_between(&repo, &base, &head, 12)
+                    .unwrap_or_default();
+                let paths =
+                    git_ops::list_changed_paths_between(&repo, &base, &head).unwrap_or_default();
+                let _ = tx.send(WorkerEvent::BranchDiffLoaded {
+                    req_gen,
+                    commits,
+                    paths,
+                });
+            });
+        }
     }
 
     fn default_base_branch_name(&self, head_ref: &str) -> String {
@@ -9634,7 +9680,7 @@ impl OxideGitApp {
                     .or_else(|| self.branches.iter().find(|b| !b.is_remote && b.name != head))
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| "main".to_string());
-                self.modal = Some(Modal::BranchDiff { base, head });
+                self.open_branch_diff_modal(base, head);
             }
             PaletteAction::OpenSecurityAlerts => self.open_security_alerts_modal(),
             PaletteAction::ToggleTheme => self.toggle_theme(cx),
@@ -10547,7 +10593,7 @@ impl OxideGitApp {
                     .or_else(|| self.branches.iter().find(|b| !b.is_remote && b.name != head))
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| "main".to_string());
-                self.modal = Some(Modal::BranchDiff { base, head });
+                self.open_branch_diff_modal(base, head);
             }
             "br_cp" => self.open_cherry_pick_view(),
             "br_clean" => self.open_branch_cleanup_modal(),
@@ -16290,7 +16336,7 @@ impl OxideGitApp {
                                                                     .text_color(rgb(p.accent))
                                                                     .cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                                        this.modal = Some(Modal::BranchDiff { base: base.clone(), head: head.clone() });
+                                                                        this.open_branch_diff_modal(base.clone(), head.clone());
                                                                         cx.notify();
                                                                     }))
                                                                     .child("Cmp"),
@@ -25737,14 +25783,9 @@ impl OxideGitApp {
             }
             Modal::BranchDiff { base, head } => {
                 let local_brs: Vec<String> = self.branches.iter().filter(|b| !b.is_remote).map(|b| b.name.clone()).take(8).collect();
-                let (commits, paths) = if let Some(ref repo) = self.repo_path {
-                    (
-                        git_ops::fetch_commit_subjects_between(repo, &base, &head, 12).unwrap_or_default(),
-                        git_ops::list_changed_paths_between(repo, &base, &head).unwrap_or_default(),
-                    )
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+                let commits = self.branch_diff_commits.clone();
+                let paths = self.branch_diff_paths.clone();
+                let loading = self.branch_diff_loading;
                 let title = oxide_core::service::format_branch_compare_title(&base, &head, commits.len());
                 let b_swap = base.clone();
                 let h_swap = head.clone();
@@ -25779,7 +25820,7 @@ impl OxideGitApp {
                         extra_footer_left: Some(
                             div().flex().items_center().gap(px(4.0))
                                 .child(secondary_btn("cmp_swap", "Swap", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal = Some(Modal::BranchDiff { base: h_swap.clone(), head: b_swap.clone() });
+                                    this.open_branch_diff_modal(h_swap.clone(), b_swap.clone());
                                     cx.notify();
                                 })))
                                 .child(secondary_btn("cmp_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
@@ -25808,7 +25849,7 @@ impl OxideGitApp {
                                     .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
                                     .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.modal = Some(Modal::BranchDiff { base: nb.clone(), head: hd.clone() });
+                                        this.open_branch_diff_modal(nb.clone(), hd.clone());
                                         cx.notify();
                                     }))
                                     .child(bn.clone())
@@ -25816,7 +25857,9 @@ impl OxideGitApp {
                             .into_any_element(),
                         div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Commits ({commits_n})")).into_any_element(),
                         div().id("bd_commits_scroll").max_h(px(150.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col()
-                            .child(if commits.is_empty() {
+                            .child(if loading {
+                                div().p(px(10.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Loading branch diff…").into_any_element()
+                            } else if commits.is_empty() {
                                 div().p(px(10.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("No unique commits in this range.").into_any_element()
                             } else {
                                 div().flex().flex_col().children(commits.into_iter().take(8).enumerate().map(|(i, (sha, subj))| {
@@ -29429,5 +29472,26 @@ mod pr_markdown_tests {
         // 4th tab replaces the last visible slot so it shows immediately in the title bar.
         promote_active_repo_tab(&mut tabs, "f:/d", 3);
         assert_eq!(tabs, vec!["F:\\a", "F:\\b", "F:\\d", "F:\\c"]);
+    }
+
+    #[test]
+    fn no_sync_git_inside_branch_diff_render() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("Modal::BranchDiff { base, head } => {")
+            .expect("BranchDiff arm exists");
+        let end = src[start..]
+            .find("Modal::AiAsk {")
+            .map(|rel| start + rel)
+            .expect("following modal arm exists");
+        let body = &src[start..end];
+        assert!(
+            !body.contains("fetch_commit_subjects_between"),
+            "PERF-01: Modal::BranchDiff must not call fetch_commit_subjects_between during render"
+        );
+        assert!(
+            !body.contains("list_changed_paths_between"),
+            "PERF-01: Modal::BranchDiff must not call list_changed_paths_between during render"
+        );
     }
 }
