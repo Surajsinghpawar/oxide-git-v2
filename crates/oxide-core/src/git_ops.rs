@@ -4217,15 +4217,64 @@ pub fn restore_file_from_stash(repo: &Path, reference: &str, path: &str) -> Resu
         .map_err(|e| format!("Failed writing restored file '{path}': {e}"))
 }
 
+/// Renames a stash entry atomically without dropping `refs/stash`:
+/// validates `stash@{idx}` and rewrites only its message field (after `\t`) in the
+/// stash reflog via sibling temp file + atomic rename, preserving OID, timestamp, and order.
 pub fn stash_rename(repo: &Path, reference: &str, new_message: &str) -> Result<(), String> {
-    let msg = new_message.trim();
+    let msg: String = new_message
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\t' | '\0') { ' ' } else { c })
+        .collect();
+    let msg = msg.trim();
     if msg.is_empty() {
         return Err("Stash message cannot be empty.".to_string());
     }
-    let oid = run_git(repo, &["rev-parse", reference])?.trim().to_string();
-    run_git(repo, &["cat-file", "-e", &oid])?;
-    run_git(repo, &["stash", "drop", reference])?;
-    run_git(repo, &["stash", "store", "-m", msg, &oid])?;
+    let idx: usize = reference
+        .trim()
+        .strip_prefix("stash@{")
+        .and_then(|s| s.strip_suffix('}'))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("Invalid stash reference: {reference}"))?;
+    let expected_oid = run_git(repo, &["rev-parse", reference])?.trim().to_string();
+    run_git(repo, &["cat-file", "-e", &expected_oid])?;
+
+    let rel_log = run_git(repo, &["rev-parse", "--git-path", "logs/refs/stash"])?
+        .trim()
+        .to_string();
+    let log_path = {
+        let p = PathBuf::from(&rel_log);
+        if p.is_absolute() { p } else { repo.join(p) }
+    };
+    let raw = std::fs::read_to_string(&log_path)
+        .map_err(|e| format!("Failed reading stash reflog: {e}"))?;
+    let trailing_nl = raw.ends_with('\n');
+    let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    if idx >= lines.len() {
+        return Err(format!("Stash entry {reference} does not exist."));
+    }
+    let target_line_ix = lines.len() - 1 - idx;
+    let (meta, _old_msg) = lines[target_line_ix]
+        .split_once('\t')
+        .ok_or_else(|| "Malformed stash reflog entry.".to_string())?;
+    let logged_oid = meta.split_whitespace().nth(1).unwrap_or("");
+    if logged_oid != expected_oid {
+        return Err(format!(
+            "Refusing to rename {reference}: reflog OID changed concurrently."
+        ));
+    }
+    lines[target_line_ix] = format!("{meta}\t{msg}");
+    let mut updated = lines.join("\n");
+    if trailing_nl {
+        updated.push('\n');
+    }
+    let tmp_path = log_path.with_extension(format!("stash.oxide-tmp-{}", std::process::id()));
+    std::fs::write(&tmp_path, updated.as_bytes())
+        .map_err(|e| format!("Failed writing temp stash reflog: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp_path, &log_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed replacing stash reflog atomically: {e}"));
+    }
     Ok(())
 }
 

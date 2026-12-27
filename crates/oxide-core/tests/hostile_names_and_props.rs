@@ -528,3 +528,35 @@ fn bench_01_resolve_git_dir_handles_normal_and_linked_worktree() {
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn data_02_stash_rename_stores_before_drop_and_preserves_on_bad_ref() {
+    let repo = TempRepo::new("stash-rename");
+    std::fs::write(repo.path().join("README.md"), "stash edit\n").unwrap();
+    repo.git(&["stash", "push", "-m", "original stash"]);
+    let orig_oid = run_git(repo.path(), &["rev-parse", "stash@{0}"])
+        .unwrap()
+        .trim()
+        .to_string();
+
+    // Invalid ref must fail without touching existing stash.
+    assert!(git_ops::stash_rename(repo.path(), "not-a-stash", "new").is_err());
+    assert_eq!(
+        run_git(repo.path(), &["rev-parse", "stash@{0}"])
+            .unwrap()
+            .trim(),
+        orig_oid
+    );
+
+    // Valid rename preserves exact OID and replaces message cleanly.
+    git_ops::stash_rename(repo.path(), "stash@{0}", "renamed stash").expect("stash_rename");
+    let list = run_git(repo.path(), &["stash", "list"]).unwrap();
+    assert_eq!(list.lines().count(), 1, "expected 1 stash, got: {list}");
+    assert!(list.contains("renamed stash"), "got: {list}");
+    assert_eq!(
+        run_git(repo.path(), &["rev-parse", "stash@{0}"])
+            .unwrap()
+            .trim(),
+        orig_oid
+    );
+}
