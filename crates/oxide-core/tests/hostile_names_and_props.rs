@@ -202,6 +202,34 @@ fn hostile_branch_tag_and_remote_names_behavior() {
 }
 
 #[test]
+fn sec_01_open_url_blocks_unsafe_schemes_and_shell_chars() {
+    for bad in [
+        "",
+        "file:///C:/Windows/System32/calc.exe",
+        "ms-msdt:/id PCWDiagnostic",
+        "javascript:alert(1)",
+        "-https://example.com",
+        "https://example.com/a|whoami",
+        "https://example.com/a^b",
+        "https://example.com/a\r\nb",
+        "https://example.com/\"quoted\"",
+        "https://example.com/<tag>",
+    ] {
+        assert!(
+            git_ops::open_url(bad).is_err(),
+            "SEC-01: expected open_url({bad:?}) to be rejected"
+        );
+    }
+    assert!(git_ops::validate_external_url("https://github.com/owner/repo").is_ok());
+    assert!(git_ops::validate_external_url("http://localhost:8080/test").is_ok());
+    // Valid HTTPS query strings with `&` and `%20` work safely because ShellExecuteW skips cmd.exe.
+    assert!(
+        git_ops::validate_external_url("https://github.com/owner/repo/pull/1?diff=split&w=1%20x")
+            .is_ok()
+    );
+}
+
+#[test]
 fn safe_repo_path_validator_blocks_classic_traversal() {
     for bad in [
         "../secret.txt",

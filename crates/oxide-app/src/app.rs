@@ -26447,7 +26447,7 @@ impl OxideGitApp {
                         .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PDF document · {size_lbl}")))
                         .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Binary PDF files open in your default Windows PDF viewer for crisp rendering."))
                         .child(primary_btn("fpv_pdf_open", "Open externally", !full_pdf_path.is_empty(), &p).on_click(cx.listener(move |this, _, _, cx| {
-                            if let Err(e) = git_ops::open_url(&full_pdf_path) {
+                            if let Err(e) = git_ops::open_local_file(std::path::Path::new(&full_pdf_path)) {
                                 this.show_error(e);
                             } else {
                                 this.set_toast("Opened PDF in external viewer", false);

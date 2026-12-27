@@ -5008,19 +5008,90 @@ pub fn init_repo_with_options(
     Ok(dir.to_path_buf())
 }
 
+/// Validates that `url` is a safe `http://` or `https://` URL with no control or shell characters.
+pub fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty.".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("Refusing URL starting with '-'.".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n' | '<' | '>' | '"' | '^' | '|'))
+    {
+        return Err("Refusing URL containing control or unsafe characters.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs may be opened externally.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_open(target: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: Null-terminated UTF-16 buffers outlive the synchronous ShellExecuteW call;
+    // ShellExecuteW returns > 32 on success.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("Failed to open target (ShellExecuteW code {rc})."))
+    }
+}
+
+/// Opens a validated `http://` or `https://` URL in the default browser without invoking a shell.
 pub fn open_url(url: &str) -> Result<(), String> {
+    let safe = validate_external_url(url)?;
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(());
+        return shell_execute_open(&safe);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = url;
+        let _ = safe;
+        Ok(())
+    }
+}
+
+/// Opens a local file with its default OS handler without invoking `cmd.exe`.
+pub fn open_local_file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("File does not exist: {}", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return shell_execute_open(&path.to_string_lossy());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
         Ok(())
     }
 }

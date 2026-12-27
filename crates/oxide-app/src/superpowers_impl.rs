@@ -683,7 +683,7 @@ impl OxideGitApp {
             Ok(out_path) => {
                 let p_str = out_path.to_string_lossy().to_string();
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(p_str.clone()));
-                let _ = git_ops::open_url(&p_str);
+                let _ = git_ops::open_local_file(&out_path);
                 self.set_toast(format!("Exported offline HTML diff (copied path): {}", out_path.file_name().and_then(|n| n.to_str()).unwrap_or("diff.html")), false);
             }
             Err(e) => self.show_error(e),
