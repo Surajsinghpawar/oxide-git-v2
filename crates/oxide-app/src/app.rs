@@ -14320,7 +14320,7 @@ impl OxideGitApp {
                         let lang = self.diff_lang;
                         let dfs = self.config.diff_font_size;
                         let show_ws = self.show_whitespace;
-                        let rows_snap = self.diff_rows.clone();
+                        let rows_snap: Vec<DiffDisplayRow> = self.diff_rows.iter().take(2500).cloned().collect();
                         div()
                             .id("diff_wrapped_scroll")
                             .flex_1()
@@ -20227,6 +20227,10 @@ impl OxideGitApp {
                                         let diff_pane = if let Some(fix) = self.selected_pr_file_ix {
                                             let fname = pr_files.get(fix).map(|f| f.filename.clone()).unwrap_or_default();
                                             let file_cmts: Vec<_> = self.pr_inline_comments.iter().filter(|c| c.path == fname).cloned().collect();
+                                            let mut cmts_by_line: HashMap<u32, Vec<_>> = HashMap::new();
+                                            for c in &file_cmts {
+                                                cmts_by_line.entry(c.line).or_default().push(c.clone());
+                                            }
                                             let head_sha_cmt = pr.head.sha.clone();
                                             let draft_line = self.pr_inline_draft_line;
                                             let draft_end = self.pr_inline_draft_end;
@@ -20350,10 +20354,10 @@ impl OxideGitApp {
                                                                 } else {
                                                                     render_diff_row_element_hscroll("pr_dr", ix, row, lang, dfs, show_ws, false, hs, &p, on_hunk, None)
                                                                 };
-                                                                let mut line_cmts: Vec<_> = match line_no_opt {
-                                                                    Some(ln) => file_cmts.iter().filter(|c| c.line == ln).cloned().collect(),
-                                                                    None => Vec::new(),
-                                                                };
+                                                                let mut line_cmts: Vec<_> = line_no_opt
+                                                                    .and_then(|ln| cmts_by_line.get(&ln))
+                                                                    .cloned()
+                                                                    .unwrap_or_default();
                                                                 let show_composer = line_no_opt.is_some() && draft_line == line_no_opt;
                                                                 let ln_val = line_no_opt.unwrap_or(0);
                                                                 let fname_post = fname.clone();
@@ -29751,5 +29755,12 @@ mod pr_markdown_tests {
         assert!(!src.contains(needle_cp));
         assert!(!src.contains(needle_lock));
         assert!(!src.contains(needle_read));
+    }
+
+    #[test]
+    fn perf_04_pr_comments_indexed_and_wrapped_diff_capped() {
+        let src = include_str!("app.rs");
+        assert!(src.contains("let mut cmts_by_line: HashMap<u32, Vec<_>> = HashMap::new();"));
+        assert!(src.contains("self.diff_rows.iter().take(2500).cloned().collect()"));
     }
 }

@@ -71,9 +71,9 @@
 - [x] **RACE-01** (`5d496ed`) `crates/oxide-app/src/app.rs` — Added per-repo `write_lock: Arc<Mutex<()>>` and `in_flight_writes` counter serializing `run_write_action_optimistic` and background `auto_fetch`.
 - [x] **RACE-02** (`bcbfe7a`) `crates/oxide-app/src/app.rs` — Guarded `WorkerEvent::Snapshot` with `same_repo_path` so stale snapshots from an older repo can never revert `self.repo_path`.
 - [x] **RACE-03** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Added `max_wait` cap against debounce starvation, error-triggered `StructuralChange` rescan, 256-path `pending` cap, and `normalize_watch_rel_path` (verbatim `\\?\` + case-insensitive).
-- [ ] **PERF-02** `crates/oxide-app/src/app.rs:13753-13764, 26441, 27171, 12668` — Synchronous full-file reads, `metadata`, `detect_index_lock`, and `has_cherry_pick_in_progress` inside `render()`
+- [x] **PERF-02** (`35abd77`) `crates/oxide-app/src/app.rs` — Moved preview doc reads/metadata (2 MB cap) to background `PreviewDocBadgeLoaded` worker, replaced `has_cherry_pick_in_progress` with cached `op == ActiveGitOp::CherryPick`, and reused cached `self.index_lock_age_secs` in `UndoTimeline`.
 - [x] **PERF-03** (`add1166`) `crates/oxide-app/src/app.rs` — Debounced `config.save()` 500 ms off the render thread during window resize/move.
-- [ ] **PERF-04** `crates/oxide-app/src/app.rs:20198-20230, 14191-14200` — Unvirtualized `pr_diff_scroll_body` and per-frame `diff_rows.clone()` in wrapped mode
+- [x] **PERF-04** `crates/oxide-app/src/app.rs` — Indexed PR inline comments by line in `cmts_by_line: HashMap` (`O(rows + comments)`) and capped wrapped diff clone at 2,500 rows *(full `uniform_list` PR diff virtualization tracked as follow-up with `ARCH-01`)*.
 - [ ] **ARCH-01** `crates/oxide-app/src/app.rs` — 29,433-line god-file (32,075 effective lines with `include!`) and 7,242-line `render_modal`
 - [x] **AI-01** (`aadc1d6`) `crates/oxide-core/src/ai.rs` — Trims quotes on JSON/YAML keys, redacts all `Bearer ` tokens per line, adds `TOKEN`, and resets truncated PEM skipping at 100 lines / `diff --git `.
 - [x] **AI-02** (`82e0f36`) `crates/oxide-core/src/ai.rs` — Case-insensitive & cross-tag XML delimiter neutralization (`neutralize_delimiter_tags`), wrapped all untrusted repo fields in prompt builders, hardened `build_nl_history_prompt`.
