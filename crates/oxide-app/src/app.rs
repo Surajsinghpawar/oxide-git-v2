@@ -419,6 +419,9 @@ pub enum Modal {
         context_text: String,
         show_prompt_preview: bool,
     },
+    AiSetupRequired {
+        feature: String,
+    },
     RemoveFilesFromCommit {
         commit_hash: String,
         commit_short: String,
@@ -1052,6 +1055,8 @@ pub struct OxideGitApp {
     pr_inline_reply_to: Option<u64>,
     notifications_show_log: bool,
     selected_pr_file_ix: Option<usize>,
+    open_pr_count: usize,
+    pr_initial_count_fetched: bool,
     pr_diff_source: Option<FileDiff>,
     pr_diff_rows: Vec<DiffDisplayRow>,
     pr_header_collapsed: bool,
@@ -1863,6 +1868,8 @@ impl OxideGitApp {
             pr_inline_reply_to: None,
             notifications_show_log: false,
             selected_pr_file_ix: None,
+            open_pr_count: 0,
+            pr_initial_count_fetched: false,
             pr_diff_source: None,
             pr_diff_rows: Vec::new(),
             pr_header_collapsed: false,
@@ -2541,6 +2548,13 @@ impl OxideGitApp {
                                 .find(|r| r.name == "origin")
                                 .or_else(|| self.remotes.first())
                                 .and_then(|r| github::parse_github_remote(&r.url));
+                            if self.github_remote.is_some()
+                                && !self.pr_initial_count_fetched
+                                && !self.prs_loading
+                            {
+                                self.pr_initial_count_fetched = true;
+                                self.load_prs_silent("open", true);
+                            }
                             self.diff_cache.clear();
                             self.preflight_cache.clear();
                             self.preflight_inflight.clear();
@@ -3249,6 +3263,15 @@ impl OxideGitApp {
                                 .selected_pr
                                 .filter(|num| list.iter().any(|p| p.number == *num));
                             self.prs = list;
+                            if self.pr_state_filter == "open" {
+                                self.open_pr_count = self.prs.len();
+                            } else if self.pr_state_filter == "all" {
+                                self.open_pr_count = self
+                                    .prs
+                                    .iter()
+                                    .filter(|p| p.state.eq_ignore_ascii_case("open"))
+                                    .count();
+                            }
                             self.prs_error = None;
                             if let Some(num) = keep {
                                 self.selected_pr = Some(num);
@@ -4728,6 +4751,8 @@ impl OxideGitApp {
         self.ctx_menu = None;
         self.popover = ActivePopover::None;
         self.prs.clear();
+        self.open_pr_count = 0;
+        self.pr_initial_count_fetched = false;
         self.prs_error = None;
         self.prs_loading = false;
         self.selected_pr = None;
@@ -6123,6 +6148,19 @@ impl OxideGitApp {
         oxide_core::ai::resolve_auth_token(self.config.ai.provider, gh_tok.as_deref())
     }
 
+    /// Guards every AI feature so unconfigured / unauthenticated users always get a clear
+    /// prompt to connect an AI provider (with one-click Open AI Settings & Browser Sign-In).
+    fn ensure_ai_ready_or_prompt(&mut self, feature: &str, cx: &mut Context<Self>) -> bool {
+        if self.is_ai_menu_visible() {
+            return true;
+        }
+        self.modal = Some(Modal::AiSetupRequired {
+            feature: feature.to_string(),
+        });
+        cx.notify();
+        false
+    }
+
     /// Returns `true` only when AI is configured and authenticated/ready — controls the top-level `AI ▾` menu.
     fn is_ai_menu_visible(&self) -> bool {
         use oxide_core::ai::{self, AiProviderKind};
@@ -6173,6 +6211,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("Generate Commit Message", cx) {
+            return;
+        }
         let has_staged = !staged_paths.is_empty();
         let unstaged_paths: Vec<String> = self.status.unstaged.iter().map(|e| e.path.clone()).collect();
         let active_op_name = (self.status.active_op != ActiveGitOp::None)
@@ -6188,15 +6229,6 @@ impl OxideGitApp {
             cx.notify();
             return;
         };
-        if !self.config.ai.is_enabled() {
-            if let Some(msg) = oxide_core::service::suggest_commit_message(&effective_paths) {
-                self.commit_summary_input.update(cx, |i, cx| i.set_value(msg, cx));
-                self.save_current_draft(cx);
-                self.set_toast("Used local heuristic (enable AI in Settings → AI for smarter drafts)", false);
-            }
-            cx.notify();
-            return;
-        }
         let Some(repo) = self.repo_path.clone() else { return };
         let cfg = self.config.ai.clone();
         let repo_key = repo.to_string_lossy().into_owned();
@@ -6249,6 +6281,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("Draft PR with AI", cx) {
+            return;
+        }
         let Some(repo) = self.repo_path.clone() else { return };
         let cfg = self.config.ai.clone();
         let repo_key = repo.to_string_lossy().into_owned();
@@ -6289,6 +6324,9 @@ impl OxideGitApp {
 
     fn do_ai_conflict_action(&mut self, explain_only: bool, cx: &mut Context<Self>) {
         if self.ai_busy {
+            return;
+        }
+        if !self.ensure_ai_ready_or_prompt(if explain_only { "Explain Conflict" } else { "Draft Merge Resolution" }, cx) {
             return;
         }
         let cfg = self.config.ai.clone();
@@ -6393,6 +6431,9 @@ impl OxideGitApp {
     }
 
     fn do_open_actions_logs(&mut self, run_id: u64, title: String, explain_with_ai: bool, cx: &mut Context<Self>) {
+        if explain_with_ai && !self.ensure_ai_ready_or_prompt("CI Log Diagnosis", cx) {
+            return;
+        }
         let Some(gh) = self.github_remote.clone() else { return };
         let (_, tok) = self.active_auth();
         let tx = self.tx.clone();
@@ -6502,6 +6543,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("Split Changes into Commits", cx) {
+            return;
+        }
         let Some(repo) = self.repo_path.clone() else { return };
         let cfg = self.config.ai.clone();
         let repo_key = repo.to_string_lossy().into_owned();
@@ -6540,6 +6584,9 @@ impl OxideGitApp {
 
     fn do_ai_bisect_rebase(&mut self, cx: &mut Context<Self>) {
         if self.ai_busy {
+            return;
+        }
+        if !self.ensure_ai_ready_or_prompt("Rebase / Bisect Assistant", cx) {
             return;
         }
         let Some(repo) = self.repo_path.clone() else { return };
@@ -6591,6 +6638,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("AI Command Finder", cx) {
+            return;
+        }
         let query = self.palette_input.read(cx).value().trim().to_string();
         if query.is_empty() {
             self.set_toast("Type what you want to do first (e.g. 'undo my last commit').", false);
@@ -6625,6 +6675,9 @@ impl OxideGitApp {
 
     fn do_ai_explain_error(&mut self, error_text: String, cx: &mut Context<Self>) {
         if self.ai_busy {
+            return;
+        }
+        if !self.ensure_ai_ready_or_prompt("AI Error Explanation", cx) {
             return;
         }
         let cfg = self.config.ai.clone();
@@ -6675,6 +6728,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("AI Pre-Commit Review", cx) {
+            return;
+        }
         let Some(repo) = self.repo_path.clone() else { return };
         let cfg = self.config.ai.clone();
         let repo_key = repo.to_string_lossy().into_owned();
@@ -6716,6 +6772,9 @@ impl OxideGitApp {
 
     fn do_ai_review_pr(&mut self, pr_num: u64, cx: &mut Context<Self>) {
         if self.ai_busy {
+            return;
+        }
+        if !self.ensure_ai_ready_or_prompt("AI PR Review", cx) {
             return;
         }
         let cfg = self.config.ai.clone();
@@ -6762,6 +6821,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("AI Diff Explanation", cx) {
+            return;
+        }
         let Some(diff) = self.current_diff.as_ref() else {
             self.show_error("Select a changed file first so AI can explain its diff.".to_string());
             cx.notify();
@@ -6802,6 +6864,9 @@ impl OxideGitApp {
     }
 
     fn open_ai_ask_modal(&mut self, cx: &mut Context<Self>) {
+        if !self.ensure_ai_ready_or_prompt("Ask AI About Diff", cx) {
+            return;
+        }
         let Some(diff) = self.current_diff.as_ref() else {
             self.show_error("Select a changed file first to ask AI about its diff.".to_string());
             cx.notify();
@@ -6863,6 +6928,9 @@ impl OxideGitApp {
         if self.ai_busy {
             return;
         }
+        if !self.ensure_ai_ready_or_prompt("AI Commit Summary", cx) {
+            return;
+        }
         let Some(det) = self.selected_commit_detail.as_ref() else {
             self.show_error("Select a commit in History first.".to_string());
             cx.notify();
@@ -6903,6 +6971,9 @@ impl OxideGitApp {
 
     fn do_ai_generate_changelog(&mut self, cx: &mut Context<Self>) {
         if self.ai_busy {
+            return;
+        }
+        if !self.ensure_ai_ready_or_prompt("AI Release Notes", cx) {
             return;
         }
         let Some(repo) = self.repo_path.clone() else { return };
@@ -6958,6 +7029,9 @@ impl OxideGitApp {
 
     fn do_ai_history_filter(&mut self, cx: &mut Context<Self>) {
         if self.ai_busy {
+            return;
+        }
+        if !self.ensure_ai_ready_or_prompt("History AI Search", cx) {
             return;
         }
         let query = self.history_filter_input.read(cx).value().trim().to_string();
@@ -12293,23 +12367,19 @@ impl OxideGitApp {
 
     fn render_sidebar_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let pr_label = if self.prs.is_empty() {
-            "PRs".to_string()
-        } else {
-            format!("PRs ({})", self.prs.len())
-        };
+        let open_pr_n = self.open_pr_count;
         let tabs = [
-            (ActiveTab::Changes, format!("Changes ({})", self.status.total_changes())),
-            (ActiveTab::History, "History".to_string()),
-            (ActiveTab::Stashes, "Branches".to_string()),
-            (ActiveTab::Prs, pr_label),
+            (ActiveTab::Changes, format!("Changes ({})", self.status.total_changes()), None),
+            (ActiveTab::History, "History".to_string(), None),
+            (ActiveTab::Stashes, "Branches".to_string(), None),
+            (ActiveTab::Prs, "PRs".to_string(), (open_pr_n > 0).then_some(open_pr_n)),
         ];
         div()
             .h(px(34.0))
             .flex()
             .border_b_1()
             .border_color(rgb(p.border_subtle))
-            .children(tabs.into_iter().map(|(tab, label)| {
+            .children(tabs.into_iter().map(|(tab, label, badge_opt)| {
                 let active = self.active_tab == tab;
                 div()
                     .id(match tab {
@@ -12322,12 +12392,13 @@ impl OxideGitApp {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .gap(px(5.0))
                     .text_size(px(FONT_XS))
                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                     .text_color(rgb(if active { p.text_pri } else { p.text_muted }))
                     .border_b_2()
                     .border_color(rgb(if active { p.accent } else { p.bg_panel }))
-                    .cursor_default()
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.active_tab = tab;
                         if tab == ActiveTab::Stashes && this.selected_stash_ref.is_none() {
@@ -12340,6 +12411,13 @@ impl OxideGitApp {
                         cx.notify();
                     }))
                     .child(label)
+                    .when_some(badge_opt, |d, n| {
+                        d.child(pill_badge(
+                            if n > 99 { "99+".to_string() } else { n.to_string() },
+                            p.accent,
+                            p.accent_bg,
+                        ))
+                    })
             }))
     }
 
@@ -18634,6 +18712,15 @@ impl OxideGitApp {
                         this.do_open_in_new_window();
                         cx.notify();
                     })))
+                    .when_some(self.repo_path.clone(), |d, cur_rp| {
+                        d.child(self.popover_item("act_open_editor", "icons/code.svg", "Open in code editor", "", cx.listener(move |this, _, _, cx| {
+                            this.popover = ActivePopover::None;
+                            if let Err(e) = git_ops::open_in_editor(&cur_rp, &this.config.editor) {
+                                this.show_error(e);
+                            }
+                            cx.notify();
+                        })))
+                    })
                     .child(self.popover_item("act_mission_ctrl", "icons/history.svg", "Mission Control dashboard…", "", cx.listener(|this, _, _, cx| {
                         this.popover = ActivePopover::None;
                         this.open_mission_control(cx);
@@ -18697,10 +18784,25 @@ impl OxideGitApp {
                                                         )
                                                         .child(
                                                             div().flex().items_center().gap(px(4.0)).flex_shrink_0()
+                                                                .child({
+                                                                    let rp_ed = rp.clone();
+                                                                    div().id(("ed_repo", idx)).p(px(3.0)).rounded(px(R_SM))
+                                                                        .hover(|s| s.bg(rgb(p.accent_bg)))
+                                                                        .cursor_pointer()
+                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.popover = ActivePopover::None;
+                                                                            if let Err(e) = git_ops::open_in_editor(&rp_ed, &this.config.editor) {
+                                                                                this.show_error(e);
+                                                                            }
+                                                                            cx.notify();
+                                                                        }))
+                                                                        .child(icon("icons/code.svg", 12.0, p.text_muted))
+                                                                })
                                                                 .child(
                                                                     div().id(("pin_repo", idx)).px(px(4.0)).py(px(1.0)).rounded(px(R_SM))
                                                                         .hover(|s| s.bg(rgb(p.accent_bg))).text_size(px(12.0))
-                                                                        .text_color(rgb(if is_pinned { p.mod_fg } else { p.text_muted })).cursor_default()
+                                                                        .text_color(rgb(if is_pinned { p.mod_fg } else { p.text_muted })).cursor_pointer()
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             cx.stop_propagation();
                                                                             let pinned = this.config.toggle_pin_repo(&r_pin);
@@ -20587,6 +20689,7 @@ impl OxideGitApp {
             | Modal::AiConfirmPostPrComment { .. }
             | Modal::AiSplitCommits { .. }
             | Modal::AiAsk { .. }
+            | Modal::AiSetupRequired { .. }
             | Modal::RemoveFilesFromCommit { .. }
             | Modal::SecurityAlerts { .. }
             | Modal::Actions { .. }
@@ -24095,6 +24198,36 @@ impl OxideGitApp {
             Modal::CreatePr { head_ref, draft } => {
                 let h_ok = head_ref.clone();
                 let h_ai = head_ref.clone();
+                let base_q = self.pr_create_base_input.read(cx).value().trim().to_ascii_lowercase();
+                let mut base_branches: Vec<String> = Vec::new();
+                for b in &self.branches {
+                    let clean = if b.is_remote {
+                        b.name.split_once('/').map(|(_, r)| r).unwrap_or(&b.name)
+                    } else {
+                        b.name.as_str()
+                    };
+                    if clean.eq_ignore_ascii_case("HEAD") || clean == head_ref {
+                        continue;
+                    }
+                    if !base_branches.iter().any(|x| x == clean) {
+                        base_branches.push(clean.to_string());
+                    }
+                }
+                base_branches.sort_by_key(|b| {
+                    let rank = match b.as_str() {
+                        "main" => 0,
+                        "master" => 1,
+                        "develop" => 2,
+                        _ => 3,
+                    };
+                    (rank, b.to_ascii_lowercase())
+                });
+                let filtered_bases: Vec<String> = base_branches
+                    .into_iter()
+                    .filter(|b| base_q.is_empty() || b.to_ascii_lowercase().contains(&base_q))
+                    .take(40)
+                    .collect();
+                let cur_base = self.pr_create_base_input.read(cx).value().trim().to_string();
                 let ent_c = cx.entity().clone();
                 let ent_s = ent_c.clone();
                 let ent_ok = ent_c.clone();
@@ -24113,12 +24246,12 @@ impl OxideGitApp {
                         remember_checked: false,
                         safe_label: "Cancel".into(),
                         primary_label: Some(if draft { "Create draft PR".into() } else { "Create PR".into() }),
-                        primary_enabled: true,
+                        primary_enabled: !cur_base.is_empty(),
                         extra_footer_left: Some(
                             div().id("cpr_ai_draft")
                                 .h(px(24.0)).px(px(8.0)).rounded(px(R_SM))
                                 .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
-                                .flex().items_center().gap(px(4.0)).cursor_default()
+                                .flex().items_center().gap(px(4.0)).cursor_pointer()
                                 .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let base = this.pr_create_base_input.read(cx).value();
@@ -24130,10 +24263,60 @@ impl OxideGitApp {
                         ),
                     },
                     vec![
-                        crate::dialog::dialog_field_row("Base branch", self.pr_create_base_input.clone().into_any_element(), None, &p),
+                        crate::dialog::dialog_field_row(
+                            "Base branch (search or click below)",
+                            div().flex().flex_col().gap(px(4.0))
+                                .child(self.pr_create_base_input.clone())
+                                .when(!filtered_bases.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("cpr_base_list")
+                                            .max_h(px(116.0))
+                                            .overflow_y_scroll()
+                                            .rounded(px(R_MD))
+                                            .bg(rgb(p.bg_canvas))
+                                            .border_1()
+                                            .border_color(rgb(p.border_subtle))
+                                            .p(px(3.0))
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .children(filtered_bases.into_iter().enumerate().map(|(ix, bname)| {
+                                                let active = bname == cur_base;
+                                                let b_set = bname.clone();
+                                                div()
+                                                    .id(("cpr_bopt", ix))
+                                                    .h(px(24.0))
+                                                    .px(px(8.0))
+                                                    .rounded(px(R_SM))
+                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
+                                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap(px(6.0))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let val = b_set.clone();
+                                                        this.pr_create_base_input.update(cx, |i, cx| i.set_value(val, cx));
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        div().flex().items_center().gap(px(6.0)).min_w_0()
+                                                            .child(icon("icons/branch.svg", 11.0, if active { p.accent } else { p.text_muted }))
+                                                            .child(div().font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(if active { p.accent } else { p.text_pri })).truncate().child(bname)),
+                                                    )
+                                                    .when(active, |d2| d2.child(icon("icons/check.svg", 10.5, p.accent)))
+                                            })),
+                                    )
+                                })
+                                .into_any_element(),
+                            None,
+                            &p,
+                        ),
                         crate::dialog::dialog_field_row("Title", self.pr_create_title_input.clone().into_any_element(), None, &p),
                         crate::dialog::dialog_field_row("Description", self.pr_create_body_input.clone().into_any_element(), None, &p),
-                        div().id("cpr_draft").flex().items_center().gap(px(8.0)).cursor_default()
+                        div().id("cpr_draft").flex().items_center().gap(px(8.0)).cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(Modal::CreatePr { draft: d, .. }) = this.modal.as_mut() { *d = !*d; }
                                 cx.notify();
@@ -24152,6 +24335,67 @@ impl OxideGitApp {
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_create_pr(h_ok.clone(), draft, cx); }); },
+                    None,
+                );
+            }
+            Modal::AiSetupRequired { feature } => {
+                let has_gh = self.active_auth().1.is_some();
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let gh_btn = (!has_gh).then(|| {
+                    let ent_gh = ent_c.clone();
+                    secondary_btn("aisu_gh_login", "Sign in with Browser", &p)
+                        .h(px(30.0))
+                        .on_click(move |_, _, cx| {
+                            let _ = ent_gh.update(cx, |this, cx| {
+                                this.config.ai.provider = oxide_core::ai::AiProviderKind::GitHubModels;
+                                this.config.ai.base_url.clear();
+                                this.config.save();
+                                this.do_gcm_browser_login("github.com".to_string(), this.repo_path.is_some(), false);
+                                this.modal = None;
+                                this.pending_root_focus = true;
+                                this.set_toast("Opening GitHub browser sign-in for GitHub Models…", false);
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element()
+                });
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/sparkles.svg",
+                        icon_color: p.accent,
+                        title: "Connect an AI Provider".into(),
+                        description: Some(
+                            format!(
+                                "To use \"{feature}\", connect an AI provider first. You can sign in with GitHub in your browser (no API key needed), use a local Ollama/LM Studio server, or add an API key."
+                            )
+                            .into(),
+                        ),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Open AI Settings".into()),
+                        primary_enabled: true,
+                        extra_footer_left: gh_btn,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.settings_category = SettingsCategory::Ai;
+                            this.open_settings_modal(cx);
+                        });
+                    },
                     None,
                 );
             }
