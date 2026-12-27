@@ -579,3 +579,15 @@ fn sec_07_windows_toast_script_uses_env_vars_not_interpolation() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
     }
 }
+
+#[test]
+fn sec_10_credential_fill_rejects_newline_injection() {
+    use oxide_core::accounts::format_credential_fill_query;
+    assert!(format_credential_fill_query("github.com", "alice\nhost=evil.com").is_none());
+    assert!(format_credential_fill_query("github.com", "alice\r\nprotocol=http").is_none());
+    assert!(format_credential_fill_query("github.com", "alice\0bob").is_none());
+    assert!(format_credential_fill_query("github.com\npath=x", "alice").is_some()); // stripped in normalize_host
+    let ok = format_credential_fill_query("github.com", "alice").unwrap();
+    assert_eq!(ok, "protocol=https\nhost=github.com\nusername=alice\n\n");
+    assert!(!normalize_host("github.com\r\nevil").contains('\n'));
+}

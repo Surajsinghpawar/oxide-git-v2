@@ -161,12 +161,23 @@ pub fn gcm_browser_login(host: &str) -> Result<Vec<String>, String> {
     Ok(list_gcm_accounts(&clean))
 }
 
-pub fn read_gcm_token(host: &str, username: &str) -> Option<String> {
-    use std::io::Write;
-    let clean = crate::github::normalize_host(host);
-    if clean.is_empty() || username.trim().is_empty() {
+/// Builds a `git credential fill` stdin request, rejecting embedded newlines/NUL/control chars.
+pub fn format_credential_fill_query(host: &str, username: &str) -> Option<String> {
+    let clean_host = crate::github::normalize_host(host);
+    let clean_user = username.trim();
+    if clean_host.is_empty()
+        || clean_user.is_empty()
+        || clean_host.chars().any(|c| c.is_control() || c.is_whitespace())
+        || clean_user.chars().any(|c| c.is_control())
+    {
         return None;
     }
+    Some(format!("protocol=https\nhost={clean_host}\nusername={clean_user}\n\n"))
+}
+
+pub fn read_gcm_token(host: &str, username: &str) -> Option<String> {
+    use std::io::Write;
+    let query = format_credential_fill_query(host, username)?;
     let mut cmd = Command::new("git");
     cmd.args(["credential", "fill"])
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -180,9 +191,7 @@ pub fn read_gcm_token(host: &str, username: &str) -> Option<String> {
     cmd.creation_flags(CREATE_NO_WINDOW);
     let mut child = cmd.spawn().ok()?;
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(
-            format!("protocol=https\nhost={clean}\nusername={}\n\n", username.trim()).as_bytes(),
-        );
+        let _ = stdin.write_all(query.as_bytes());
     }
     let out = child.wait_with_output().ok()?;
     if !out.status.success() {

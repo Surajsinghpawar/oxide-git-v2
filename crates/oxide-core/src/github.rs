@@ -11,7 +11,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Canonicalizes a Git/GitHub host: strips scheme, `user@`, path, trailing slash,
 /// and default ports (`:443`, `:80`, `:22`), while preserving custom ports (e.g. `:8443`).
 pub fn normalize_host(raw: &str) -> String {
-    let mut h = raw.trim();
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\r' | '\n' | '\0'))
+        .collect();
+    let mut h = cleaned.as_str();
     for prefix in ["https://", "http://", "ssh://", "git://"] {
         if let Some(rest) = h.strip_prefix(prefix) {
             h = rest;
