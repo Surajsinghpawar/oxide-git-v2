@@ -18,6 +18,12 @@ Compression=lzma2
 SolidCompression=yes
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
+#ifdef SIGN_TOOL
+; Pass /DSIGN_TOOL="signtool sign /tr http://timestamp.digicert.com /td sha256 /fd sha256 /a $f"
+; to ISCC on release builds to Authenticode-sign both the installer and uninstaller (SEC-18).
+SignTool=oxide {#SIGN_TOOL}
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "..\OxideGit.v1.exe"; DestDir: "{app}"; Flags: ignoreversion

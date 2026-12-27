@@ -1,5 +1,5 @@
 use crate::theme::{Palette, R_SM};
-use gpui::{div, prelude::*, px, rgb, Div, ScrollStrategy, UniformListScrollHandle};
+use gpui::{Div, ScrollStrategy, UniformListScrollHandle, div, prelude::*, px, rgb};
 
 /// Computes a safe max pixel height for any dropdown/popover/menu relative to the window height.
 pub fn max_popup_height(window_height: f32, reserved_px: f32, cap_px: f32) -> f32 {
@@ -8,7 +8,12 @@ pub fn max_popup_height(window_height: f32, reserved_px: f32, cap_px: f32) -> f3
 
 /// Handles standard vertical list keyboard navigation (`Up`, `Down`, `PageUp`, `PageDown`, `Home`, `End`).
 /// Returns `Some(new_index)` when the key was a navigation key.
-pub fn handle_popup_nav_key(key: &str, current: usize, total: usize, page_size: usize) -> Option<usize> {
+pub fn handle_popup_nav_key(
+    key: &str,
+    current: usize,
+    total: usize,
+    page_size: usize,
+) -> Option<usize> {
     if total == 0 {
         return None;
     }
@@ -97,7 +102,8 @@ pub fn render_popup_scrollbar(
     let ratio = (visible_items as f32 / total_items as f32).clamp(0.10, 0.90);
     let thumb_h = (track_height_px * ratio).max(22.0);
     let travel = (track_height_px - thumb_h).max(0.0);
-    let frac = (active_index as f32 / (total_items.saturating_sub(1).max(1)) as f32).clamp(0.0, 1.0);
+    let frac =
+        (active_index as f32 / (total_items.saturating_sub(1).max(1)) as f32).clamp(0.0, 1.0);
     let thumb_top = travel * frac;
 
     Some(

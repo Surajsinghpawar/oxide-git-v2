@@ -1,10 +1,10 @@
-use crate::theme::{Palette, LANE_COLORS_DARK, LANE_COLORS_LIGHT};
+use crate::theme::{LANE_COLORS_DARK, LANE_COLORS_LIGHT, Palette};
 use gpui::{
-    canvas, fill, point, px, rgb, size, Bounds, IntoElement, PathBuilder, Pixels, Point,
-    Styled, Window,
+    Bounds, IntoElement, PathBuilder, Pixels, Point, Styled, Window, canvas, fill, point, px, rgb,
+    size,
 };
 use oxide_core::graph::GraphRow;
-use oxide_core::models::{author_avatar, CommitFileStat, RefBadge, RefBadgeKind};
+use oxide_core::models::{CommitFileStat, RefBadge, RefBadgeKind, author_avatar};
 use std::collections::{BTreeMap, HashSet};
 
 pub const MAX_VISIBLE_LANES: usize = 6;
@@ -86,7 +86,10 @@ pub fn render_graph_gutter(
                 let r = 3.5;
                 window.paint_quad(
                     fill(
-                        Bounds::new(point(x - px(r), mid_y - px(r)), size(px(r * 2.0), px(r * 2.0))),
+                        Bounds::new(
+                            point(x - px(r), mid_y - px(r)),
+                            size(px(r * 2.0), px(r * 2.0)),
+                        ),
                         rgb(fallback_col),
                     )
                     .corner_radii(px(r)),

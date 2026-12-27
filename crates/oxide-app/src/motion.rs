@@ -122,7 +122,14 @@ impl MotionTrack {
     }
 
     /// Starts (or smoothly interrupts) a transition toward `target`.
-    pub fn trigger(&mut self, from_override: Option<f32>, target: f32, duration_ms: u64, entering: bool, reduced: bool) {
+    pub fn trigger(
+        &mut self,
+        from_override: Option<f32>,
+        target: f32,
+        duration_ms: u64,
+        entering: bool,
+        reduced: bool,
+    ) {
         let now = Instant::now();
         if reduced || duration_ms == DURATION_INSTANT_MS {
             self.from = target;
@@ -150,7 +157,11 @@ impl MotionTrack {
         };
         let elapsed_ms = now.saturating_duration_since(t0).as_secs_f32() * 1000.0;
         let raw = (elapsed_ms / self.duration_ms as f32).clamp(0.0, 1.0);
-        let eased = if self.entering { ease_out(raw) } else { ease_in(raw) };
+        let eased = if self.entering {
+            ease_out(raw)
+        } else {
+            ease_in(raw)
+        };
         self.from + (self.to - self.from) * eased
     }
 
@@ -202,24 +213,29 @@ impl Default for MotionState {
 
 impl MotionState {
     pub fn on_popover_open(&mut self, reduced: bool) {
-        self.popover.trigger(Some(0.0), 1.0, DURATION_FAST_MS, true, reduced);
+        self.popover
+            .trigger(Some(0.0), 1.0, DURATION_FAST_MS, true, reduced);
     }
 
     pub fn on_modal_open(&mut self, reduced: bool) {
-        self.modal.trigger(Some(0.0), 1.0, DURATION_NORMAL_MS, true, reduced);
+        self.modal
+            .trigger(Some(0.0), 1.0, DURATION_NORMAL_MS, true, reduced);
     }
 
     pub fn on_toast_show(&mut self, reduced: bool) {
-        self.toast.trigger(Some(0.0), 1.0, DURATION_NORMAL_MS, true, reduced);
+        self.toast
+            .trigger(Some(0.0), 1.0, DURATION_NORMAL_MS, true, reduced);
     }
 
     pub fn on_tab_switch(&mut self, reduced: bool) {
-        self.tab.trigger(Some(0.0), 1.0, DURATION_FAST_MS, true, reduced);
+        self.tab
+            .trigger(Some(0.0), 1.0, DURATION_FAST_MS, true, reduced);
     }
 
     #[allow(dead_code)]
     pub fn on_group_toggle(&mut self, reduced: bool) {
-        self.group.trigger(Some(0.0), 1.0, DURATION_FAST_MS, true, reduced);
+        self.group
+            .trigger(Some(0.0), 1.0, DURATION_FAST_MS, true, reduced);
     }
 
     /// Triggers a brief fade/slide transition when a file moves between Unstaged ↔ Staged.
@@ -277,7 +293,8 @@ impl MotionState {
         if elapsed < DURATION_NORMAL_MS as f32 {
             Some(ease_out(elapsed / DURATION_NORMAL_MS as f32))
         } else if elapsed > (DURATION_COMMIT_CHECK_MS - DURATION_SLOW_MS) as f32 {
-            let tail = (elapsed - (DURATION_COMMIT_CHECK_MS - DURATION_SLOW_MS) as f32) / DURATION_SLOW_MS as f32;
+            let tail = (elapsed - (DURATION_COMMIT_CHECK_MS - DURATION_SLOW_MS) as f32)
+                / DURATION_SLOW_MS as f32;
             Some(1.0 - ease_in(tail))
         } else {
             Some(1.0)
@@ -309,7 +326,11 @@ impl MotionState {
         if elapsed >= DURATION_SLOW_MS as f32 {
             return None;
         }
-        Some((path.clone(), *to_staged, ease_out(elapsed / DURATION_SLOW_MS as f32)))
+        Some((
+            path.clone(),
+            *to_staged,
+            ease_out(elapsed / DURATION_SLOW_MS as f32),
+        ))
     }
 
     /// True ONLY when at least one animation or busy spinner is active.
@@ -321,8 +342,7 @@ impl MotionState {
         if reduced {
             return false;
         }
-        busy
-            || self.popover.is_active(now, false)
+        busy || self.popover.is_active(now, false)
             || self.modal.is_active(now, false)
             || self.toast.is_active(now, false)
             || self.tab.is_active(now, false)
@@ -348,11 +368,17 @@ mod tests {
     fn easing_curves_are_monotonic_with_correct_shape() {
         assert_eq!(ease_out(0.0), 0.0);
         assert_eq!(ease_out(1.0), 1.0);
-        assert!(ease_out(0.5) > 0.7, "ease_out should accelerate fast and settle softly");
+        assert!(
+            ease_out(0.5) > 0.7,
+            "ease_out should accelerate fast and settle softly"
+        );
 
         assert_eq!(ease_in(0.0), 0.0);
         assert_eq!(ease_in(1.0), 1.0);
-        assert!(ease_in(0.5) < 0.3, "ease_in should start softly and accelerate out");
+        assert!(
+            ease_in(0.5) < 0.3,
+            "ease_in should start softly and accelerate out"
+        );
     }
 
     #[test]

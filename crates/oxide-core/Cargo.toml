@@ -6,7 +6,7 @@ license.workspace = true
 description = "Pure Rust Git core library for OxideGit (zero UI dependencies, zero C dependencies)"
 
 [dependencies]
-gix = { version = "0.91.0", features = ["max-performance", "parallel", "status", "dirwalk", "blob-diff", "revision", "index"] }
+gix = { version = "=0.91.0", features = ["max-performance", "parallel", "status", "dirwalk", "blob-diff", "revision", "index"] }
 notify = "9.0.1"
 rayon = "1.12.0"
 serde = { version = "1.0", features = ["derive"] }

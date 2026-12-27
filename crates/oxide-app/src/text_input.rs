@@ -1,7 +1,7 @@
-use crate::theme::{r, Palette};
+use crate::theme::{Palette, r};
 use gpui::{
-    div, prelude::*, px, rgb, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, Render, Window,
+    ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Render, Window,
+    div, prelude::*, px, rgb,
 };
 
 #[derive(Debug, Clone)]
@@ -39,11 +39,7 @@ impl Focusable for TextInput {
 }
 
 impl TextInput {
-    pub fn new(
-        cx: &mut Context<Self>,
-        placeholder: impl Into<String>,
-        palette: Palette,
-    ) -> Self {
+    pub fn new(cx: &mut Context<Self>, placeholder: impl Into<String>, palette: Palette) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
             value: String::new(),
@@ -158,10 +154,20 @@ impl TextInput {
 
     fn prev_word_boundary(&self, idx: usize) -> usize {
         let mut p = self.prev_char_boundary(idx);
-        while p > 0 && self.value[p..].chars().next().is_some_and(|c| c.is_whitespace()) {
+        while p > 0
+            && self.value[p..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace())
+        {
             p = self.prev_char_boundary(p);
         }
-        while p > 0 && !self.value[..p].chars().last().is_some_and(|c| c.is_whitespace()) {
+        while p > 0
+            && !self.value[..p]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_whitespace())
+        {
             p = self.prev_char_boundary(p);
         }
         p
@@ -170,17 +176,31 @@ impl TextInput {
     fn next_word_boundary(&self, idx: usize) -> usize {
         let len = self.value.len();
         let mut n = idx;
-        while n < len && !self.value[n..].chars().next().is_some_and(|c| c.is_whitespace()) {
+        while n < len
+            && !self.value[n..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace())
+        {
             n = self.next_char_boundary(n);
         }
-        while n < len && self.value[n..].chars().next().is_some_and(|c| c.is_whitespace()) {
+        while n < len
+            && self.value[n..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace())
+        {
             n = self.next_char_boundary(n);
         }
         n
     }
 
     fn push_undo(&mut self) {
-        if self.undo_stack.last().is_some_and(|(v, _)| v == &self.value) {
+        if self
+            .undo_stack
+            .last()
+            .is_some_and(|(v, _)| v == &self.value)
+        {
             return;
         }
         self.undo_stack.push((self.value.clone(), self.cursor));
@@ -394,15 +414,23 @@ impl Render for TextInput {
             if self.password {
                 let n = self.value[..self.cursor].chars().count();
                 let all: Vec<char> = display_text.chars().collect();
-                (all[..n].iter().collect::<String>(), all[n..].iter().collect::<String>())
+                (
+                    all[..n].iter().collect::<String>(),
+                    all[n..].iter().collect::<String>(),
+                )
             } else {
-                (self.value[..self.cursor].to_string(), self.value[self.cursor..].to_string())
+                (
+                    self.value[..self.cursor].to_string(),
+                    self.value[self.cursor..].to_string(),
+                )
             }
         } else {
             (display_text, String::new())
         };
 
-        let min_h = r(self.min_height_override.unwrap_or(if self.multiline { 64.0 } else { 32.0 }));
+        let min_h = r(self
+            .min_height_override
+            .unwrap_or(if self.multiline { 64.0 } else { 32.0 }));
 
         div()
             .id(&self.focus_handle)
@@ -414,35 +442,42 @@ impl Render for TextInput {
                     cx.notify();
                 }
             }))
-            .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, window, cx| {
-                if this.disabled {
-                    return;
-                }
-                this.focus_handle.focus(window, cx);
-                if this.value.is_empty() {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                        let clean = if this.multiline {
-                            text.replace('\r', "")
-                        } else {
-                            text.replace(['\r', '\n'], " ")
-                        };
-                        if !clean.is_empty() {
-                            this.replace_selection_or_insert(&clean);
-                            cx.emit(TextInputEvent::Changed(this.value.clone()));
-                        }
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, _, window, cx| {
+                    if this.disabled {
+                        return;
                     }
-                } else if !this.password {
-                    this.select_all = true;
-                    cx.write_to_clipboard(ClipboardItem::new_string(this.value.clone()));
-                }
-                cx.notify();
-            }))
+                    this.focus_handle.focus(window, cx);
+                    if this.value.is_empty() {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                            let clean = if this.multiline {
+                                text.replace('\r', "")
+                            } else {
+                                text.replace(['\r', '\n'], " ")
+                            };
+                            if !clean.is_empty() {
+                                this.replace_selection_or_insert(&clean);
+                                cx.emit(TextInputEvent::Changed(this.value.clone()));
+                            }
+                        }
+                    } else if !this.password {
+                        this.select_all = true;
+                        cx.write_to_clipboard(ClipboardItem::new_string(this.value.clone()));
+                    }
+                    cx.notify();
+                }),
+            )
             .w_full()
             .min_h(min_h)
             .px(r(if self.mono { 8.0 } else { 10.0 }))
             .py(r(6.0))
             .rounded(r(6.0))
-            .bg(rgb(if self.disabled { p.bg_panel } else { p.bg_input }))
+            .bg(rgb(if self.disabled {
+                p.bg_panel
+            } else {
+                p.bg_input
+            }))
             .border_1()
             .border_color(rgb(if self.error {
                 p.del_fg

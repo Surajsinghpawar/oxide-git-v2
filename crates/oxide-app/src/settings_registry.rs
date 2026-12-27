@@ -127,7 +127,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: None,
         restart_required: true,
     },
-
     // Git
     SettingMeta {
         id: "commit_template",
@@ -165,7 +164,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: Some("after_merge_choice"),
         restart_required: false,
     },
-
     // Diff
     SettingMeta {
         id: "diff_font_size",
@@ -194,7 +192,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: None,
         restart_required: false,
     },
-
     // Tools
     SettingMeta {
         id: "editor",
@@ -214,7 +211,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: Some("terminal"),
         restart_required: false,
     },
-
     // Network
     SettingMeta {
         id: "http_proxy",
@@ -234,14 +230,24 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: Some("ca_bundle_path"),
         restart_required: false,
     },
-
     // AI assistant
     SettingMeta {
         id: "ai_provider",
         category: SettingsCategory::Ai,
         label: "AI provider",
         description: "Choose GitHub Models (uses your GitHub sign-in), OpenAI, Gemini, Claude, local Ollama/LM Studio, or a custom endpoint.",
-        keywords: &["ai", "copilot", "chatgpt", "openai", "gemini", "claude", "ollama", "lm studio", "llm", "model"],
+        keywords: &[
+            "ai",
+            "copilot",
+            "chatgpt",
+            "openai",
+            "gemini",
+            "claude",
+            "ollama",
+            "lm studio",
+            "llm",
+            "model",
+        ],
         config_key: Some("ai"),
         restart_required: false,
     },
@@ -250,7 +256,16 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "AI API key",
         description: "Stored securely in Windows Credential Manager — never written to config files.",
-        keywords: &["ai", "api key", "token", "secret", "credential", "openai", "gemini", "claude"],
+        keywords: &[
+            "ai",
+            "api key",
+            "token",
+            "secret",
+            "credential",
+            "openai",
+            "gemini",
+            "claude",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -259,7 +274,16 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "AI endpoint override",
         description: "Optional custom OpenAI-compatible URL (e.g. OpenRouter, Groq, Azure, or corporate gateway).",
-        keywords: &["ai", "endpoint", "base url", "openrouter", "groq", "azure", "gateway", "vllm"],
+        keywords: &[
+            "ai",
+            "endpoint",
+            "base url",
+            "openrouter",
+            "groq",
+            "azure",
+            "gateway",
+            "vllm",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -277,7 +301,9 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "Smart model",
         description: "Used for drafting merge conflict resolutions.",
-        keywords: &["ai", "model", "smart", "pro", "sonnet", "gpt-4o", "conflict"],
+        keywords: &[
+            "ai", "model", "smart", "pro", "sonnet", "gpt-4o", "conflict",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -286,7 +312,9 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "Team style instructions",
         description: "Optional rules appended to Commit and PR drafts (e.g. Jira ticket prefix or tone).",
-        keywords: &["ai", "style", "prompt", "jira", "template", "commit", "tone"],
+        keywords: &[
+            "ai", "style", "prompt", "jira", "template", "commit", "tone",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -295,7 +323,17 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "Auto-fetch available options",
         description: "Automatically detect local servers, CLIs, and fetch available models when opening AI settings, switching providers, or saving a key.",
-        keywords: &["ai", "auto", "fetch", "models", "detect", "ollama", "lm studio", "cli", "refresh"],
+        keywords: &[
+            "ai",
+            "auto",
+            "fetch",
+            "models",
+            "detect",
+            "ollama",
+            "lm studio",
+            "cli",
+            "refresh",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -304,7 +342,9 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "Redact secrets before sending",
         description: "Automatically strips API keys, tokens, private keys, and .env secrets before sending diffs to cloud AI.",
-        keywords: &["ai", "privacy", "redact", "secret", "security", "env", "token"],
+        keywords: &[
+            "ai", "privacy", "redact", "secret", "security", "env", "token",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -313,7 +353,15 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "Block cloud AI for this repository",
         description: "Prevents sending diffs from the currently open repository to cloud providers; local Ollama/LM Studio remain allowed.",
-        keywords: &["ai", "privacy", "repo", "local", "block", "cloud", "enterprise"],
+        keywords: &[
+            "ai",
+            "privacy",
+            "repo",
+            "local",
+            "block",
+            "cloud",
+            "enterprise",
+        ],
         config_key: None,
         restart_required: false,
     },
@@ -331,11 +379,12 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         category: SettingsCategory::Ai,
         label: "Cloud AI data consent",
         description: "Shows what is sent and where before your first cloud AI request, with reset option.",
-        keywords: &["ai", "consent", "privacy", "notice", "terms", "tos", "policy"],
+        keywords: &[
+            "ai", "consent", "privacy", "notice", "terms", "tos", "policy",
+        ],
         config_key: None,
         restart_required: false,
     },
-
     // Accounts
     SettingMeta {
         id: "accounts_overview",
@@ -346,7 +395,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: Some("active_account_id"),
         restart_required: false,
     },
-
     // Keyboard
     SettingMeta {
         id: "custom_shortcuts",
@@ -357,7 +405,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: Some("custom_shortcuts"),
         restart_required: false,
     },
-
     // Notifications & help
     SettingMeta {
         id: "tooltip_mode",
@@ -395,7 +442,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: Some("telemetry_enabled"),
         restart_required: false,
     },
-
     // System
     SettingMeta {
         id: "start_with_windows",
@@ -433,7 +479,6 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         config_key: None,
         restart_required: false,
     },
-
     // Danger zone
     SettingMeta {
         id: "reset_confirmations",
@@ -463,7 +508,10 @@ pub fn setting_matches_query(meta: &SettingMeta, query: &str) -> bool {
     meta.label.to_ascii_lowercase().contains(&q)
         || meta.description.to_ascii_lowercase().contains(&q)
         || meta.category.label().to_ascii_lowercase().contains(&q)
-        || meta.keywords.iter().any(|k| k.to_ascii_lowercase().contains(&q))
+        || meta
+            .keywords
+            .iter()
+            .any(|k| k.to_ascii_lowercase().contains(&q))
 }
 
 pub fn count_matches_in_category(cat: SettingsCategory, query: &str) -> usize {

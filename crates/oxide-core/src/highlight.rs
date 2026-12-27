@@ -23,7 +23,9 @@ impl Lang {
             "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => Self::JsTs,
             "py" | "pyi" => Self::Python,
             "go" => Self::Go,
-            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "cs" | "java" | "kt" | "swift" => Self::CFamily,
+            "c" | "h" | "cc" | "cpp" | "hpp" | "cxx" | "cs" | "java" | "kt" | "swift" => {
+                Self::CFamily
+            }
             "toml" | "yaml" | "yml" | "ini" => Self::TomlYaml,
             "json" | "jsonc" => Self::Json,
             "md" | "markdown" => Self::Markdown,
@@ -55,49 +57,216 @@ fn is_keyword(lang: Lang, word: &str) -> bool {
     match lang {
         Lang::Rust => matches!(
             word,
-            "as" | "async" | "await" | "break" | "const" | "continue" | "crate" | "dyn"
-                | "else" | "enum" | "extern" | "false" | "fn" | "for" | "if" | "impl"
-                | "in" | "let" | "loop" | "match" | "mod" | "move" | "mut" | "pub"
-                | "ref" | "return" | "self" | "Self" | "static" | "struct" | "super"
-                | "trait" | "true" | "type" | "unsafe" | "use" | "where" | "while"
+            "as" | "async"
+                | "await"
+                | "break"
+                | "const"
+                | "continue"
+                | "crate"
+                | "dyn"
+                | "else"
+                | "enum"
+                | "extern"
+                | "false"
+                | "fn"
+                | "for"
+                | "if"
+                | "impl"
+                | "in"
+                | "let"
+                | "loop"
+                | "match"
+                | "mod"
+                | "move"
+                | "mut"
+                | "pub"
+                | "ref"
+                | "return"
+                | "self"
+                | "Self"
+                | "static"
+                | "struct"
+                | "super"
+                | "trait"
+                | "true"
+                | "type"
+                | "unsafe"
+                | "use"
+                | "where"
+                | "while"
         ),
         Lang::JsTs => matches!(
             word,
-            "async" | "await" | "break" | "case" | "catch" | "class" | "const" | "continue"
-                | "default" | "delete" | "else" | "enum" | "export" | "extends" | "false"
-                | "finally" | "for" | "from" | "function" | "if" | "implements" | "import"
-                | "in" | "interface" | "let" | "new" | "null" | "of" | "return" | "static"
-                | "switch" | "this" | "throw" | "true" | "try" | "type" | "typeof"
-                | "undefined" | "var" | "void" | "while"
+            "async"
+                | "await"
+                | "break"
+                | "case"
+                | "catch"
+                | "class"
+                | "const"
+                | "continue"
+                | "default"
+                | "delete"
+                | "else"
+                | "enum"
+                | "export"
+                | "extends"
+                | "false"
+                | "finally"
+                | "for"
+                | "from"
+                | "function"
+                | "if"
+                | "implements"
+                | "import"
+                | "in"
+                | "interface"
+                | "let"
+                | "new"
+                | "null"
+                | "of"
+                | "return"
+                | "static"
+                | "switch"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "type"
+                | "typeof"
+                | "undefined"
+                | "var"
+                | "void"
+                | "while"
         ),
         Lang::Python => matches!(
             word,
-            "and" | "as" | "assert" | "async" | "await" | "break" | "class" | "continue"
-                | "def" | "elif" | "else" | "except" | "False" | "finally" | "for" | "from"
-                | "if" | "import" | "in" | "is" | "lambda" | "None" | "not" | "or" | "pass"
-                | "raise" | "return" | "True" | "try" | "while" | "with" | "yield"
+            "and"
+                | "as"
+                | "assert"
+                | "async"
+                | "await"
+                | "break"
+                | "class"
+                | "continue"
+                | "def"
+                | "elif"
+                | "else"
+                | "except"
+                | "False"
+                | "finally"
+                | "for"
+                | "from"
+                | "if"
+                | "import"
+                | "in"
+                | "is"
+                | "lambda"
+                | "None"
+                | "not"
+                | "or"
+                | "pass"
+                | "raise"
+                | "return"
+                | "True"
+                | "try"
+                | "while"
+                | "with"
+                | "yield"
         ),
         Lang::Go => matches!(
             word,
-            "break" | "case" | "chan" | "const" | "continue" | "default" | "defer" | "else"
-                | "false" | "for" | "func" | "go" | "if" | "import" | "interface" | "map"
-                | "nil" | "package" | "range" | "return" | "select" | "struct" | "switch"
-                | "true" | "type" | "var"
+            "break"
+                | "case"
+                | "chan"
+                | "const"
+                | "continue"
+                | "default"
+                | "defer"
+                | "else"
+                | "false"
+                | "for"
+                | "func"
+                | "go"
+                | "if"
+                | "import"
+                | "interface"
+                | "map"
+                | "nil"
+                | "package"
+                | "range"
+                | "return"
+                | "select"
+                | "struct"
+                | "switch"
+                | "true"
+                | "type"
+                | "var"
         ),
         Lang::CFamily => matches!(
             word,
-            "auto" | "bool" | "break" | "case" | "catch" | "char" | "class" | "const"
-                | "continue" | "default" | "double" | "else" | "enum" | "false" | "float"
-                | "for" | "if" | "int" | "long" | "namespace" | "new" | "null" | "nullptr"
-                | "private" | "protected" | "public" | "return" | "short" | "static"
-                | "struct" | "switch" | "template" | "this" | "throw" | "true" | "try"
-                | "typedef" | "using" | "virtual" | "void" | "while"
+            "auto"
+                | "bool"
+                | "break"
+                | "case"
+                | "catch"
+                | "char"
+                | "class"
+                | "const"
+                | "continue"
+                | "default"
+                | "double"
+                | "else"
+                | "enum"
+                | "false"
+                | "float"
+                | "for"
+                | "if"
+                | "int"
+                | "long"
+                | "namespace"
+                | "new"
+                | "null"
+                | "nullptr"
+                | "private"
+                | "protected"
+                | "public"
+                | "return"
+                | "short"
+                | "static"
+                | "struct"
+                | "switch"
+                | "template"
+                | "this"
+                | "throw"
+                | "true"
+                | "try"
+                | "typedef"
+                | "using"
+                | "virtual"
+                | "void"
+                | "while"
         ),
         Lang::TomlYaml | Lang::Json => matches!(word, "true" | "false" | "null"),
         Lang::Shell => matches!(
             word,
-            "if" | "then" | "else" | "elif" | "fi" | "for" | "in" | "do" | "done" | "while"
-                | "case" | "esac" | "function" | "return" | "export" | "local" | "true" | "false"
+            "if" | "then"
+                | "else"
+                | "elif"
+                | "fi"
+                | "for"
+                | "in"
+                | "do"
+                | "done"
+                | "while"
+                | "case"
+                | "esac"
+                | "function"
+                | "return"
+                | "export"
+                | "local"
+                | "true"
+                | "false"
         ),
         _ => false,
     }
@@ -122,7 +291,11 @@ const MAX_TOKENIZE_LINE_BYTES: usize = 4_096;
 /// Fast single-pass line tokenizer returning non-overlapping UTF-8 byte spans.
 pub fn tokenize_line(line: &str, lang: Lang) -> Vec<HighlightSpan> {
     if lang == Lang::Plain || line.is_empty() || line.len() > MAX_TOKENIZE_LINE_BYTES {
-        return vec![HighlightSpan { start: 0, end: line.len(), kind: TokenKind::Plain }];
+        return vec![HighlightSpan {
+            start: 0,
+            end: line.len(),
+            kind: TokenKind::Plain,
+        }];
     }
     let bytes = line.as_bytes();
     let len = bytes.len();
@@ -131,17 +304,24 @@ pub fn tokenize_line(line: &str, lang: Lang) -> Vec<HighlightSpan> {
 
     // Markdown headings
     if lang == Lang::Markdown && line.trim_start().starts_with('#') {
-        return vec![HighlightSpan { start: 0, end: len, kind: TokenKind::Keyword }];
+        return vec![HighlightSpan {
+            start: 0,
+            end: len,
+            kind: TokenKind::Keyword,
+        }];
     }
 
     while i < len {
         let b = bytes[i];
         // Line comments
-        let is_slash_comment = matches!(lang, Lang::Rust | Lang::JsTs | Lang::Go | Lang::CFamily | Lang::Json)
-            && b == b'/'
+        let is_slash_comment = matches!(
+            lang,
+            Lang::Rust | Lang::JsTs | Lang::Go | Lang::CFamily | Lang::Json
+        ) && b == b'/'
             && i + 1 < len
             && bytes[i + 1] == b'/';
-        let is_hash_comment = matches!(lang, Lang::Python | Lang::TomlYaml | Lang::Shell) && b == b'#';
+        let is_hash_comment =
+            matches!(lang, Lang::Python | Lang::TomlYaml | Lang::Shell) && b == b'#';
         if is_slash_comment || is_hash_comment {
             push_span(&mut out, i, len, TokenKind::Comment);
             break;
@@ -168,7 +348,9 @@ pub fn tokenize_line(line: &str, lang: Lang) -> Vec<HighlightSpan> {
         if b.is_ascii_digit() && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric()) {
             let start = i;
             i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.') {
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+            {
                 i += 1;
             }
             push_span(&mut out, start, i, TokenKind::Number);

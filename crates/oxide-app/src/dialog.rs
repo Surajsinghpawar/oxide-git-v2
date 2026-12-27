@@ -13,11 +13,13 @@
 //! - [`DialogKind::Progress`]: progress bar, current step, Cancel; backdrop click blocked; auto-closes when done.
 
 use crate::icons::icon;
-use crate::theme::{r, Palette, FONT_LG, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_4, SPACE_5};
+use crate::theme::{
+    FONT_LG, FONT_SM, FONT_XS, Palette, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_4, SPACE_5, r,
+};
 use crate::ui_kit::{danger_btn, primary_btn, secondary_btn};
 use gpui::{
-    div, prelude::*, px, rgb, rgba, AnyElement, App, FocusHandle, FontWeight, MouseButton,
-    SharedString, Window,
+    AnyElement, App, FocusHandle, FontWeight, MouseButton, SharedString, Window, div, prelude::*,
+    px, rgb, rgba,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,9 +396,16 @@ pub fn render_dialog_shell_w(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(checked, |d| d.child(icon("icons/check.svg", 9.0, p.text_on_accent))),
+                    .when(checked, |d| {
+                        d.child(icon("icons/check.svg", 9.0, p.text_on_accent))
+                    }),
             )
-            .child(div().text_size(r(FONT_XS)).text_color(rgb(p.text_sec)).child(rem_lbl));
+            .child(
+                div()
+                    .text_size(r(FONT_XS))
+                    .text_color(rgb(p.text_sec))
+                    .child(rem_lbl),
+            );
         if let Some(cb) = on_toggle_remember {
             row = row.on_click(move |_, window, cx| cb(window, cx));
         }
@@ -420,7 +429,13 @@ pub fn render_dialog_shell_w(
                 .items_center()
                 .justify_between()
                 .gap(r(SPACE_2))
-                .child(div().flex().items_center().gap(r(SPACE_2)).when_some(props.extra_footer_left, |d, el| d.child(el)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(r(SPACE_2))
+                        .when_some(props.extra_footer_left, |d, el| d.child(el)),
+                )
                 .child(
                     div()
                         .flex()
@@ -545,8 +560,18 @@ pub fn dialog_progress_section(
                 .items_center()
                 .justify_between()
                 .text_size(px(FONT_XS))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(step_label.into()))
-                .child(div().font_family("Cascadia Mono").text_color(rgb(p.text_muted)).child(format!("{}%", (pct * 100.0).round() as u32))),
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text_pri))
+                        .child(step_label.into()),
+                )
+                .child(
+                    div()
+                        .font_family("Cascadia Mono")
+                        .text_color(rgb(p.text_muted))
+                        .child(format!("{}%", (pct * 100.0).round() as u32)),
+                ),
         )
         .child(
             div()
@@ -597,9 +622,18 @@ mod tests {
 
     #[test]
     fn destructive_confirm_focuses_safe_button() {
-        assert!(initial_focus_is_safe(DialogKind::Confirm, DialogTone::Destructive));
-        assert!(!initial_focus_is_safe(DialogKind::Confirm, DialogTone::Primary));
-        assert!(!initial_focus_is_safe(DialogKind::Form, DialogTone::Destructive));
+        assert!(initial_focus_is_safe(
+            DialogKind::Confirm,
+            DialogTone::Destructive
+        ));
+        assert!(!initial_focus_is_safe(
+            DialogKind::Confirm,
+            DialogTone::Primary
+        ));
+        assert!(!initial_focus_is_safe(
+            DialogKind::Form,
+            DialogTone::Destructive
+        ));
     }
 
     #[test]

@@ -201,8 +201,16 @@ pub struct TooltipContext<'a> {
 
 /// Builds a live, state-aware plain-language tooltip for any registered action.
 pub fn build_tooltip(id: TooltipId, ctx: &TooltipContext<'_>) -> TooltipSpec {
-    let rem = if ctx.remote.is_empty() { "origin" } else { ctx.remote };
-    let br = if ctx.branch.is_empty() { "current branch" } else { ctx.branch };
+    let rem = if ctx.remote.is_empty() {
+        "origin"
+    } else {
+        ctx.remote
+    };
+    let br = if ctx.branch.is_empty() {
+        "current branch"
+    } else {
+        ctx.branch
+    };
 
     match id {
         // --- Toolbar ---
@@ -218,7 +226,11 @@ pub fn build_tooltip(id: TooltipId, ctx: &TooltipContext<'_>) -> TooltipSpec {
         ),
         TooltipId::PrimaryAction => {
             if ctx.conflict_count > 0 {
-                let w = if ctx.conflict_count == 1 { "conflict" } else { "conflicts" };
+                let w = if ctx.conflict_count == 1 {
+                    "conflict"
+                } else {
+                    "conflicts"
+                };
                 TooltipSpec::detailed(
                     format!("Resolve {} merge {w}", ctx.conflict_count),
                     "Opens the inline conflict resolver so you can choose which changes to keep.",
@@ -273,7 +285,11 @@ pub fn build_tooltip(id: TooltipId, ctx: &TooltipContext<'_>) -> TooltipSpec {
             None,
         ),
         TooltipId::ThemeToggle => TooltipSpec::short(
-            if ctx.dark_mode { "Switch to light theme" } else { "Switch to dark theme" },
+            if ctx.dark_mode {
+                "Switch to light theme"
+            } else {
+                "Switch to dark theme"
+            },
             None,
         ),
         TooltipId::Settings => TooltipSpec::detailed(
@@ -318,16 +334,16 @@ pub fn build_tooltip(id: TooltipId, ctx: &TooltipContext<'_>) -> TooltipSpec {
         ),
 
         // --- History context menu ---
-        TooltipId::CommitCopyShort => TooltipSpec::short(
-            format!("Copy short ID ({})", ctx.short_sha),
-            Some("Ctrl+C"),
-        ),
-        TooltipId::CommitCopyFull => TooltipSpec::short(
-            "Copy full 40-character commit ID",
-            Some("Ctrl+Shift+C"),
-        ),
+        TooltipId::CommitCopyShort => {
+            TooltipSpec::short(format!("Copy short ID ({})", ctx.short_sha), Some("Ctrl+C"))
+        }
+        TooltipId::CommitCopyFull => {
+            TooltipSpec::short("Copy full 40-character commit ID", Some("Ctrl+Shift+C"))
+        }
         TooltipId::CommitCopyMessage => TooltipSpec::short("Copy commit message text", None),
-        TooltipId::CommitViewGitHub => TooltipSpec::short("Open this commit in your browser on GitHub", None),
+        TooltipId::CommitViewGitHub => {
+            TooltipSpec::short("Open this commit in your browser on GitHub", None)
+        }
         TooltipId::CommitCheckout => {
             if ctx.is_head_commit {
                 TooltipSpec::detailed(
@@ -366,7 +382,10 @@ pub fn build_tooltip(id: TooltipId, ctx: &TooltipContext<'_>) -> TooltipSpec {
         TooltipId::CommitResetHard => TooltipSpec::risky(
             format!("Move {br} back to {} and discard edits", ctx.short_sha),
             if ctx.dirty_count > 0 {
-                format!("Will permanently discard {} uncommitted file(s) after confirmation.", ctx.dirty_count)
+                format!(
+                    "Will permanently discard {} uncommitted file(s) after confirmation.",
+                    ctx.dirty_count
+                )
             } else {
                 "Drops later commits from this branch pointer after confirmation.".to_string()
             },

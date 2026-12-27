@@ -1,10 +1,9 @@
 use crate::models::{
-    format_full_date, format_local_date, format_relative_time, format_relative_time_at, ActiveGitOp,
-    BlameLine, BranchInfo, CommitDetail, CommitFileStat, CommitRow, ConflictBlock,
-    ConflictDiagnosis, ConflictFile, ConflictKind, ConflictRecommendation,
-    DiffLine, DiffLineKind, FileDiff, FileEntry, FileStatusKind, RefBadge, RefBadgeKind,
-    ReflogEntry, RemoteInfo, RepoSnapshot, RepoStatus, StashEntry, SubmoduleInfo, TagInfo,
-    UndoneCommit, WorktreeInfo,
+    ActiveGitOp, BlameLine, BranchInfo, CommitDetail, CommitFileStat, CommitRow, ConflictBlock,
+    ConflictDiagnosis, ConflictFile, ConflictKind, ConflictRecommendation, DiffLine, DiffLineKind,
+    FileDiff, FileEntry, FileStatusKind, RefBadge, RefBadgeKind, ReflogEntry, RemoteInfo,
+    RepoSnapshot, RepoStatus, StashEntry, SubmoduleInfo, TagInfo, UndoneCommit, WorktreeInfo,
+    format_full_date, format_local_date, format_relative_time, format_relative_time_at,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -28,8 +27,16 @@ fn base64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -37,7 +44,16 @@ fn base64_encode(input: &[u8]) -> String {
 fn git_cmd(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo)
-        .args(["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "core.quotepath=false"])
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "diff.external=",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "core.quotepath=false",
+        ])
         .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
@@ -60,10 +76,19 @@ fn apply_auth_env(cmd: &mut Command, host: Option<&str>, token: Option<&str>) {
             cmd.env("GIT_CONFIG_COUNT", "3")
                 .env("GIT_CONFIG_KEY_0", "credential.helper")
                 .env("GIT_CONFIG_VALUE_0", "")
-                .env("GIT_CONFIG_KEY_1", format!("credential.https://{clean}.helper"))
+                .env(
+                    "GIT_CONFIG_KEY_1",
+                    format!("credential.https://{clean}.helper"),
+                )
                 .env("GIT_CONFIG_VALUE_1", "")
-                .env("GIT_CONFIG_KEY_2", format!("http.https://{clean}/.extraheader"))
-                .env("GIT_CONFIG_VALUE_2", format!("AUTHORIZATION: basic {encoded}"));
+                .env(
+                    "GIT_CONFIG_KEY_2",
+                    format!("http.https://{clean}/.extraheader"),
+                )
+                .env(
+                    "GIT_CONFIG_VALUE_2",
+                    format!("AUTHORIZATION: basic {encoded}"),
+                );
         }
     }
 }
@@ -88,7 +113,10 @@ pub fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn run_git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let out = git_cmd(repo).args(args).output().map_err(|e| e.to_string())?;
+    let out = git_cmd(repo)
+        .args(args)
+        .output()
+        .map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(out.stdout)
     } else {
@@ -111,7 +139,9 @@ pub fn run_git_auth(
         cmd.env_remove("GCM_INTERACTIVE");
         cmd.env_remove("GIT_TERMINAL_PROMPT");
     }
-    let out = cmd.output().map_err(|e| format!("Failed executing git: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed executing git: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -146,7 +176,10 @@ pub fn resolve_git_dir(repo: &Path) -> PathBuf {
     }
     if dot_git.is_file() {
         if let Ok(content) = std::fs::read_to_string(&dot_git) {
-            if let Some(rest) = content.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
+            if let Some(rest) = content
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("gitdir:"))
+            {
                 let p = PathBuf::from(rest.trim());
                 return if p.is_absolute() { p } else { repo.join(p) };
             }
@@ -277,7 +310,15 @@ pub fn parse_status_porcelain_v2_z(bytes: &[u8]) -> RepoStatus {
 pub fn fetch_status_full(repo: &Path) -> Result<RepoStatus, String> {
     let bytes = run_git_bytes(
         repo,
-        &["-c", "core.fsmonitor=false", "status", "--porcelain=v2", "--branch", "-z", "-uall"],
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "-uall",
+        ],
     )?;
     let mut status = parse_status_porcelain_v2_z(&bytes);
     status.active_op = detect_active_op(repo);
@@ -474,8 +515,7 @@ pub fn fetch_status_incremental_gix(
                     .map(|d| (d.as_secs() as u32, d.subsec_nanos()));
                 let size_matches = wt_len < u32::MAX as u64 && wt_len as u32 == e.stat.size;
                 let stat_matches =
-                    size_matches
-                    && wt_mtime == Some((e.stat.mtime.secs, e.stat.mtime.nsecs));
+                    size_matches && wt_mtime == Some((e.stat.mtime.secs, e.stat.mtime.nsecs));
                 if !stat_matches {
                     let same_content = if !size_matches {
                         false
@@ -538,7 +578,12 @@ pub fn fetch_branches(repo: &Path) -> Vec<BranchInfo> {
     let mut list = Vec::new();
     if let Ok(out) = run_git(
         repo,
-        &["for-each-ref", "--format=%(HEAD)|%(refname:short)|%(refname)", "refs/heads", "refs/remotes"],
+        &[
+            "for-each-ref",
+            "--format=%(HEAD)|%(refname:short)|%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
     ) {
         for line in out.lines() {
             let mut p = line.splitn(3, '|');
@@ -621,7 +666,12 @@ pub fn fetch_snapshot(repo: &Path) -> Result<RepoSnapshot, String> {
 // Falls back to `git diff` CLI for untracked files, staged diffs, or binary files.
 // ============================================================================
 
-pub fn parse_unified_diff(path: &str, raw: &str, backend: &'static str, elapsed_ms: f64) -> FileDiff {
+pub fn parse_unified_diff(
+    path: &str,
+    raw: &str,
+    backend: &'static str,
+    elapsed_ms: f64,
+) -> FileDiff {
     let mut lines = Vec::new();
     let mut additions = 0usize;
     let mut deletions = 0usize;
@@ -637,9 +687,17 @@ pub fn parse_unified_diff(path: &str, raw: &str, backend: &'static str, elapsed_
             if let Some((hdr, _)) = rest.split_once(" @@") {
                 for tok in hdr.split_whitespace() {
                     if let Some(o) = tok.strip_prefix('-') {
-                        old_ln = o.split(',').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        old_ln = o
+                            .split(',')
+                            .next()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
                     } else if let Some(n) = tok.strip_prefix('+') {
-                        new_ln = n.split(',').next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                        new_ln = n
+                            .split(',')
+                            .next()
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
                     }
                 }
             }
@@ -711,8 +769,14 @@ pub fn parse_unified_diff(path: &str, raw: &str, backend: &'static str, elapsed_
     }
 }
 
-fn diff_blobs_gix(path: &str, old_bytes: &[u8], new_bytes: &[u8], elapsed_start: Instant) -> Result<FileDiff, String> {
-    if old_bytes.iter().take(8000).any(|&b| b == 0) || new_bytes.iter().take(8000).any(|&b| b == 0) {
+fn diff_blobs_gix(
+    path: &str,
+    old_bytes: &[u8],
+    new_bytes: &[u8],
+    elapsed_start: Instant,
+) -> Result<FileDiff, String> {
+    if old_bytes.iter().take(8000).any(|&b| b == 0) || new_bytes.iter().take(8000).any(|&b| b == 0)
+    {
         return Ok(FileDiff {
             path: path.to_string(),
             lines: Vec::new(),
@@ -778,7 +842,12 @@ fn diff_blobs_gix(path: &str, old_bytes: &[u8], new_bytes: &[u8], elapsed_start:
                         v
                     }
                 };
-                self.lines.push(DiffLine { kind: k, old_line: o, new_line: n, text });
+                self.lines.push(DiffLine {
+                    kind: k,
+                    old_line: o,
+                    new_line: n,
+                    text,
+                });
             }
             Ok(())
         }
@@ -790,7 +859,11 @@ fn diff_blobs_gix(path: &str, old_bytes: &[u8], new_bytes: &[u8], elapsed_start:
     let (lines, additions, deletions) = gix::diff::blob::UnifiedDiff::new(
         &diff,
         &input,
-        Collector { lines: Vec::new(), additions: 0, deletions: 0 },
+        Collector {
+            lines: Vec::new(),
+            additions: 0,
+            deletions: 0,
+        },
         gix::diff::blob::unified_diff::ContextSize::symmetrical(3),
     )
     .consume()
@@ -817,7 +890,9 @@ pub fn fetch_working_diff(repo: &Path, entry: &FileEntry) -> Result<FileDiff, St
                     if let Ok(Some(te)) = tree.lookup_entry_by_path(&entry.path) {
                         if let Ok(old_obj) = te.object() {
                             if let Ok(new_bytes) = std::fs::read(repo.join(&entry.path)) {
-                                if let Ok(diff) = diff_blobs_gix(&entry.path, &old_obj.data, &new_bytes, t0) {
+                                if let Ok(diff) =
+                                    diff_blobs_gix(&entry.path, &old_obj.data, &new_bytes, t0)
+                                {
                                     return Ok(diff);
                                 }
                             }
@@ -871,21 +946,38 @@ pub fn fetch_working_diff(repo: &Path, entry: &FileEntry) -> Result<FileDiff, St
 
     // Staged / deleted / renamed fallback via git CLI
     let raw = if entry.staged {
-        run_git(repo, &["diff", "--cached", "--no-color", "-U3", "--", &entry.path])?
+        run_git(
+            repo,
+            &["diff", "--cached", "--no-color", "-U3", "--", &entry.path],
+        )?
     } else {
         run_git(repo, &["diff", "--no-color", "-U3", "--", &entry.path])?
     };
-    Ok(parse_unified_diff(&entry.path, &raw, "git-cli", t0.elapsed().as_secs_f64() * 1000.0))
+    Ok(parse_unified_diff(
+        &entry.path,
+        &raw,
+        "git-cli",
+        t0.elapsed().as_secs_f64() * 1000.0,
+    ))
 }
 
 pub fn fetch_commit_detail(repo: &Path, hash: &str) -> Result<CommitDetail, String> {
     let meta = run_git(
         repo,
-        &["show", "-s", "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%G?%x1f%b", hash],
+        &[
+            "show",
+            "-s",
+            "--format=%H%x1f%h%x1f%s%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%G?%x1f%b",
+            hash,
+        ],
     )?;
     let mut mp = meta.splitn(9, '\x1f');
     let full_hash = mp.next().unwrap_or(hash).trim().to_string();
-    let short_hash = mp.next().unwrap_or(&full_hash[..full_hash.len().min(7)]).trim().to_string();
+    let short_hash = mp
+        .next()
+        .unwrap_or(&full_hash[..full_hash.len().min(7)])
+        .trim()
+        .to_string();
     let subject = mp.next().unwrap_or("").trim().to_string();
     let author = mp.next().unwrap_or("").trim().to_string();
     let email = mp.next().unwrap_or("").trim().to_string();
@@ -901,17 +993,38 @@ pub fn fetch_commit_detail(repo: &Path, hash: &str) -> Result<CommitDetail, Stri
 
     // Fetch status letters + numstat in two super-fast calls and merge cleanly by path.
     // For merge commits, diff against first parent (`p1..hash`) so only the merged changes appear once.
-    let (status_res, numstat_res) = if let Some(first_parent) = parents.first().filter(|_| parents.len() > 1) {
-        (
-            run_git(repo, &["diff", "--name-status", first_parent, hash]),
-            run_git(repo, &["diff", "--numstat", first_parent, hash]),
-        )
-    } else {
-        (
-            run_git(repo, &["diff-tree", "--no-commit-id", "--name-status", "-r", "--root", hash]),
-            run_git(repo, &["diff-tree", "--no-commit-id", "--numstat", "-r", "--root", hash]),
-        )
-    };
+    let (status_res, numstat_res) =
+        if let Some(first_parent) = parents.first().filter(|_| parents.len() > 1) {
+            (
+                run_git(repo, &["diff", "--name-status", first_parent, hash]),
+                run_git(repo, &["diff", "--numstat", first_parent, hash]),
+            )
+        } else {
+            (
+                run_git(
+                    repo,
+                    &[
+                        "diff-tree",
+                        "--no-commit-id",
+                        "--name-status",
+                        "-r",
+                        "--root",
+                        hash,
+                    ],
+                ),
+                run_git(
+                    repo,
+                    &[
+                        "diff-tree",
+                        "--no-commit-id",
+                        "--numstat",
+                        "-r",
+                        "--root",
+                        hash,
+                    ],
+                ),
+            )
+        };
 
     let mut status_map = std::collections::HashMap::new();
     if let Ok(ns) = status_res {
@@ -936,8 +1049,16 @@ pub fn fetch_commit_detail(repo: &Path, hash: &str) -> Result<CommitDetail, Stri
                 let deletions = d.parse().unwrap_or(0);
                 total_additions = total_additions.saturating_add(additions);
                 total_deletions = total_deletions.saturating_add(deletions);
-                let status = status_map.get(path).copied().unwrap_or(FileStatusKind::Modified);
-                files.push(CommitFileStat { path: path.to_string(), status, additions, deletions });
+                let status = status_map
+                    .get(path)
+                    .copied()
+                    .unwrap_or(FileStatusKind::Modified);
+                files.push(CommitFileStat {
+                    path: path.to_string(),
+                    status,
+                    additions,
+                    deletions,
+                });
             }
         }
     }
@@ -962,8 +1083,29 @@ pub fn fetch_commit_detail(repo: &Path, hash: &str) -> Result<CommitDetail, Stri
 
 pub fn fetch_commit_file_diff(repo: &Path, hash: &str, path: &str) -> Result<FileDiff, String> {
     let t0 = Instant::now();
-    let raw = run_git(repo, &["show", "--format=", "-M", "-m", "--first-parent", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", hash, "--", path])?;
-    Ok(parse_unified_diff(path, &raw, "git-cli", t0.elapsed().as_secs_f64() * 1000.0))
+    let raw = run_git(
+        repo,
+        &[
+            "show",
+            "--format=",
+            "-M",
+            "-m",
+            "--first-parent",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-U3",
+            hash,
+            "--",
+            path,
+        ],
+    )?;
+    Ok(parse_unified_diff(
+        path,
+        &raw,
+        "git-cli",
+        t0.elapsed().as_secs_f64() * 1000.0,
+    ))
 }
 
 // ============================================================================
@@ -987,8 +1129,11 @@ fn oid_to_hex_string(id: &gix::ObjectId) -> String {
 
 /// Collects all local/remote branches, tags, and HEAD keyed by `gix::ObjectId` in-process
 /// (zero `git.exe` subprocess spawns — ~1–3 ms instead of ~150–250 ms!).
-fn fetch_ref_badge_map_gix(r: &gix::Repository) -> std::collections::HashMap<gix::ObjectId, Vec<RefBadge>> {
-    let mut map: std::collections::HashMap<gix::ObjectId, Vec<RefBadge>> = std::collections::HashMap::new();
+fn fetch_ref_badge_map_gix(
+    r: &gix::Repository,
+) -> std::collections::HashMap<gix::ObjectId, Vec<RefBadge>> {
+    let mut map: std::collections::HashMap<gix::ObjectId, Vec<RefBadge>> =
+        std::collections::HashMap::new();
     if let Ok(head) = r.head_id() {
         map.entry(head.detach()).or_default().push(RefBadge {
             name: "HEAD".to_string(),
@@ -1013,10 +1158,9 @@ fn fetch_ref_badge_map_gix(r: &gix::Repository) -> std::collections::HashMap<gix
                 }
                 let short = prefix.to_string();
                 if let Ok(peeled) = reference.into_fully_peeled_id() {
-                    map.entry(peeled.detach()).or_default().push(RefBadge {
-                        name: short,
-                        kind,
-                    });
+                    map.entry(peeled.detach())
+                        .or_default()
+                        .push(RefBadge { name: short, kind });
                 }
             }
         }
@@ -1082,8 +1226,10 @@ pub fn stream_log_gix_opts(
             break;
         }
         let info = info.map_err(|e| e.to_string())?;
-        let data = gix::prelude::FindExt::find(&r.objects, &info.id, &mut obj_buf).map_err(|e| e.to_string())?;
-        let raw = gix::objs::CommitRef::from_bytes(data.data, hash_kind).map_err(|e| e.to_string())?;
+        let data = gix::prelude::FindExt::find(&r.objects, &info.id, &mut obj_buf)
+            .map_err(|e| e.to_string())?;
+        let raw =
+            gix::objs::CommitRef::from_bytes(data.data, hash_kind).map_err(|e| e.to_string())?;
         let msg = raw.message();
         let author = raw.author().map_err(|e| e.to_string())?;
         let hex = oid_to_hex_string(&info.id);
@@ -1103,7 +1249,10 @@ pub fn stream_log_gix_opts(
             let joined = if list.len() == 1 {
                 list[0].name.clone()
             } else {
-                list.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ")
+                list.iter()
+                    .map(|b| b.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
             (joined, list.clone())
         } else {
@@ -1189,7 +1338,14 @@ pub fn fetch_blame(repo: &Path, path: &str) -> Result<Vec<BlameLine>, String> {
     let raw = if ignore_revs.is_file() {
         run_git(
             repo,
-            &["blame", "--line-porcelain", "--ignore-revs-file", ".git-blame-ignore-revs", "--", path],
+            &[
+                "blame",
+                "--line-porcelain",
+                "--ignore-revs-file",
+                ".git-blame-ignore-revs",
+                "--",
+                path,
+            ],
         )?
     } else {
         run_git(repo, &["blame", "--line-porcelain", "--", path])?
@@ -1230,7 +1386,13 @@ pub fn fetch_file_log(repo: &Path, path: &str, limit: usize) -> Result<Vec<Commi
     let lim = format!("-n{limit}");
     let raw = run_git(
         repo,
-        &["log", &lim, "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%s%x1e", "--", path],
+        &[
+            "log",
+            &lim,
+            "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%at%x1f%s%x1e",
+            "--",
+            path,
+        ],
     )?;
     let mut out = Vec::new();
     for rec in raw.split('\x1e') {
@@ -1284,7 +1446,9 @@ pub fn editor_at_line_args(editor: &str, file_path: &str, line: u32) -> Vec<Stri
 /// and `cmd.exe` metacharacters when invoking a `.cmd`/`.bat` shim on Windows.
 pub fn validate_editor_file_arg(file_path: &Path, is_batch_shim: bool) -> Result<String, String> {
     let s = file_path.to_string_lossy().into_owned();
-    if s.chars().any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n')) {
+    if s.chars()
+        .any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n'))
+    {
         return Err("Refusing file path containing control characters.".to_string());
     }
     if is_batch_shim
@@ -1322,10 +1486,9 @@ pub fn resolve_editor_executable(editor: &str) -> (std::path::PathBuf, bool) {
             if has_ext {
                 let p = dir.join(ed);
                 if p.is_file() {
-                    let is_bat = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+                    let is_bat = p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat")
+                    });
                     return (p, is_bat);
                 }
             } else {
@@ -1357,7 +1520,11 @@ pub fn resolve_editor_executable(editor: &str) -> (std::path::PathBuf, bool) {
 }
 
 pub fn open_in_editor_at_line(file_path: &Path, editor: &str, line: u32) -> Result<(), String> {
-    let ed = if editor.trim().is_empty() { "code" } else { editor.trim() };
+    let ed = if editor.trim().is_empty() {
+        "code"
+    } else {
+        editor.trim()
+    };
     let (exe, is_bat) = resolve_editor_executable(ed);
     let path_s = validate_editor_file_arg(file_path, is_bat)?;
     let args = editor_at_line_args(ed, &path_s, line);
@@ -1371,7 +1538,11 @@ pub fn open_in_editor_at_line(file_path: &Path, editor: &str, line: u32) -> Resu
 }
 
 pub fn open_in_editor(file_path: &Path, editor: &str) -> Result<(), String> {
-    let ed = if editor.trim().is_empty() { "code" } else { editor.trim() };
+    let ed = if editor.trim().is_empty() {
+        "code"
+    } else {
+        editor.trim()
+    };
     let (exe, is_bat) = resolve_editor_executable(ed);
     let path_s = validate_editor_file_arg(file_path, is_bat)?;
     let mut cmd = Command::new(&exe);
@@ -1418,8 +1589,12 @@ pub fn stage_files_bulk(repo: &Path, paths: &[String]) -> Result<(), String> {
         payload.push_str(p);
         payload.push('\0');
     }
-    run_git_with_stdin(repo, &["add", "--pathspec-from-file=-", "--pathspec-file-nul"], &payload)
-        .map(|_| ())
+    run_git_with_stdin(
+        repo,
+        &["add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        &payload,
+    )
+    .map(|_| ())
 }
 
 /// Unstages any number of paths in **one single `git reset`** invocation using NUL-delimited stdin.
@@ -1434,13 +1609,25 @@ pub fn unstage_files_bulk(repo: &Path, paths: &[String]) -> Result<(), String> {
     }
     run_git_with_stdin(
         repo,
-        &["reset", "-q", "HEAD", "--pathspec-from-file=-", "--pathspec-file-nul"],
+        &[
+            "reset",
+            "-q",
+            "HEAD",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ],
         &payload,
     )
     .or_else(|_| {
         run_git_with_stdin(
             repo,
-            &["rm", "--cached", "-q", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            &[
+                "rm",
+                "--cached",
+                "-q",
+                "--pathspec-from-file=-",
+                "--pathspec-file-nul",
+            ],
             &payload,
         )
     })
@@ -1645,7 +1832,9 @@ pub fn remove_files_from_commit(
     }
 
     let head = run_git(repo, &["rev-parse", "HEAD"])?.trim().to_string();
-    let target = run_git(repo, &["rev-parse", commit_hash])?.trim().to_string();
+    let target = run_git(repo, &["rev-parse", commit_hash])?
+        .trim()
+        .to_string();
     if amend_head && head != target {
         return Err(
             "Only the latest (HEAD) commit can be amended. Use 'New commit (safe for pushed PRs)' for older commits."
@@ -1653,7 +1842,11 @@ pub fn remove_files_from_commit(
         );
     }
     let parent_ref = format!("{target}^");
-    let has_parent = run_git(repo, &["cat-file", "-e", &format!("{parent_ref}^{{commit}}")]).is_ok();
+    let has_parent = run_git(
+        repo,
+        &["cat-file", "-e", &format!("{parent_ref}^{{commit}}")],
+    )
+    .is_ok();
 
     let mut touched_paths: Vec<(&str, bool)> = Vec::with_capacity(paths.len());
     let rollback_index = |repo: &Path, touched: &[(&str, bool)]| {
@@ -1671,7 +1864,16 @@ pub fn remove_files_from_commit(
         let existed_in_parent = has_parent
             && run_git(repo, &["cat-file", "-e", &format!("{parent_ref}:{path}")]).is_ok();
         let step_res = if existed_in_parent {
-            run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])
+            run_git(
+                repo,
+                &[
+                    "restore",
+                    &format!("--source={parent_ref}"),
+                    "--staged",
+                    "--",
+                    path,
+                ],
+            )
         } else {
             run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])
         };
@@ -1705,13 +1907,19 @@ pub fn remove_files_from_commit(
         }
         format!(
             "Amended HEAD — removed {n} {word}{}",
-            if keep_in_worktree { " (kept in working tree)" } else { "" }
+            if keep_in_worktree {
+                " (kept in working tree)"
+            } else {
+                ""
+            }
         )
     } else {
         let diff_check = run_git(repo, &["diff", "--cached", "--name-only"])?;
         if diff_check.trim().is_empty() {
             rollback_index(repo, &touched_paths);
-            return Err("Those files already match the parent commit (nothing to remove).".to_string());
+            return Err(
+                "Those files already match the parent commit (nothing to remove).".to_string(),
+            );
         }
         let msg = if n == 1 {
             format!("chore: remove {} from {short}", paths[0])
@@ -1724,7 +1932,11 @@ pub fn remove_files_from_commit(
         }
         format!(
             "Created commit removing {n} {word} from {short}{}",
-            if keep_in_worktree { " (kept in working tree)" } else { "" }
+            if keep_in_worktree {
+                " (kept in working tree)"
+            } else {
+                ""
+            }
         )
     };
 
@@ -1732,7 +1944,16 @@ pub fn remove_files_from_commit(
     if !keep_in_worktree {
         for (path, existed_in_parent) in &touched_paths {
             if *existed_in_parent {
-                let _ = run_git(repo, &["restore", &format!("--source={parent_ref}"), "--worktree", "--", path]);
+                let _ = run_git(
+                    repo,
+                    &[
+                        "restore",
+                        &format!("--source={parent_ref}"),
+                        "--worktree",
+                        "--",
+                        path,
+                    ],
+                );
             } else {
                 let full = repo.join(path);
                 if full.is_file() {
@@ -1864,7 +2085,10 @@ pub fn fetch_repo_insights(repo: &Path) -> Result<RepoInsights, String> {
 /// in a single fast `git log --numstat` pass.
 pub fn compute_file_hotspots(repo: &Path, max_commits: usize) -> Vec<FileHotspot> {
     let lim = format!("-n{}", max_commits.clamp(10, 2000));
-    let Ok(out) = run_git(repo, &["log", "--no-merges", &lim, "--numstat", "--format=%x1e%an"]) else {
+    let Ok(out) = run_git(
+        repo,
+        &["log", "--no-merges", &lim, "--numstat", "--format=%x1e%an"],
+    ) else {
         return Vec::new();
     };
     #[derive(Default)]
@@ -1877,14 +2101,17 @@ pub fn compute_file_hotspots(repo: &Path, max_commits: usize) -> Vec<FileHotspot
     let mut map: std::collections::HashMap<String, Acc> = std::collections::HashMap::new();
     for block in out.split('\x1e') {
         let mut lines = block.lines();
-        let Some(author_raw) = lines.next() else { continue };
+        let Some(author_raw) = lines.next() else {
+            continue;
+        };
         let author = author_raw.trim();
         if author.is_empty() {
             continue;
         }
         for line in lines {
             let mut parts = line.splitn(3, '\t');
-            let (Some(a_s), Some(d_s), Some(p_s)) = (parts.next(), parts.next(), parts.next()) else {
+            let (Some(a_s), Some(d_s), Some(p_s)) = (parts.next(), parts.next(), parts.next())
+            else {
                 continue;
             };
             let path = p_s.trim().replace('\\', "/");
@@ -1912,7 +2139,9 @@ pub fn compute_file_hotspots(repo: &Path, max_commits: usize) -> Vec<FileHotspot
             let share = if acc.commits == 0 {
                 0
             } else {
-                ((top_n as f64 / acc.commits as f64) * 100.0).round().clamp(0.0, 100.0) as u8
+                ((top_n as f64 / acc.commits as f64) * 100.0)
+                    .round()
+                    .clamp(0.0, 100.0) as u8
             };
             FileHotspot {
                 path,
@@ -1965,7 +2194,11 @@ pub fn export_commit_html_diff(
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    let short_file = if short_safe.is_empty() { "commit" } else { short_safe.as_str() };
+    let short_file = if short_safe.is_empty() {
+        "commit"
+    } else {
+        short_safe.as_str()
+    };
     let short = html_escape(&raw_short);
     let dir = std::env::temp_dir().join("oxide-git-html-diffs");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create export folder: {e}"))?;
@@ -1984,12 +2217,7 @@ pub fn export_commit_html_diff(
             if let Some(f) = cur.take() {
                 files.push(f);
             }
-            let p = rest
-                .split(" b/")
-                .nth(1)
-                .unwrap_or(rest)
-                .trim()
-                .to_string();
+            let p = rest.split(" b/").nth(1).unwrap_or(rest).trim().to_string();
             cur = Some(FileSec {
                 path: p,
                 adds: 0,
@@ -2041,30 +2269,46 @@ pub fn export_commit_html_diff(
             let et = html_escape(txt);
             match kind {
                 '@' => {
-                    unified_rows.push_str(&format!("<tr class='hunk'><td colspan='2'>{et}</td></tr>"));
-                    split_rows.push_str(&format!("<tr class='hunk'><td colspan='2'>{et}</td></tr>"));
+                    unified_rows
+                        .push_str(&format!("<tr class='hunk'><td colspan='2'>{et}</td></tr>"));
+                    split_rows
+                        .push_str(&format!("<tr class='hunk'><td colspan='2'>{et}</td></tr>"));
                     i += 1;
                 }
                 '+' => {
-                    unified_rows.push_str(&format!("<tr class='add'><td class='mk'>+</td><td class='cd'>{et}</td></tr>"));
-                    split_rows.push_str(&format!("<tr><td class='empty'></td><td class='add cd'>+ {et}</td></tr>"));
+                    unified_rows.push_str(&format!(
+                        "<tr class='add'><td class='mk'>+</td><td class='cd'>{et}</td></tr>"
+                    ));
+                    split_rows.push_str(&format!(
+                        "<tr><td class='empty'></td><td class='add cd'>+ {et}</td></tr>"
+                    ));
                     i += 1;
                 }
                 '-' => {
-                    unified_rows.push_str(&format!("<tr class='del'><td class='mk'>-</td><td class='cd'>{et}</td></tr>"));
+                    unified_rows.push_str(&format!(
+                        "<tr class='del'><td class='mk'>-</td><td class='cd'>{et}</td></tr>"
+                    ));
                     if i + 1 < f.lines.len() && f.lines[i + 1].0 == '+' {
                         let next_t = html_escape(&f.lines[i + 1].1);
-                        unified_rows.push_str(&format!("<tr class='add'><td class='mk'>+</td><td class='cd'>{next_t}</td></tr>"));
+                        unified_rows.push_str(&format!(
+                            "<tr class='add'><td class='mk'>+</td><td class='cd'>{next_t}</td></tr>"
+                        ));
                         split_rows.push_str(&format!("<tr><td class='del cd'>- {et}</td><td class='add cd'>+ {next_t}</td></tr>"));
                         i += 2;
                     } else {
-                        split_rows.push_str(&format!("<tr><td class='del cd'>- {et}</td><td class='empty'></td></tr>"));
+                        split_rows.push_str(&format!(
+                            "<tr><td class='del cd'>- {et}</td><td class='empty'></td></tr>"
+                        ));
                         i += 1;
                     }
                 }
                 _ => {
-                    unified_rows.push_str(&format!("<tr><td class='mk'> </td><td class='cd'>{et}</td></tr>"));
-                    split_rows.push_str(&format!("<tr><td class='cd'>{et}</td><td class='cd'>{et}</td></tr>"));
+                    unified_rows.push_str(&format!(
+                        "<tr><td class='mk'> </td><td class='cd'>{et}</td></tr>"
+                    ));
+                    split_rows.push_str(&format!(
+                        "<tr><td class='cd'>{et}</td><td class='cd'>{et}</td></tr>"
+                    ));
                     i += 1;
                 }
             }
@@ -2202,7 +2446,11 @@ pub fn export_commit_patch(repo: &Path, hash: &str, out_dir: &Path) -> Result<Pa
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let dir_s = out_dir.to_string_lossy().into_owned();
     let out = run_git(repo, &["format-patch", "-1", hash, "-o", &dir_s])?;
-    let path_str = out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let path_str = out
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
     if path_str.is_empty() {
         Ok(out_dir.to_path_buf())
     } else {
@@ -2219,7 +2467,13 @@ pub fn export_branch_zip(repo: &Path, git_ref: &str, out_dir: &Path) -> Result<P
     let safe_ref: String = git_ref
         .chars()
         .take(24)
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let name = repo
         .file_name()
@@ -2227,7 +2481,10 @@ pub fn export_branch_zip(repo: &Path, git_ref: &str, out_dir: &Path) -> Result<P
         .unwrap_or_else(|| "repo".to_string());
     let dest = out_dir.join(format!("{name}-{safe_ref}.zip"));
     let dest_s = dest.to_string_lossy().into_owned();
-    run_git(repo, &["archive", "--format=zip", "-o", &dest_s, git_ref.trim()])?;
+    run_git(
+        repo,
+        &["archive", "--format=zip", "-o", &dest_s, git_ref.trim()],
+    )?;
     Ok(dest)
 }
 
@@ -2237,7 +2494,15 @@ pub fn fetch_file_at_ref(repo: &Path, git_ref: &str, rel_path: &str) -> Result<S
 }
 
 pub fn list_tags_with_messages(repo: &Path) -> Result<Vec<(String, String, String)>, String> {
-    let out = run_git(repo, &["for-each-ref", "--sort=-creatordate", "--format=%(refname:short)\t%(objectname:short)\t%(subject)", "refs/tags"])?;
+    let out = run_git(
+        repo,
+        &[
+            "for-each-ref",
+            "--sort=-creatordate",
+            "--format=%(refname:short)\t%(objectname:short)\t%(subject)",
+            "refs/tags",
+        ],
+    )?;
     Ok(out
         .lines()
         .filter_map(|l| {
@@ -2245,29 +2510,60 @@ pub fn list_tags_with_messages(repo: &Path) -> Result<Vec<(String, String, Strin
             let tag = parts.next()?.trim().to_string();
             let sha = parts.next().unwrap_or("").trim().to_string();
             let msg = parts.next().unwrap_or("").trim().to_string();
-            if tag.is_empty() { None } else { Some((tag, sha, msg)) }
+            if tag.is_empty() {
+                None
+            } else {
+                Some((tag, sha, msg))
+            }
         })
         .collect())
 }
 
 pub fn verify_commit_signature_detail(repo: &Path, hash: &str) -> Result<String, String> {
-    run_git(repo, &["log", "-1", "--show-signature", "--format=%H %G? %GS", hash.trim()])
+    run_git(
+        repo,
+        &[
+            "log",
+            "-1",
+            "--show-signature",
+            "--format=%H %G? %GS",
+            hash.trim(),
+        ],
+    )
 }
 
 pub fn list_merged_branches(repo: &Path, base: &str) -> Result<Vec<String>, String> {
-    let out = run_git(repo, &["branch", "--merged", base.trim(), "--format=%(refname:short)"])?;
-    Ok(out.lines().map(str::trim).filter(|s| !s.is_empty() && *s != base.trim()).map(str::to_string).collect())
+    let out = run_git(
+        repo,
+        &[
+            "branch",
+            "--merged",
+            base.trim(),
+            "--format=%(refname:short)",
+        ],
+    )?;
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != base.trim())
+        .map(str::to_string)
+        .collect())
 }
 
 pub fn fetch_repo_git_dir_size_mb(repo: &Path) -> f64 {
     fn dir_bytes(p: &Path, depth: u8) -> u64 {
-        if depth > 4 { return 0; }
+        if depth > 4 {
+            return 0;
+        }
         let mut total = 0u64;
         if let Ok(rd) = std::fs::read_dir(p) {
             for ent in rd.flatten() {
                 if let Ok(meta) = ent.metadata() {
-                    if meta.is_file() { total += meta.len(); }
-                    else if meta.is_dir() { total += dir_bytes(&ent.path(), depth + 1); }
+                    if meta.is_file() {
+                        total += meta.len();
+                    } else if meta.is_dir() {
+                        total += dir_bytes(&ent.path(), depth + 1);
+                    }
                 }
             }
         }
@@ -2277,11 +2573,18 @@ pub fn fetch_repo_git_dir_size_mb(repo: &Path) -> f64 {
 }
 
 pub fn stash_push_path(repo: &Path, rel_path: &str, message: &str) -> Result<String, String> {
-    run_git(repo, &["stash", "push", "-m", message.trim(), "--", rel_path.trim()])
+    run_git(
+        repo,
+        &["stash", "push", "-m", message.trim(), "--", rel_path.trim()],
+    )
 }
 
 #[allow(dead_code)]
-fn _export_commit_zip_unused_marker(repo: &Path, hash: &str, out_dir: &Path) -> Result<PathBuf, String> {
+fn _export_commit_zip_unused_marker(
+    repo: &Path,
+    hash: &str,
+    out_dir: &Path,
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     let short: String = hash.chars().take(7).collect();
     let name = repo
@@ -2336,7 +2639,11 @@ pub fn search_code_in_ref(
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let prefix = if rf.is_empty() { String::new() } else { format!("{rf}:") };
+    let prefix = if rf.is_empty() {
+        String::new()
+    } else {
+        format!("{rf}:")
+    };
     let mut hits = Vec::new();
     for raw in stdout.lines() {
         if hits.len() >= max_hits {
@@ -2349,10 +2656,17 @@ pub fn search_code_in_ref(
         };
         let mut p = trimmed.splitn(3, ':');
         let path = p.next().unwrap_or("").trim().replace('\\', "/");
-        let line = p.next().and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(1);
+        let line = p
+            .next()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(1);
         let snippet = p.next().unwrap_or("").trim().to_string();
         if !path.is_empty() {
-            hits.push(CodeSearchHit { path, line, snippet });
+            hits.push(CodeSearchHit {
+                path,
+                line,
+                snippet,
+            });
         }
     }
     Ok(hits)
@@ -2370,11 +2684,15 @@ pub struct SshSigningStatus {
 pub fn user_ssh_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        std::env::var("USERPROFILE").ok().map(|p| PathBuf::from(p).join(".ssh"))
+        std::env::var("USERPROFILE")
+            .ok()
+            .map(|p| PathBuf::from(p).join(".ssh"))
     }
     #[cfg(not(target_os = "windows"))]
     {
-        std::env::var("HOME").ok().map(|p| PathBuf::from(p).join(".ssh"))
+        std::env::var("HOME")
+            .ok()
+            .map(|p| PathBuf::from(p).join(".ssh"))
     }
 }
 
@@ -2431,7 +2749,8 @@ pub fn fetch_ssh_signing_status(repo: Option<&Path>) -> SshSigningStatus {
 }
 
 pub fn generate_ssh_ed25519(comment: &str) -> Result<PathBuf, String> {
-    let ssh_dir = user_ssh_dir().ok_or_else(|| "Cannot determine user .ssh directory.".to_string())?;
+    let ssh_dir =
+        user_ssh_dir().ok_or_else(|| "Cannot determine user .ssh directory.".to_string())?;
     std::fs::create_dir_all(&ssh_dir).map_err(|e| e.to_string())?;
     let key_path = ssh_dir.join("id_ed25519_oxide");
     if key_path.exists() {
@@ -2439,10 +2758,21 @@ pub fn generate_ssh_ed25519(comment: &str) -> Result<PathBuf, String> {
     }
     let key_s = key_path.to_string_lossy().into_owned();
     let mut cmd = Command::new("ssh-keygen");
-    cmd.args(["-t", "ed25519", "-C", comment.trim(), "-f", &key_s, "-N", ""]);
+    cmd.args([
+        "-t",
+        "ed25519",
+        "-C",
+        comment.trim(),
+        "-f",
+        &key_s,
+        "-N",
+        "",
+    ]);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| format!("Failed launching ssh-keygen: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed launching ssh-keygen: {e}"))?;
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
@@ -2455,12 +2785,27 @@ pub fn set_commit_signing(
     format: &str,
     signing_key: &str,
 ) -> Result<(), String> {
-    run_git(repo, &["config", "--local", "commit.gpgsign", if enabled { "true" } else { "false" }])?;
+    run_git(
+        repo,
+        &[
+            "config",
+            "--local",
+            "commit.gpgsign",
+            if enabled { "true" } else { "false" },
+        ],
+    )?;
     if enabled {
-        let fmt = if format.trim().is_empty() { "ssh" } else { format.trim() };
+        let fmt = if format.trim().is_empty() {
+            "ssh"
+        } else {
+            format.trim()
+        };
         run_git(repo, &["config", "--local", "gpg.format", fmt])?;
         if !signing_key.trim().is_empty() {
-            run_git(repo, &["config", "--local", "user.signingkey", signing_key.trim()])?;
+            run_git(
+                repo,
+                &["config", "--local", "user.signingkey", signing_key.trim()],
+            )?;
         }
     }
     Ok(())
@@ -2473,7 +2818,11 @@ pub fn set_branch_upstream(
     remote_branch: &str,
 ) -> Result<(), String> {
     let target = format!("{}/{}", remote.trim(), remote_branch.trim());
-    run_git(repo, &["branch", "--set-upstream-to", &target, local_branch.trim()]).map(|_| ())
+    run_git(
+        repo,
+        &["branch", "--set-upstream-to", &target, local_branch.trim()],
+    )
+    .map(|_| ())
 }
 
 // ============================================================================
@@ -2534,7 +2883,11 @@ pub fn create_annotated_tag(
     }
 }
 
-pub fn fetch_working_diff_opts(repo: &Path, entry: &FileEntry, ignore_ws: bool) -> Result<FileDiff, String> {
+pub fn fetch_working_diff_opts(
+    repo: &Path,
+    entry: &FileEntry,
+    ignore_ws: bool,
+) -> Result<FileDiff, String> {
     fetch_working_diff_ctx(repo, entry, ignore_ws, 3)
 }
 
@@ -2561,7 +2914,12 @@ pub fn fetch_working_diff_ctx(
     }
     args.extend(["-M", "--no-color", &ctx_flag, "--", &entry.path]);
     let raw = run_git(repo, &args)?;
-    Ok(parse_unified_diff(&entry.path, &raw, "git-cli", t0.elapsed().as_secs_f64() * 1000.0))
+    Ok(parse_unified_diff(
+        &entry.path,
+        &raw,
+        "git-cli",
+        t0.elapsed().as_secs_f64() * 1000.0,
+    ))
 }
 
 fn run_git_with_stdin(repo: &Path, args: &[&str], stdin_data: &str) -> Result<String, String> {
@@ -2569,7 +2927,9 @@ fn run_git_with_stdin(repo: &Path, args: &[&str], stdin_data: &str) -> Result<St
     cmd.args(args).stdin(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(stdin_data.as_bytes()).map_err(|e| e.to_string())?;
+        stdin
+            .write_all(stdin_data.as_bytes())
+            .map_err(|e| e.to_string())?;
     }
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -2664,14 +3024,30 @@ pub fn build_single_line_patch(diff: &FileDiff, line_idx: usize) -> Option<Strin
                 }
             }
             DiffLineKind::Context => {
-                old_anchor = if prev.old_line > 0 { prev.old_line } else { old_anchor + 1 };
-                new_anchor = if prev.new_line > 0 { prev.new_line } else { new_anchor + 1 };
+                old_anchor = if prev.old_line > 0 {
+                    prev.old_line
+                } else {
+                    old_anchor + 1
+                };
+                new_anchor = if prev.new_line > 0 {
+                    prev.new_line
+                } else {
+                    new_anchor + 1
+                };
             }
             DiffLineKind::Delete => {
-                old_anchor = if prev.old_line > 0 { prev.old_line } else { old_anchor + 1 };
+                old_anchor = if prev.old_line > 0 {
+                    prev.old_line
+                } else {
+                    old_anchor + 1
+                };
             }
             DiffLineKind::Add => {
-                new_anchor = if prev.new_line > 0 { prev.new_line } else { new_anchor + 1 };
+                new_anchor = if prev.new_line > 0 {
+                    prev.new_line
+                } else {
+                    new_anchor + 1
+                };
             }
             _ => {}
         }
@@ -2679,13 +3055,29 @@ pub fn build_single_line_patch(diff: &FileDiff, line_idx: usize) -> Option<Strin
 
     let hdr = match ln.kind {
         DiffLineKind::Add => {
-            let old_pos = if ln.old_line > 0 { ln.old_line } else { old_anchor };
-            let new_pos = if ln.new_line > 0 { ln.new_line } else { new_anchor + 1 };
+            let old_pos = if ln.old_line > 0 {
+                ln.old_line
+            } else {
+                old_anchor
+            };
+            let new_pos = if ln.new_line > 0 {
+                ln.new_line
+            } else {
+                new_anchor + 1
+            };
             format!("@@ -{},0 +{},1 @@", old_pos, new_pos.max(1))
         }
         DiffLineKind::Delete => {
-            let old_pos = if ln.old_line > 0 { ln.old_line } else { old_anchor + 1 };
-            let new_pos = if ln.new_line > 0 { ln.new_line } else { new_anchor };
+            let old_pos = if ln.old_line > 0 {
+                ln.old_line
+            } else {
+                old_anchor + 1
+            };
+            let new_pos = if ln.new_line > 0 {
+                ln.new_line
+            } else {
+                new_anchor
+            };
             format!("@@ -{},1 +{},0 @@", old_pos.max(1), new_pos)
         }
         _ => return None,
@@ -2840,19 +3232,30 @@ pub struct CleanupBranch {
 
 /// Lists merged and stale (`[gone]` upstream or > 30 days old) local branches eligible for safe cleanup.
 /// Excludes the current branch and any protected branch (`main`, `master`, etc.).
-pub fn list_cleanup_branches(repo: &Path, protected: &[String]) -> Result<Vec<CleanupBranch>, String> {
+pub fn list_cleanup_branches(
+    repo: &Path,
+    protected: &[String],
+) -> Result<Vec<CleanupBranch>, String> {
     let current = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let merged_out = run_git(repo, &["branch", "--format=%(refname:short)", "--merged", "HEAD"]).unwrap_or_default();
+    let merged_out = run_git(
+        repo,
+        &["branch", "--format=%(refname:short)", "--merged", "HEAD"],
+    )
+    .unwrap_or_default();
     let merged_set: std::collections::HashSet<String> = merged_out
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
 
-    let fmt = "%(refname:short)\t%(upstream:track)\t%(committerdate:unix)\t%(committerdate:relative)";
-    let out = run_git(repo, &["for-each-ref", &format!("--format={fmt}"), "refs/heads"])?;
+    let fmt =
+        "%(refname:short)\t%(upstream:track)\t%(committerdate:unix)\t%(committerdate:relative)";
+    let out = run_git(
+        repo,
+        &["for-each-ref", &format!("--format={fmt}"), "refs/heads"],
+    )?;
     let now_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -2869,7 +3272,12 @@ pub fn list_cleanup_branches(repo: &Path, protected: &[String]) -> Result<Vec<Cl
             continue;
         }
         let track = parts.next().unwrap_or("");
-        let unix = parts.next().unwrap_or("0").trim().parse::<u64>().unwrap_or(0);
+        let unix = parts
+            .next()
+            .unwrap_or("0")
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(0);
         let rel = parts.next().unwrap_or("").trim().to_string();
         let age_days = if unix > 0 && now_unix > unix {
             (now_unix - unix) / 86_400
@@ -2967,7 +3375,13 @@ fn conflict_draft_path(repo: &Path, rel_path: &str) -> PathBuf {
         }
     };
     let mut h: u64 = 0xcbf29ce484222325;
-    for b in repo.to_string_lossy().as_bytes().iter().chain(b"::").chain(rel_path.as_bytes()) {
+    for b in repo
+        .to_string_lossy()
+        .as_bytes()
+        .iter()
+        .chain(b"::")
+        .chain(rel_path.as_bytes())
+    {
         h ^= *b as u64;
         h = h.wrapping_mul(0x100000001b3);
     }
@@ -3023,11 +3437,15 @@ pub fn detect_repo_warnings(repo: &Path) -> Vec<String> {
     {
         let lp = run_git(repo, &["config", "--get", "core.longpaths"]).unwrap_or_default();
         if lp.trim() != "true" {
-            warnings.push("Windows long paths disabled (set core.longpaths=true if >260 chars)".to_string());
+            warnings.push(
+                "Windows long paths disabled (set core.longpaths=true if >260 chars)".to_string(),
+            );
         }
         let ac = run_git(repo, &["config", "--get", "core.autocrlf"]).unwrap_or_default();
         if ac.trim().eq_ignore_ascii_case("false") {
-            warnings.push("core.autocrlf is false on Windows — mixed CRLF/LF diffs may occur".to_string());
+            warnings.push(
+                "core.autocrlf is false on Windows — mixed CRLF/LF diffs may occur".to_string(),
+            );
         }
         if let Ok(ls) = run_git(repo, &["ls-files"]) {
             let mut seen = std::collections::HashSet::new();
@@ -3070,10 +3488,24 @@ pub fn install_explorer_integration(exe_path: &Path) -> Result<String, String> {
         for args in [
             vec!["add", dir_key, "/ve", "/d", "Open with OxideGit", "/f"],
             vec!["add", dir_key, "/v", "Icon", "/d", &exe, "/f"],
-            vec!["add", dir_cmd, "/ve", "/d", &format!("\"{exe}\" \"%1\""), "/f"],
+            vec![
+                "add",
+                dir_cmd,
+                "/ve",
+                "/d",
+                &format!("\"{exe}\" \"%1\""),
+                "/f",
+            ],
             vec!["add", bg_key, "/ve", "/d", "Open with OxideGit", "/f"],
             vec!["add", bg_key, "/v", "Icon", "/d", &exe, "/f"],
-            vec!["add", bg_cmd, "/ve", "/d", &format!("\"{exe}\" \"%V\""), "/f"],
+            vec![
+                "add",
+                bg_cmd,
+                "/ve",
+                "/d",
+                &format!("\"{exe}\" \"%V\""),
+                "/f",
+            ],
         ] {
             let mut cmd = Command::new("reg");
             cmd.args(&args).creation_flags(CREATE_NO_WINDOW);
@@ -3100,7 +3532,8 @@ pub fn remove_explorer_integration() -> Result<String, String> {
             r"HKCU\Software\Classes\Directory\Background\shell\OxideGit",
         ] {
             let mut cmd = Command::new("reg");
-            cmd.args(["delete", key, "/f"]).creation_flags(CREATE_NO_WINDOW);
+            cmd.args(["delete", key, "/f"])
+                .creation_flags(CREATE_NO_WINDOW);
             let _ = cmd.output();
         }
         return Ok("Removed \"Open with OxideGit\" from Windows Explorer".to_string());
@@ -3116,7 +3549,12 @@ pub fn is_start_with_windows_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("reg");
-        cmd.args(["query", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "OxideGit"]);
+        cmd.args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+            "/v",
+            "OxideGit",
+        ]);
         cmd.creation_flags(CREATE_NO_WINDOW);
         return cmd.output().is_ok_and(|o| o.status.success());
     }
@@ -3134,7 +3572,9 @@ pub fn set_start_with_windows(enable: bool, exe_path: &Path) -> Result<String, S
         let mut cmd = Command::new("reg");
         if enable {
             let val = format!("\"{}\"", exe_path.to_string_lossy());
-            cmd.args(["add", key, "/v", "OxideGit", "/t", "REG_SZ", "/d", &val, "/f"]);
+            cmd.args([
+                "add", key, "/v", "OxideGit", "/t", "REG_SZ", "/d", &val, "/f",
+            ]);
         } else {
             cmd.args(["delete", key, "/v", "OxideGit", "/f"]);
         }
@@ -3203,7 +3643,10 @@ pub struct RebaseTodoEntry {
 
 /// Lists up to `count` recent commits ordered **oldest-first** (exact execution order for `git rebase -i`)
 /// together with the base ref (`--root` if history has <= `count` commits).
-pub fn list_rebase_commits(repo: &Path, count: usize) -> Result<(String, Vec<RebaseTodoEntry>), String> {
+pub fn list_rebase_commits(
+    repo: &Path,
+    count: usize,
+) -> Result<(String, Vec<RebaseTodoEntry>), String> {
     let limit = count.clamp(2, 50);
     let out = run_git(
         repo,
@@ -3249,7 +3692,10 @@ pub fn create_fixup_commit(repo: &Path, target_hash: &str) -> Result<String, Str
 pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String> {
     let local_branch = format!("pr-{pr_number}");
     // Fetch to FETCH_HEAD first so Git never refuses when `pr-<N>` is currently checked out.
-    run_git(repo, &["fetch", "origin", &format!("pull/{pr_number}/head")])?;
+    run_git(
+        repo,
+        &["fetch", "origin", &format!("pull/{pr_number}/head")],
+    )?;
     let current = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
@@ -3258,9 +3704,13 @@ pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String>
             Ok(out) => {
                 let low = out.to_ascii_lowercase();
                 if low.contains("already up to date") || low.contains("already up-to-date") {
-                    Ok(format!("Already on PR #{pr_number} ('{local_branch}') — up to date with GitHub"))
+                    Ok(format!(
+                        "Already on PR #{pr_number} ('{local_branch}') — up to date with GitHub"
+                    ))
                 } else {
-                    Ok(format!("Updated PR #{pr_number} ('{local_branch}') to latest remote commits"))
+                    Ok(format!(
+                        "Updated PR #{pr_number} ('{local_branch}') to latest remote commits"
+                    ))
                 }
             }
             Err(e) => Err(format!(
@@ -3274,14 +3724,20 @@ pub fn checkout_pr_branch(repo: &Path, pr_number: u64) -> Result<String, String>
         let local_ref = format!("refs/heads/{local_branch}");
         let local_exists = run_git(repo, &["show-ref", "--verify", "--quiet", &local_ref]).is_ok();
         if local_exists
-            && run_git(repo, &["merge-base", "--is-ancestor", &local_ref, "FETCH_HEAD"]).is_err()
+            && run_git(
+                repo,
+                &["merge-base", "--is-ancestor", &local_ref, "FETCH_HEAD"],
+            )
+            .is_err()
         {
             return Err(format!(
                 "Local branch '{local_branch}' has commits not on GitHub PR #{pr_number}. Switch to '{local_branch}' and push, rebase, or delete it before overwriting."
             ));
         }
         run_git(repo, &["checkout", "-B", &local_branch, "FETCH_HEAD"])?;
-        Ok(format!("Checked out PR #{pr_number} as branch '{local_branch}'"))
+        Ok(format!(
+            "Checked out PR #{pr_number} as branch '{local_branch}'"
+        ))
     }
 }
 
@@ -3326,15 +3782,23 @@ pub fn checkout_pr_and_merge_base(
         Ok(out) => {
             let low = out.to_ascii_lowercase();
             if low.contains("already up to date") || low.contains("already up-to-date") {
-                Ok(format!("PR #{pr_number} is already up to date with '{base}' — no conflicts to resolve"))
+                Ok(format!(
+                    "PR #{pr_number} is already up to date with '{base}' — no conflicts to resolve"
+                ))
             } else {
-                Ok(format!("Merged 'origin/{base}' into 'pr-{pr_number}' cleanly — no conflicts"))
+                Ok(format!(
+                    "Merged 'origin/{base}' into 'pr-{pr_number}' cleanly — no conflicts"
+                ))
             }
         }
         Err(e) => {
             let conflicts = list_conflicted_files(repo).unwrap_or_default();
             if !conflicts.is_empty() {
-                let w = if conflicts.len() == 1 { "file" } else { "files" };
+                let w = if conflicts.len() == 1 {
+                    "file"
+                } else {
+                    "files"
+                };
                 Ok(format!(
                     "Started merging 'origin/{base}' into 'pr-{pr_number}' — {} conflicted {w} ready in Changes",
                     conflicts.len()
@@ -3378,15 +3842,28 @@ pub struct CherryPickCompareData {
     pub elapsed_ms: f64,
 }
 
-fn collect_patch_ids(repo: &Path, branch: &str, max_commits: usize) -> std::collections::HashSet<String> {
+fn collect_patch_ids(
+    repo: &Path,
+    branch: &str,
+    max_commits: usize,
+) -> std::collections::HashSet<String> {
     let mut ids = std::collections::HashSet::new();
     let range_arg = format!("-n{max_commits}");
     let mut log_cmd = git_cmd(repo);
     log_cmd
-        .args(["log", &range_arg, "-p", "--no-merges", "--pretty=format:commit %H", branch])
+        .args([
+            "log",
+            &range_arg,
+            "-p",
+            "--no-merges",
+            "--pretty=format:commit %H",
+            branch,
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(log_out) = log_cmd.output() else { return ids };
+    let Ok(log_out) = log_cmd.output() else {
+        return ids;
+    };
     if !log_out.status.success() || log_out.stdout.is_empty() {
         return ids;
     }
@@ -3396,7 +3873,9 @@ fn collect_patch_ids(repo: &Path, branch: &str, max_commits: usize) -> std::coll
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(mut child) = pid_cmd.spawn() else { return ids };
+    let Ok(mut child) = pid_cmd.spawn() else {
+        return ids;
+    };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(&log_out.stdout);
     }
@@ -3412,15 +3891,28 @@ fn collect_patch_ids(repo: &Path, branch: &str, max_commits: usize) -> std::coll
     ids
 }
 
-fn commit_patch_id_map(repo: &Path, branch: &str, max_commits: usize) -> std::collections::HashMap<String, String> {
+fn commit_patch_id_map(
+    repo: &Path,
+    branch: &str,
+    max_commits: usize,
+) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
     let range_arg = format!("-n{max_commits}");
     let mut log_cmd = git_cmd(repo);
     log_cmd
-        .args(["log", &range_arg, "-p", "--no-merges", "--pretty=format:commit %H", branch])
+        .args([
+            "log",
+            &range_arg,
+            "-p",
+            "--no-merges",
+            "--pretty=format:commit %H",
+            branch,
+        ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(log_out) = log_cmd.output() else { return map };
+    let Ok(log_out) = log_cmd.output() else {
+        return map;
+    };
     if !log_out.status.success() || log_out.stdout.is_empty() {
         return map;
     }
@@ -3430,7 +3922,9 @@ fn commit_patch_id_map(repo: &Path, branch: &str, max_commits: usize) -> std::co
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let Ok(mut child) = pid_cmd.spawn() else { return map };
+    let Ok(mut child) = pid_cmd.spawn() else {
+        return map;
+    };
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(&log_out.stdout);
     }
@@ -3466,8 +3960,10 @@ fn load_branch_commits_gix(
     let mut obj_buf: Vec<u8> = Vec::with_capacity(1024);
     for info in walk.take(max_commits) {
         let info = info.map_err(|e| e.to_string())?;
-        let data = gix::prelude::FindExt::find(&r.objects, &info.id, &mut obj_buf).map_err(|e| e.to_string())?;
-        let raw = gix::objs::CommitRef::from_bytes(data.data, hash_kind).map_err(|e| e.to_string())?;
+        let data = gix::prelude::FindExt::find(&r.objects, &info.id, &mut obj_buf)
+            .map_err(|e| e.to_string())?;
+        let raw =
+            gix::objs::CommitRef::from_bytes(data.data, hash_kind).map_err(|e| e.to_string())?;
         let msg = raw.message();
         let author = raw.author().map_err(|e| e.to_string())?;
         let hash = oid_to_hex_string(&info.id);
@@ -3507,8 +4003,10 @@ pub fn load_cherry_pick_compare_fast(
         let h1 = s.spawn(|| load_branch_commits_gix(repo, source_branch, lim, now_secs));
         let h2 = s.spawn(|| load_branch_commits_gix(repo, target_branch, lim, now_secs));
         (
-            h1.join().unwrap_or_else(|_| Err("Source branch walk panicked".to_string())),
-            h2.join().unwrap_or_else(|_| Err("Target branch walk panicked".to_string())),
+            h1.join()
+                .unwrap_or_else(|_| Err("Source branch walk panicked".to_string())),
+            h2.join()
+                .unwrap_or_else(|_| Err("Target branch walk panicked".to_string())),
         )
     });
     let mut source_commits = src_res?;
@@ -3591,11 +4089,18 @@ pub fn load_cherry_pick_compare(
 ) -> Result<CherryPickCompareData, String> {
     let t0 = Instant::now();
     let (fast_res, meta) = std::thread::scope(|s| {
-        let h_fast = s.spawn(|| load_cherry_pick_compare_fast(repo, source_branch, target_branch, max_commits));
-        let h_meta = s.spawn(|| compute_cherry_pick_meta(repo, source_branch, target_branch, max_commits));
+        let h_fast = s.spawn(|| {
+            load_cherry_pick_compare_fast(repo, source_branch, target_branch, max_commits)
+        });
+        let h_meta =
+            s.spawn(|| compute_cherry_pick_meta(repo, source_branch, target_branch, max_commits));
         (
-            h_fast.join().unwrap_or_else(|_| Err("Fast compare worker panicked".to_string())),
-            h_meta.join().unwrap_or_else(|_| (0, 0, std::collections::HashSet::new())),
+            h_fast
+                .join()
+                .unwrap_or_else(|_| Err("Fast compare worker panicked".to_string())),
+            h_meta
+                .join()
+                .unwrap_or_else(|_| (0, 0, std::collections::HashSet::new())),
         )
     });
     let mut data = fast_res?;
@@ -3660,12 +4165,18 @@ pub fn merge_abort(repo: &Path) -> Result<String, String> {
 
 pub fn list_conflicted_files(repo: &Path) -> Result<Vec<String>, String> {
     let out = run_git(repo, &["diff", "--name-only", "--diff-filter=U"])?;
-    Ok(out.lines().map(|l| l.trim().replace('\\', "/")).filter(|s| !s.is_empty()).collect())
+    Ok(out
+        .lines()
+        .map(|l| l.trim().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .collect())
 }
 
 pub fn count_repo_commits(repo: &Path) -> Result<usize, String> {
     let out = run_git(repo, &["rev-list", "--count", "HEAD"])?;
-    out.trim().parse::<usize>().map_err(|e| format!("Invalid commit count: {e}"))
+    out.trim()
+        .parse::<usize>()
+        .map_err(|e| format!("Invalid commit count: {e}"))
 }
 
 pub fn is_binary_diff_bytes(bytes: &[u8]) -> bool {
@@ -3674,13 +4185,23 @@ pub fn is_binary_diff_bytes(bytes: &[u8]) -> bool {
 
 pub fn list_submodule_status_lines(repo: &Path) -> Result<Vec<String>, String> {
     let out = run_git(repo, &["submodule", "status"])?;
-    Ok(out.lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string).collect())
+    Ok(out
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 pub fn fetch_branch_tracking_info(repo: &Path, branch: &str) -> Option<(String, usize, usize)> {
     let up_spec = format!("{}@{{upstream}}", branch.trim());
-    let up = run_git(repo, &["rev-parse", "--abbrev-ref", &up_spec]).ok()?.trim().to_string();
-    if up.is_empty() { return None; }
+    let up = run_git(repo, &["rev-parse", "--abbrev-ref", &up_spec])
+        .ok()?
+        .trim()
+        .to_string();
+    if up.is_empty() {
+        return None;
+    }
     let range = format!("{up}...{}", branch.trim());
     let counts = run_git(repo, &["rev-list", "--left-right", "--count", &range]).ok()?;
     let mut parts = counts.split_whitespace();
@@ -3689,10 +4210,18 @@ pub fn fetch_branch_tracking_info(repo: &Path, branch: &str) -> Option<(String, 
     Some((up, ahead, behind))
 }
 
-pub fn list_changed_paths_between(repo: &Path, base: &str, head: &str) -> Result<Vec<String>, String> {
+pub fn list_changed_paths_between(
+    repo: &Path,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>, String> {
     let range = format!("{}..{}", base.trim(), head.trim());
     let out = run_git(repo, &["diff", "--name-only", &range])?;
-    Ok(out.lines().map(|l| l.trim().replace('\\', "/")).filter(|s| !s.is_empty()).collect())
+    Ok(out
+        .lines()
+        .map(|l| l.trim().replace('\\', "/"))
+        .filter(|s| !s.is_empty())
+        .collect())
 }
 
 pub fn count_untracked_files(repo: &Path) -> Result<usize, String> {
@@ -3710,7 +4239,12 @@ pub fn is_rtl_text(s: &str) -> bool {
     })
 }
 
-pub fn fetch_commit_subjects_between(repo: &Path, base: &str, head: &str, limit: usize) -> Result<Vec<(String, String)>, String> {
+pub fn fetch_commit_subjects_between(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    limit: usize,
+) -> Result<Vec<(String, String)>, String> {
     let range = format!("{}..{}", base.trim(), head.trim());
     let lim = format!("-n{}", limit.clamp(1, 500));
     let out = run_git(repo, &["log", &lim, "--format=%h\t%s", &range])?;
@@ -3730,7 +4264,15 @@ pub fn cherry_pick_to_target(
     add_x: bool,
     skip_empty: bool,
 ) -> Result<(Vec<String>, String), String> {
-    cherry_pick_to_target_opts(repo, target_branch, commit_hashes_oldest_first, add_x, skip_empty, false, false)
+    cherry_pick_to_target_opts(
+        repo,
+        target_branch,
+        commit_hashes_oldest_first,
+        add_x,
+        skip_empty,
+        false,
+        false,
+    )
 }
 
 /// Cherry-picks commits onto `target_branch` with optional `-x`, `--empty=drop`/`--skip`,
@@ -3750,8 +4292,7 @@ pub fn cherry_pick_to_target_opts(
     let cur_branch = run_git(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
-    let orig_sha = run_git(repo, &["rev-parse", target_branch])
-        .map(|s| s.trim().to_string())?;
+    let orig_sha = run_git(repo, &["rev-parse", target_branch]).map(|s| s.trim().to_string())?;
 
     let existing_wt: Option<PathBuf> = if cur_branch == target_branch {
         None
@@ -3800,7 +4341,10 @@ pub fn cherry_pick_to_target_opts(
         // Lightweight sparse temp worktree when supported; falls back cleanly to standard worktree.
         let mut touched: Vec<String> = Vec::new();
         for sha in commit_hashes_oldest_first {
-            if let Ok(files) = run_git(repo, &["diff-tree", "--no-commit-id", "--name-only", "-r", sha]) {
+            if let Ok(files) = run_git(
+                repo,
+                &["diff-tree", "--no-commit-id", "--name-only", "-r", sha],
+            ) {
                 for f in files.lines().map(str::trim).filter(|s| !s.is_empty()) {
                     if !touched.iter().any(|x| x == f) {
                         touched.push(f.to_string());
@@ -3810,7 +4354,11 @@ pub fn cherry_pick_to_target_opts(
         }
         let sparse_ok = !touched.is_empty()
             && touched.len() <= 200
-            && run_git(repo, &["worktree", "add", "--no-checkout", &wt_s, target_branch]).is_ok()
+            && run_git(
+                repo,
+                &["worktree", "add", "--no-checkout", &wt_s, target_branch],
+            )
+            .is_ok()
             && run_git(&wt, &["sparse-checkout", "init", "--cone"]).is_ok()
             && {
                 let mut dirs: Vec<String> = touched
@@ -3822,7 +4370,8 @@ pub fn cherry_pick_to_target_opts(
                 let mut sp = vec!["sparse-checkout", "set"];
                 let refs: Vec<&str> = dirs.iter().map(String::as_str).collect();
                 sp.extend(refs);
-                (dirs.is_empty() || run_git(&wt, &sp).is_ok()) && run_git(&wt, &["checkout"]).is_ok()
+                (dirs.is_empty() || run_git(&wt, &sp).is_ok())
+                    && run_git(&wt, &["checkout"]).is_ok()
             };
         if !sparse_ok {
             let _ = run_git(repo, &["worktree", "remove", "--force", &wt_s]);
@@ -3900,7 +4449,10 @@ pub fn cherry_pick_to_target_opts(
         Err(e)
     } else {
         append_cherry_pick_history(
-            commit_hashes_oldest_first.first().map(String::as_str).unwrap_or(""),
+            commit_hashes_oldest_first
+                .first()
+                .map(String::as_str)
+                .unwrap_or(""),
             target_branch,
             applied.len(),
         );
@@ -3928,8 +4480,15 @@ pub fn append_cherry_pick_history(first_src_sha: &str, target_branch: &str, appl
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let short: String = first_src_sha.chars().take(7).collect();
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(f, "[{ts}] {short} -> {target_branch} ({applied_count} commit(s))");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
+        let _ = writeln!(
+            f,
+            "[{ts}] {short} -> {target_branch} ({applied_count} commit(s))"
+        );
     }
 }
 
@@ -3979,7 +4538,12 @@ pub fn run_interactive_rebase(
     let mut todo = String::new();
     for e in entries {
         let clean_subj = e.subject.replace(['\r', '\n'], " ");
-        todo.push_str(&format!("{} {} {}\n", e.action.as_git_cmd(), e.hash, clean_subj));
+        todo.push_str(&format!(
+            "{} {} {}\n",
+            e.action.as_git_cmd(),
+            e.hash,
+            clean_subj
+        ));
     }
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -4012,20 +4576,28 @@ pub fn run_interactive_rebase(
         .env("GIT_EDITOR", "true");
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| format!("Failed launching git rebase: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed launching git rebase: {e}"))?;
     if out.status.success() {
         Ok("Interactive rebase completed.".to_string())
     } else {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let msg = if err.is_empty() { stdout } else { err };
-        Err(format!("Rebase stopped (resolve conflicts or Abort): {msg}"))
+        Err(format!(
+            "Rebase stopped (resolve conflicts or Abort): {msg}"
+        ))
     }
 }
 
 pub fn fetch_head_commit_message(repo: &Path) -> Result<(String, String), String> {
-    let summary = run_git(repo, &["log", "-1", "--format=%s", "HEAD"])?.trim().to_string();
-    let desc = run_git(repo, &["log", "-1", "--format=%b", "HEAD"])?.trim().to_string();
+    let summary = run_git(repo, &["log", "-1", "--format=%s", "HEAD"])?
+        .trim()
+        .to_string();
+    let desc = run_git(repo, &["log", "-1", "--format=%b", "HEAD"])?
+        .trim()
+        .to_string();
     Ok((summary, desc))
 }
 
@@ -4043,7 +4615,12 @@ pub fn undo_last_commit_record(repo: &Path) -> Result<UndoneCommit, String> {
         .trim()
         .to_string();
     run_git(repo, &["reset", "--soft", "HEAD~1"])?;
-    Ok(UndoneCommit { hash, parent, summary, description })
+    Ok(UndoneCommit {
+        hash,
+        parent,
+        summary,
+        description,
+    })
 }
 
 pub fn redo_undone_commit(repo: &Path, undone: &UndoneCommit) -> Result<(), String> {
@@ -4085,22 +4662,41 @@ pub fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<(), String>
 
 /// Deletes a remote branch via `git push <remote> --delete <branch>`.
 pub fn delete_remote_branch_git(repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
-    let rem = if remote.trim().is_empty() { "origin" } else { validate_git_arg_not_flag("remote name", remote)? };
-    let br_raw = branch.trim().strip_prefix(&format!("{rem}/")).unwrap_or(branch.trim());
+    let rem = if remote.trim().is_empty() {
+        "origin"
+    } else {
+        validate_git_arg_not_flag("remote name", remote)?
+    };
+    let br_raw = branch
+        .trim()
+        .strip_prefix(&format!("{rem}/"))
+        .unwrap_or(branch.trim());
     let br = validate_git_arg_not_flag("branch name", br_raw)?;
     run_git(repo, &["push", rem, "--delete", "--", br]).map(|_| ())
 }
 
 /// Returns true if local branch `refs/heads/<name>` exists.
 pub fn local_branch_exists(repo: &Path, name: &str) -> bool {
-    run_git(repo, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{}", name.trim())]).is_ok()
+    run_git(
+        repo,
+        &[
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{}", name.trim()),
+        ],
+    )
+    .is_ok()
 }
 
 pub fn rev_parse_branch_sha(repo: &Path, name: &str) -> Option<String> {
-    run_git(repo, &["rev-parse", "--verify", &format!("refs/heads/{name}")])
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    run_git(
+        repo,
+        &["rev-parse", "--verify", &format!("refs/heads/{name}")],
+    )
+    .ok()
+    .map(|s| s.trim().to_string())
+    .filter(|s| !s.is_empty())
 }
 
 pub fn restore_branch_at_sha(repo: &Path, name: &str, sha: &str) -> Result<(), String> {
@@ -4109,7 +4705,15 @@ pub fn restore_branch_at_sha(repo: &Path, name: &str, sha: &str) -> Result<(), S
 
 /// Returns true if `refs/remotes/<remote>/<name>` exists locally.
 pub fn remote_branch_exists(repo: &Path, remote: &str, name: &str) -> bool {
-    run_git(repo, &["rev-parse", "--verify", &format!("refs/remotes/{remote}/{name}")]).is_ok()
+    run_git(
+        repo,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/remotes/{remote}/{name}"),
+        ],
+    )
+    .is_ok()
 }
 
 /// Counts commits reachable from `branch` that are not reachable from any other local
@@ -4121,8 +4725,16 @@ pub fn count_unique_local_commits(repo: &Path, branch: &str) -> usize {
         return 0;
     }
     let self_local = format!("refs/heads/{b}");
-    let refs_out = run_git(repo, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])
-        .unwrap_or_default();
+    let refs_out = run_git(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .unwrap_or_default();
     let others: Vec<String> = refs_out
         .lines()
         .map(str::trim)
@@ -4156,7 +4768,10 @@ pub fn count_unique_local_commits(repo: &Path, branch: &str) -> usize {
 
 pub fn sync_fork_from_upstream(repo: &Path, branch: &str) -> Result<String, String> {
     run_git(repo, &["fetch", "upstream"])?;
-    run_git(repo, &["merge", "--ff-only", &format!("upstream/{}", branch.trim())])
+    run_git(
+        repo,
+        &["merge", "--ff-only", &format!("upstream/{}", branch.trim())],
+    )
 }
 
 pub fn rename_branch(repo: &Path, old_name: &str, new_name: &str) -> Result<(), String> {
@@ -4200,7 +4815,16 @@ pub fn stash_single_file(repo: &Path, path: &str, message: &str) -> Result<Strin
 }
 
 pub fn stash_all_and_switch(repo: &Path, branch: &str) -> Result<(), String> {
-    run_git(repo, &["stash", "push", "-u", "-m", "OxideGit auto-stash on branch switch"])?;
+    run_git(
+        repo,
+        &[
+            "stash",
+            "push",
+            "-u",
+            "-m",
+            "OxideGit auto-stash on branch switch",
+        ],
+    )?;
     run_git(repo, &["checkout", branch]).map(|_| ())
 }
 
@@ -4236,7 +4860,13 @@ pub fn fetch_stash_files(repo: &Path, reference: &str) -> Vec<CommitFileStat> {
     let mut status_map = std::collections::HashMap::new();
     let ns = run_git(
         repo,
-        &["stash", "show", "--name-status", "--include-untracked", reference],
+        &[
+            "stash",
+            "show",
+            "--name-status",
+            "--include-untracked",
+            reference,
+        ],
     )
     .or_else(|_| run_git(repo, &["stash", "show", "--name-status", reference]))
     .unwrap_or_default();
@@ -4250,7 +4880,13 @@ pub fn fetch_stash_files(repo: &Path, reference: &str) -> Vec<CommitFileStat> {
     }
     let numstat = run_git(
         repo,
-        &["stash", "show", "--numstat", "--include-untracked", reference],
+        &[
+            "stash",
+            "show",
+            "--numstat",
+            "--include-untracked",
+            reference,
+        ],
     )
     .or_else(|_| run_git(repo, &["stash", "show", "--numstat", reference]))
     .unwrap_or_default();
@@ -4260,7 +4896,10 @@ pub fn fetch_stash_files(repo: &Path, reference: &str) -> Vec<CommitFileStat> {
         if let (Some(a), Some(d), Some(path)) = (p.next(), p.next(), p.next()) {
             let additions = a.parse().unwrap_or(0);
             let deletions = d.parse().unwrap_or(0);
-            let status = status_map.get(path).copied().unwrap_or(FileStatusKind::Modified);
+            let status = status_map
+                .get(path)
+                .copied()
+                .unwrap_or(FileStatusKind::Modified);
             files.push(CommitFileStat {
                 path: path.to_string(),
                 status,
@@ -4277,7 +4916,16 @@ pub fn fetch_stash_file_diff(repo: &Path, reference: &str, path: &str) -> Result
     let parent = format!("{reference}^1");
     let raw = run_git(
         repo,
-        &["diff", "--no-color", "--no-ext-diff", "-U3", &parent, reference, "--", path],
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-U3",
+            &parent,
+            reference,
+            "--",
+            path,
+        ],
     )
     .unwrap_or_default();
     if !raw.trim().is_empty() {
@@ -4298,7 +4946,10 @@ pub fn fetch_stash_file_diff(repo: &Path, reference: &str, path: &str) -> Result
             kind: DiffLineKind::Hunk,
             old_line: 0,
             new_line: 0,
-            text: format!("@@ -0,0 +1,{} @@ (untracked file in stash)", content.lines().count()),
+            text: format!(
+                "@@ -0,0 +1,{} @@ (untracked file in stash)",
+                content.lines().count()
+            ),
         });
         for (idx, l) in content.lines().take(5_000).enumerate() {
             additions += 1;
@@ -4350,7 +5001,13 @@ pub fn stash_rename(repo: &Path, reference: &str, new_message: &str) -> Result<(
     let msg: String = new_message
         .trim()
         .chars()
-        .map(|c| if matches!(c, '\r' | '\n' | '\t' | '\0') { ' ' } else { c })
+        .map(|c| {
+            if matches!(c, '\r' | '\n' | '\t' | '\0') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let msg = msg.trim();
     if msg.is_empty() {
@@ -4474,7 +5131,13 @@ pub fn push_tag(
     auth_token: Option<&str>,
     allow_prompt: bool,
 ) -> Result<String, String> {
-    run_git_auth(repo, &["push", "origin", name], auth_host, auth_token, allow_prompt)
+    run_git_auth(
+        repo,
+        &["push", "origin", name],
+        auth_host,
+        auth_token,
+        allow_prompt,
+    )
 }
 
 pub fn push_tags(
@@ -4483,7 +5146,13 @@ pub fn push_tags(
     auth_token: Option<&str>,
     allow_prompt: bool,
 ) -> Result<String, String> {
-    run_git_auth(repo, &["push", "--tags"], auth_host, auth_token, allow_prompt)
+    run_git_auth(
+        repo,
+        &["push", "--tags"],
+        auth_host,
+        auth_token,
+        allow_prompt,
+    )
 }
 
 pub fn fetch_worktrees(repo: &Path) -> Result<Vec<WorktreeInfo>, String> {
@@ -4543,7 +5212,10 @@ pub fn remove_worktree(repo: &Path, path: &str, force: bool) -> Result<(), Strin
 
 pub fn fetch_reflog(repo: &Path, limit: usize) -> Result<Vec<ReflogEntry>, String> {
     let limit_arg = format!("-n{limit}");
-    let out = run_git(repo, &["reflog", &limit_arg, "--format=%H%x1f%gd%x1f%cr%x1f%gs"])?;
+    let out = run_git(
+        repo,
+        &["reflog", &limit_arg, "--format=%H%x1f%gd%x1f%cr%x1f%gs"],
+    )?;
     Ok(out
         .lines()
         .filter_map(|line| {
@@ -4673,14 +5345,26 @@ fn extract_decl_label(text: &str) -> Option<String> {
     ];
     for raw in text.lines() {
         let t = raw.trim();
-        if t.is_empty() || t.starts_with("#[") || t.starts_with("//") || t.starts_with("/*") || t.starts_with('*') || t.starts_with('@') {
+        if t.is_empty()
+            || t.starts_with("#[")
+            || t.starts_with("//")
+            || t.starts_with("/*")
+            || t.starts_with('*')
+            || t.starts_with('@')
+        {
             continue;
         }
         for p in prefixes {
             if let Some(rest) = t.strip_prefix(p) {
                 let ident: String = rest
                     .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '<' || *c == '>' || *c == ':')
+                    .take_while(|c| {
+                        c.is_ascii_alphanumeric()
+                            || *c == '_'
+                            || *c == '<'
+                            || *c == '>'
+                            || *c == ':'
+                    })
                     .collect();
                 if !ident.is_empty() {
                     let clean = ident.trim_end_matches(|c| c == '<' || c == '>' || c == ':');
@@ -4749,7 +5433,8 @@ pub fn diagnose_conflict_block(blk: &ConflictBlock) -> ConflictDiagnosis {
             unique_ours_lines: 0,
             unique_theirs_lines: 0,
             headline: "Both sides have the exact same code".to_string(),
-            detail: "Pick Accept Yours or Accept Incoming — the result will be identical.".to_string(),
+            detail: "Pick Accept Yours or Accept Incoming — the result will be identical."
+                .to_string(),
             recommendation: ConflictRecommendation::Yours,
         };
     }
@@ -4798,7 +5483,9 @@ pub fn diagnose_conflict_block(blk: &ConflictBlock) -> ConflictDiagnosis {
         _ => false,
     };
 
-    if distinct_decls || (blk.base.trim().is_empty() && shared_lines == 0 && ours_lines.min(theirs_lines) >= 2) {
+    if distinct_decls
+        || (blk.base.trim().is_empty() && shared_lines == 0 && ours_lines.min(theirs_lines) >= 2)
+    {
         let detail = if let (Some(a), Some(b)) = (ours_decl, theirs_decl) {
             format!(
                 "Yours adds `{a}` ({}), Incoming adds `{b}` ({}). Click Accept Both to keep both.",
@@ -4869,7 +5556,11 @@ pub fn parse_conflict_file(repo: &Path, path: &str) -> Result<ConflictFile, Stri
     let mut cf = parse_conflict_text(path, &raw);
     // If blocks lack inline diff3 base sections, populate a base slice from Git stage :1:
     // ONLY when we can align it accurately by matching surrounding context lines (PARSE-04).
-    if cf.blocks.iter().any(|b| b.base.is_empty() && b.base_label.is_empty()) {
+    if cf
+        .blocks
+        .iter()
+        .any(|b| b.base.is_empty() && b.base_label.is_empty())
+    {
         let base_lines = fetch_conflict_base_lines(repo, path);
         if !base_lines.is_empty() && cf.blocks.len() == 1 {
             let blk = &mut cf.blocks[0];
@@ -4935,8 +5626,7 @@ pub fn apply_all_conflict_resolutions(
     if trailing_nl && !body.is_empty() {
         body.push_str(eol);
     }
-    std::fs::write(&full_path, body)
-        .map_err(|e| format!("Failed saving resolved conflicts: {e}"))
+    std::fs::write(&full_path, body).map_err(|e| format!("Failed saving resolved conflicts: {e}"))
 }
 
 pub fn apply_conflict_resolution(
@@ -4962,8 +5652,7 @@ pub fn apply_conflict_resolution(
     if trailing_nl && !body.is_empty() {
         body.push_str(eol);
     }
-    std::fs::write(&full_path, body)
-        .map_err(|e| format!("Failed saving resolved conflict: {e}"))
+    std::fs::write(&full_path, body).map_err(|e| format!("Failed saving resolved conflict: {e}"))
 }
 
 pub fn resolve_conflict(repo: &Path, path: &str, mode: &str) -> Result<(), String> {
@@ -5075,8 +5764,14 @@ mod conflict_tests {
         let d = diagnose_conflict_block(&blk);
         assert_eq!(d.kind, ConflictKind::BothAddedDifferent);
         assert_eq!(d.recommendation, ConflictRecommendation::Both);
-        assert!(d.detail.contains("checkout_pr_branch_succeeds_when_already_checked_out"));
-        assert!(d.detail.contains("hotspots_and_html_diff_export_work_on_real_repo"));
+        assert!(
+            d.detail
+                .contains("checkout_pr_branch_succeeds_when_already_checked_out")
+        );
+        assert!(
+            d.detail
+                .contains("hotspots_and_html_diff_export_work_on_real_repo")
+        );
         assert_eq!(d.unique_ours_lines, 1);
         assert_eq!(d.unique_theirs_lines, 1);
     }
@@ -5093,22 +5788,34 @@ mod conflict_tests {
             start_line: 0,
             end_line: 4,
         };
-        assert_eq!(diagnose_conflict_block(&mod_blk).kind, ConflictKind::BothModified);
-        assert_eq!(diagnose_conflict_block(&mod_blk).recommendation, ConflictRecommendation::Review);
+        assert_eq!(
+            diagnose_conflict_block(&mod_blk).kind,
+            ConflictKind::BothModified
+        );
+        assert_eq!(
+            diagnose_conflict_block(&mod_blk).recommendation,
+            ConflictRecommendation::Review
+        );
 
         let del_blk = ConflictBlock {
             ours: String::new(),
             theirs: "keep_me();\n".to_string(),
             ..mod_blk.clone()
         };
-        assert_eq!(diagnose_conflict_block(&del_blk).kind, ConflictKind::YoursDeletedIncomingChanged);
+        assert_eq!(
+            diagnose_conflict_block(&del_blk).kind,
+            ConflictKind::YoursDeletedIncomingChanged
+        );
 
         let same_blk = ConflictBlock {
             ours: "let x = 1;".to_string(),
             theirs: "let x = 1;".to_string(),
             ..mod_blk
         };
-        assert_eq!(diagnose_conflict_block(&same_blk).kind, ConflictKind::Identical);
+        assert_eq!(
+            diagnose_conflict_block(&same_blk).kind,
+            ConflictKind::Identical
+        );
     }
 
     #[test]
@@ -5116,10 +5823,30 @@ mod conflict_tests {
         let diff = FileDiff {
             path: "src/lib.rs".to_string(),
             lines: vec![
-                DiffLine { kind: DiffLineKind::Hunk, old_line: 0, new_line: 0, text: "@@ -1,2 +1,2 @@".to_string() },
-                DiffLine { kind: DiffLineKind::Context, old_line: 1, new_line: 1, text: "fn a() {}".to_string() },
-                DiffLine { kind: DiffLineKind::Delete, old_line: 2, new_line: 0, text: "let x = 1;".to_string() },
-                DiffLine { kind: DiffLineKind::Add, old_line: 0, new_line: 2, text: "let x = 2;".to_string() },
+                DiffLine {
+                    kind: DiffLineKind::Hunk,
+                    old_line: 0,
+                    new_line: 0,
+                    text: "@@ -1,2 +1,2 @@".to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Context,
+                    old_line: 1,
+                    new_line: 1,
+                    text: "fn a() {}".to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Delete,
+                    old_line: 2,
+                    new_line: 0,
+                    text: "let x = 1;".to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Add,
+                    old_line: 0,
+                    new_line: 2,
+                    text: "let x = 2;".to_string(),
+                },
             ],
             ..Default::default()
         };
@@ -5135,8 +5862,14 @@ pub fn fetch_remote(
     auth_token: Option<&str>,
     allow_prompt: bool,
 ) -> Result<(), String> {
-    run_git_auth(repo, &["fetch", "--all", "--prune", "--tags"], auth_host, auth_token, allow_prompt)
-        .map(|_| ())
+    run_git_auth(
+        repo,
+        &["fetch", "--all", "--prune", "--tags"],
+        auth_host,
+        auth_token,
+        allow_prompt,
+    )
+    .map(|_| ())
 }
 
 pub fn pull(
@@ -5146,7 +5879,11 @@ pub fn pull(
     auth_token: Option<&str>,
     allow_prompt: bool,
 ) -> Result<(), String> {
-    let args: &[&str] = if rebase { &["pull", "--rebase"] } else { &["pull"] };
+    let args: &[&str] = if rebase {
+        &["pull", "--rebase"]
+    } else {
+        &["pull"]
+    };
     run_git_auth(repo, args, auth_host, auth_token, allow_prompt).map(|_| ())
 }
 
@@ -5172,8 +5909,14 @@ pub fn publish_branch(
     auth_token: Option<&str>,
     allow_prompt: bool,
 ) -> Result<(), String> {
-    run_git_auth(repo, &["push", "-u", "origin", branch], auth_host, auth_token, allow_prompt)
-        .map(|_| ())
+    run_git_auth(
+        repo,
+        &["push", "-u", "origin", branch],
+        auth_host,
+        auth_token,
+        allow_prompt,
+    )
+    .map(|_| ())
 }
 
 pub fn clone_repo(
@@ -5194,7 +5937,15 @@ pub fn clone_repo_opts(
     auth_host: Option<&str>,
     auth_token: Option<&str>,
 ) -> Result<PathBuf, String> {
-    clone_repo_opts_ext(url, parent_dir, folder_name, shallow_depth, false, auth_host, auth_token)
+    clone_repo_opts_ext(
+        url,
+        parent_dir,
+        folder_name,
+        shallow_depth,
+        false,
+        auth_host,
+        auth_token,
+    )
 }
 
 pub fn clone_repo_opts_ext(
@@ -5206,7 +5957,16 @@ pub fn clone_repo_opts_ext(
     auth_host: Option<&str>,
     auth_token: Option<&str>,
 ) -> Result<PathBuf, String> {
-    clone_repo_opts_full(url, parent_dir, folder_name, shallow_depth, partial_blobless, false, auth_host, auth_token)
+    clone_repo_opts_full(
+        url,
+        parent_dir,
+        folder_name,
+        shallow_depth,
+        partial_blobless,
+        false,
+        auth_host,
+        auth_token,
+    )
 }
 
 /// Validates a Git clone/submodule remote URL or local repo path against argument injection
@@ -5219,7 +5979,9 @@ pub fn validate_git_remote_url(url: &str) -> Result<String, String> {
     if u.starts_with('-') {
         return Err("Refusing repository URL starting with '-'.".to_string());
     }
-    if u.chars().any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n')) {
+    if u.chars()
+        .any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n'))
+    {
         return Err("Refusing repository URL containing control characters.".to_string());
     }
     let low = u.to_ascii_lowercase();
@@ -5450,7 +6212,10 @@ pub fn open_in_explorer(path: &Path) {
 
 /// Builds safe `(program, args, env)` for launching a terminal at `repo` without `cmd.exe`
 /// or string interpolation (immune to quotes, Unicode curly quotes, and shell metacharacters).
-pub fn terminal_launch_spec(repo: &Path, terminal: &str) -> (String, Vec<String>, Vec<(String, String)>) {
+pub fn terminal_launch_spec(
+    repo: &Path,
+    terminal: &str,
+) -> (String, Vec<String>, Vec<(String, String)>) {
     let t = terminal.trim();
     if t.eq_ignore_ascii_case("wt") {
         (
@@ -5513,7 +6278,12 @@ pub fn fetch_submodules(repo: &Path) -> Vec<SubmoduleInfo> {
             continue;
         }
         let state = line.chars().next().unwrap_or(' ');
-        let rest = line.chars().next().map(|c| &line[c.len_utf8()..]).unwrap_or("").trim();
+        let rest = line
+            .chars()
+            .next()
+            .map(|c| &line[c.len_utf8()..])
+            .unwrap_or("")
+            .trim();
         let mut parts = rest.split_whitespace();
         if let (Some(sha), Some(name)) = (parts.next(), parts.next()) {
             list.push(SubmoduleInfo {
@@ -5566,20 +6336,31 @@ pub fn append_gitattributes_rule(repo: &Path, rule: &str) -> Result<(), String> 
 
 pub fn open_external_diff(repo: &Path, rel_path: &str) -> Result<(), String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo).args(["difftool", "-y", "--", rel_path]);
+    cmd.arg("-C")
+        .arg(repo)
+        .args(["difftool", "-y", "--", rel_path]);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Failed launching git difftool: {e}"))
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed launching git difftool: {e}"))
 }
 
 pub fn open_external_mergetool(repo: &Path, rel_path: &str) -> Result<(), String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(repo)
-        .args(["-c", "mergetool.keepBackup=false", "mergetool", "-y", "--", rel_path]);
+    cmd.arg("-C").arg(repo).args([
+        "-c",
+        "mergetool.keepBackup=false",
+        "mergetool",
+        "-y",
+        "--",
+        rel_path,
+    ]);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("Failed launching git mergetool: {e}"))
+    cmd.spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Failed launching git mergetool: {e}"))
 }
 
 pub fn submodule_add(repo: &Path, url: &str, path: &str) -> Result<String, String> {
@@ -5589,9 +6370,30 @@ pub fn submodule_add(repo: &Path, url: &str, path: &str) -> Result<String, Strin
         return Err("Refusing submodule path starting with '-'.".to_string());
     }
     if p.is_empty() {
-        run_git(repo, &["-c", "protocol.ext.allow=never", "submodule", "add", "--", &u])
+        run_git(
+            repo,
+            &[
+                "-c",
+                "protocol.ext.allow=never",
+                "submodule",
+                "add",
+                "--",
+                &u,
+            ],
+        )
     } else {
-        run_git(repo, &["-c", "protocol.ext.allow=never", "submodule", "add", "--", &u, p])
+        run_git(
+            repo,
+            &[
+                "-c",
+                "protocol.ext.allow=never",
+                "submodule",
+                "add",
+                "--",
+                &u,
+                p,
+            ],
+        )
     }
 }
 
@@ -5641,9 +6443,13 @@ pub fn compare_branches(
     let mut commits = Vec::new();
     for line in log_out.lines() {
         let mut parts = line.splitn(5, '\t');
-        if let (Some(hash), Some(short), Some(author), Some(ts_s), Some(subj)) =
-            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-        {
+        if let (Some(hash), Some(short), Some(author), Some(ts_s), Some(subj)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
             let ts = ts_s.parse::<i64>().unwrap_or(0);
             commits.push(CommitRow {
                 hash: hash.to_string(),
@@ -5772,7 +6578,10 @@ pub fn fetch_pr_template(repo: &Path) -> Option<String> {
 
 /// Returns a compact unified diff preview for a single commit (used inside Cherry-pick preview).
 pub fn fetch_single_commit_diff_preview(repo: &Path, sha: &str) -> Result<String, String> {
-    let out = run_git(repo, &["show", "--stat", "--patch", "-U2", "--no-color", sha])?;
+    let out = run_git(
+        repo,
+        &["show", "--stat", "--patch", "-U2", "--no-color", sha],
+    )?;
     let mut lines = Vec::new();
     for l in out.lines().take(120) {
         lines.push(l);
@@ -5798,7 +6607,13 @@ pub fn send_windows_toast(title: &str, body: &str) {
         let b = body.replace(['\0', '\r', '\n'], " ");
         std::thread::spawn(move || {
             let _ = Command::new("powershell.exe")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS_TOAST_PS_SCRIPT])
+                .args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    WINDOWS_TOAST_PS_SCRIPT,
+                ])
                 .env("OXIDE_TOAST_TITLE", t)
                 .env("OXIDE_TOAST_BODY", b)
                 .creation_flags(CREATE_NO_WINDOW)
@@ -5845,7 +6660,11 @@ pub fn append_error_log(raw_err: &str) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let clean = crate::service::redact_secrets(raw_err).replace(['\r', '\n'], " ");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&p)
+    {
         let _ = writeln!(f, "[{ts}] {clean}");
     }
 }
@@ -5858,20 +6677,33 @@ mod gitignore_tests {
     fn loads_pr_template_when_present() {
         let tmp = std::env::temp_dir().join(format!(
             "oxide-prtpl-{}",
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(tmp.join(".github")).unwrap();
         assert!(fetch_pr_template(&tmp).is_none());
-        std::fs::write(tmp.join(".github/PULL_REQUEST_TEMPLATE.md"), "## Summary\n- ").unwrap();
+        std::fs::write(
+            tmp.join(".github/PULL_REQUEST_TEMPLATE.md"),
+            "## Summary\n- ",
+        )
+        .unwrap();
         assert!(fetch_pr_template(&tmp).unwrap().contains("## Summary"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn builds_ext_and_folder_gitignore_rules() {
-        assert_eq!(gitignore_ext_rule("logs/app.log"), Some("*.log".to_string()));
+        assert_eq!(
+            gitignore_ext_rule("logs/app.log"),
+            Some("*.log".to_string())
+        );
         assert_eq!(gitignore_ext_rule("Makefile"), None);
-        assert_eq!(gitignore_folder_rule("src/generated/out.rs"), Some("src/generated/".to_string()));
+        assert_eq!(
+            gitignore_folder_rule("src/generated/out.rs"),
+            Some("src/generated/".to_string())
+        );
         assert_eq!(gitignore_folder_rule("README.md"), None);
     }
 
@@ -5880,10 +6712,30 @@ mod gitignore_tests {
         let diff = FileDiff {
             path: "src/a.rs".to_string(),
             lines: vec![
-                DiffLine { kind: DiffLineKind::Hunk, old_line: 10, new_line: 10, text: "@@ -10,2 +10,3 @@".to_string() },
-                DiffLine { kind: DiffLineKind::Context, old_line: 10, new_line: 10, text: "fn main() {".to_string() },
-                DiffLine { kind: DiffLineKind::Add, old_line: 0, new_line: 11, text: "let x = 1;".to_string() },
-                DiffLine { kind: DiffLineKind::Delete, old_line: 11, new_line: 0, text: "let old = 0;".to_string() },
+                DiffLine {
+                    kind: DiffLineKind::Hunk,
+                    old_line: 10,
+                    new_line: 10,
+                    text: "@@ -10,2 +10,3 @@".to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Context,
+                    old_line: 10,
+                    new_line: 10,
+                    text: "fn main() {".to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Add,
+                    old_line: 0,
+                    new_line: 11,
+                    text: "let x = 1;".to_string(),
+                },
+                DiffLine {
+                    kind: DiffLineKind::Delete,
+                    old_line: 11,
+                    new_line: 0,
+                    text: "let old = 0;".to_string(),
+                },
             ],
             additions: 1,
             deletions: 1,
@@ -5963,7 +6815,10 @@ mod gitignore_tests {
         assert!(errs.is_empty());
 
         save_conflict_draft(&tmp, "a.rs", "resolved body");
-        assert_eq!(load_conflict_draft(&tmp, "a.rs").as_deref(), Some("resolved body"));
+        assert_eq!(
+            load_conflict_draft(&tmp, "a.rs").as_deref(),
+            Some("resolved body")
+        );
         clear_conflict_draft(&tmp, "a.rs");
         assert!(load_conflict_draft(&tmp, "a.rs").is_none());
 
@@ -5992,14 +6847,23 @@ pub fn preflight_merge(repo: &Path, target_ref: &str) -> Result<MergePreflight, 
     }
     let t0 = std::time::Instant::now();
     let mut cmd = Command::new("git");
-    cmd.args(["merge-tree", "--write-tree", "--name-only", "--no-messages", "HEAD", target])
-        .current_dir(repo);
+    cmd.args([
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "HEAD",
+        target,
+    ])
+    .current_dir(repo);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let out = cmd.output().map_err(|e| format!("Failed to run git merge-tree: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("Failed to run git merge-tree: {e}"))?;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -6063,7 +6927,12 @@ pub fn load_time_machine(repo: &Path, limit: usize) -> Vec<TimeMachineItem> {
         repo,
         &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
     )
-    .map(|o| o.lines().map(|l| l.trim().to_string()).filter(|s| !s.is_empty()).collect())
+    .map(|o| {
+        o.lines()
+            .map(|l| l.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    })
     .unwrap_or_default();
 
     let mut seen_deleted = std::collections::HashSet::new();
@@ -6081,7 +6950,10 @@ pub fn load_time_machine(repo: &Path, limit: usize) -> Vec<TimeMachineItem> {
                         && seen_deleted.insert(br.to_string())
                     {
                         // The previous reflog entry (idx + 1) points to the tip we moved off from.
-                        let tip = entries.get(idx + 1).map(|p| p.hash.clone()).unwrap_or_else(|| e.hash.clone());
+                        let tip = entries
+                            .get(idx + 1)
+                            .map(|p| p.hash.clone())
+                            .unwrap_or_else(|| e.hash.clone());
                         let short_tip: String = tip.chars().take(7).collect();
                         items.push(TimeMachineItem {
                             kind: TimeMachineKind::DeletedBranch,
@@ -6174,10 +7046,7 @@ pub fn scan_repo_overview(paths: &[PathBuf]) -> Vec<RepoOverview> {
                 s.spawn(move || inspect_single_repo(&p))
             })
             .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .collect()
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
     })
 }
 
@@ -6260,7 +7129,10 @@ mod superpower_tests {
         let tmp = std::env::temp_dir().join(format!(
             "oxide_preflight_test_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -6296,7 +7168,10 @@ mod superpower_tests {
         assert!(bad.conflicting_files.iter().any(|f| f == "a.txt"));
 
         // Working tree must remain completely untouched
-        assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "main branch\n");
+        assert_eq!(
+            std::fs::read_to_string(tmp.join("a.txt")).unwrap(),
+            "main branch\n"
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -6305,7 +7180,10 @@ mod superpower_tests {
         let tmp = std::env::temp_dir().join(format!(
             "oxide_tm_mc_test_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -6326,7 +7204,8 @@ mod superpower_tests {
 
         let tm = load_time_machine(&tmp, 40);
         assert!(tm.iter().any(|i| i.kind == TimeMachineKind::Reflog));
-        assert!(tm.iter().any(|i| i.kind == TimeMachineKind::DeletedBranch && i.branch_name.as_deref() == Some("feat/gone")));
+        assert!(tm.iter().any(|i| i.kind == TimeMachineKind::DeletedBranch
+            && i.branch_name.as_deref() == Some("feat/gone")));
 
         // Dirty file + Mission Control scan
         std::fs::write(tmp.join("dirty.txt"), "untracked").unwrap();
@@ -6344,7 +7223,10 @@ mod superpower_tests {
         let tmp = std::env::temp_dir().join(format!(
             "oxide_hs_html_test_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -6354,7 +7236,11 @@ mod superpower_tests {
         std::fs::write(tmp.join("core.rs"), "fn a() {}\n").unwrap();
         run_git(&tmp, &["add", "."]).unwrap();
         run_git(&tmp, &["commit", "-m", "feat: add core"]).unwrap();
-        std::fs::write(tmp.join("core.rs"), "fn a() { let x = \"<script>alert(1)</script>\"; }\n").unwrap();
+        std::fs::write(
+            tmp.join("core.rs"),
+            "fn a() { let x = \"<script>alert(1)</script>\"; }\n",
+        )
+        .unwrap();
         run_git(&tmp, &["commit", "-am", "fix: xss <tag>"]).unwrap();
 
         let hs = compute_file_hotspots(&tmp, 100);
@@ -6364,9 +7250,13 @@ mod superpower_tests {
         assert_eq!(hs[0].owner_share_pct, 100);
         assert!(hs[0].bus_factor_risk);
 
-        let sha = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        let html_path = export_commit_html_diff(&tmp, &sha, "fix: xss <tag>", "Solo Owner", "just now")
-            .expect("export html");
+        let sha = run_git(&tmp, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        let html_path =
+            export_commit_html_diff(&tmp, &sha, "fix: xss <tag>", "Solo Owner", "just now")
+                .expect("export html");
         let html = std::fs::read_to_string(&html_path).unwrap();
         assert!(html.contains("data-theme='dark'"));
         assert!(html.contains("table class='diff split'"));
@@ -6382,7 +7272,10 @@ mod superpower_tests {
         let base = std::env::temp_dir().join(format!(
             "oxide_pr_co_test_{}_{}",
             std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let _ = std::fs::remove_dir_all(&base);
         let remote = base.join("remote.git");
@@ -6397,7 +7290,11 @@ mod superpower_tests {
         std::fs::write(work.join("f.txt"), "v1\n").unwrap();
         run_git(&work, &["add", "."]).unwrap();
         run_git(&work, &["commit", "-m", "init"]).unwrap();
-        run_git(&work, &["remote", "add", "origin", &remote.to_string_lossy()]).unwrap();
+        run_git(
+            &work,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        )
+        .unwrap();
         run_git(&work, &["push", "-u", "origin", "main"]).unwrap();
 
         // Publish synthetic GitHub PR ref refs/pull/14/head
@@ -6428,7 +7325,10 @@ mod superpower_tests {
 
         let msg3 = checkout_pr_branch(&work, 14).expect("ff update checkout_pr_branch");
         assert!(msg3.contains("Updated PR #14"));
-        assert_eq!(std::fs::read_to_string(work.join("f.txt")).unwrap().trim(), "v3");
+        assert_eq!(
+            std::fs::read_to_string(work.join("f.txt")).unwrap().trim(),
+            "v3"
+        );
 
         // Advance main with a conflicting edit -> checkout_pr_and_merge_base surfaces conflict!
         run_git(&work2, &["checkout", "main"]).unwrap();
@@ -6452,13 +7352,19 @@ mod superpower_tests {
         std::fs::write(work.join("local_only.txt"), "keep me\n").unwrap();
         run_git(&work, &["add", "local_only.txt"]).unwrap();
         run_git(&work, &["commit", "-m", "local unpushed commit"]).unwrap();
-        let local_sha = run_git(&work, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let local_sha = run_git(&work, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
         run_git(&work, &["checkout", "main"]).unwrap();
 
         let err = checkout_pr_branch(&work, 14)
             .expect_err("must refuse to overwrite diverged local pr-14");
         assert!(err.contains("commits not on GitHub PR #14"));
-        let after_sha = run_git(&work, &["rev-parse", "refs/heads/pr-14"]).unwrap().trim().to_string();
+        let after_sha = run_git(&work, &["rev-parse", "refs/heads/pr-14"])
+            .unwrap()
+            .trim()
+            .to_string();
         assert_eq!(after_sha, local_sha);
 
         let _ = std::fs::remove_dir_all(&base);
@@ -6491,7 +7397,10 @@ mod superpower_tests {
         std::fs::write(tmp.join("d.txt"), "added d\n").unwrap();
         run_git(&tmp, &["add", "."]).unwrap();
         run_git(&tmp, &["commit", "-m", "feat: multi"]).unwrap();
-        let c2 = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+        let c2 = run_git(&tmp, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
 
         // 1) Amend HEAD removing added c.txt + modified a.txt while keeping working tree files.
         let msg = remove_files_from_commit(
@@ -6503,45 +7412,69 @@ mod superpower_tests {
         )
         .unwrap();
         assert!(msg.contains("Amended HEAD"));
-        let amended_files = run_git(&tmp, &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]).unwrap();
+        let amended_files = run_git(
+            &tmp,
+            &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"],
+        )
+        .unwrap();
         assert_eq!(amended_files.trim(), "d.txt");
         // Working tree copies kept intact!
         assert_eq!(std::fs::read_to_string(tmp.join("a.txt")).unwrap(), "v2\n");
         assert!(tmp.join("c.txt").exists());
 
         // 2) Safe new commit (for pushed PRs) removing d.txt from HEAD without amending.
-        let head_before = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        let msg2 = remove_files_from_commit(
-            &tmp,
-            &head_before,
-            &["d.txt".to_string()],
-            false,
-            true,
-        )
-        .unwrap();
+        let head_before = run_git(&tmp, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        let msg2 =
+            remove_files_from_commit(&tmp, &head_before, &["d.txt".to_string()], false, true)
+                .unwrap();
         assert!(msg2.contains("Created commit removing"));
-        let parent = run_git(&tmp, &["rev-parse", "HEAD^"]).unwrap().trim().to_string();
+        let parent = run_git(&tmp, &["rev-parse", "HEAD^"])
+            .unwrap()
+            .trim()
+            .to_string();
         assert_eq!(parent, head_before);
         assert!(tmp.join("d.txt").exists());
 
         // 3) Rejects path traversal.
-        assert!(remove_files_from_commit(&tmp, &head_before, &["../evil.txt".to_string()], false, true).is_err());
+        assert!(
+            remove_files_from_commit(
+                &tmp,
+                &head_before,
+                &["../evil.txt".to_string()],
+                false,
+                true
+            )
+            .is_err()
+        );
 
         // 4) Rejects when unrelated staged changes exist (never mixes them in).
         std::fs::write(tmp.join("wip.txt"), "unrelated staged\n").unwrap();
         run_git(&tmp, &["add", "wip.txt"]).unwrap();
-        assert!(remove_files_from_commit(&tmp, &head_before, &["a.txt".to_string()], false, true)
-            .unwrap_err()
-            .contains("staged changes"));
+        assert!(
+            remove_files_from_commit(&tmp, &head_before, &["a.txt".to_string()], false, true)
+                .unwrap_err()
+                .contains("staged changes")
+        );
         run_git(&tmp, &["reset", "-q", "HEAD", "--", "wip.txt"]).unwrap();
 
         // 5) Empty-commit guard rolls back index cleanly instead of leaving staged deletions.
-        let tip = run_git(&tmp, &["rev-parse", "HEAD"]).unwrap().trim().to_string();
-        assert!(remove_files_from_commit(&tmp, &tip, &["d.txt".to_string()], true, true)
-            .unwrap_err()
-            .contains("empty commit"));
+        let tip = run_git(&tmp, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        assert!(
+            remove_files_from_commit(&tmp, &tip, &["d.txt".to_string()], true, true)
+                .unwrap_err()
+                .contains("empty commit")
+        );
         let staged_after = run_git(&tmp, &["diff", "--cached", "--name-only"]).unwrap();
-        assert!(staged_after.trim().is_empty(), "index must be rolled back, got: {staged_after}");
+        assert!(
+            staged_after.trim().is_empty(),
+            "index must be rolled back, got: {staged_after}"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

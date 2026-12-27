@@ -1,8 +1,8 @@
 use crate::icons::icon;
-use crate::theme::{Palette, FONT_SM, FONT_XS, R_MD, R_SM, SPACE_2, SPACE_3, TRANSPARENT};
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, HighlightStyle, IntoElement, StyledText};
+use crate::theme::{FONT_SM, FONT_XS, Palette, R_MD, R_SM, SPACE_2, SPACE_3, TRANSPARENT};
+use gpui::{AnyElement, HighlightStyle, IntoElement, StyledText, div, prelude::*, px, rgb, rgba};
 use oxide_core::config::DiffHighlightStyle;
-use oxide_core::highlight::{tokenize_line, word_diff_ranges, Lang, TokenKind};
+use oxide_core::highlight::{Lang, TokenKind, tokenize_line, word_diff_ranges};
 use oxide_core::models::{DiffLine, DiffLineKind, FileDiff};
 use std::collections::HashSet;
 
@@ -25,7 +25,10 @@ pub enum DiffDisplayRow {
 
 const MAX_WORD_DIFF_LEN: usize = 400;
 
-fn safe_word_diff(old_text: &str, new_text: &str) -> (Option<(usize, usize)>, Option<(usize, usize)>) {
+fn safe_word_diff(
+    old_text: &str,
+    new_text: &str,
+) -> (Option<(usize, usize)>, Option<(usize, usize)>) {
     if old_text.len() > MAX_WORD_DIFF_LEN || new_text.len() > MAX_WORD_DIFF_LEN {
         (None, None)
     } else {
@@ -195,7 +198,9 @@ pub fn render_highlighted_text(
     lang: Lang,
     p: &Palette,
 ) -> impl IntoElement {
-    render_highlighted_text_styled(text, word_range, word_bg, default_fg, default_fg, false, lang, p)
+    render_highlighted_text_styled(
+        text, word_range, word_bg, default_fg, default_fg, false, lang, p,
+    )
 }
 
 pub fn render_highlighted_text_styled(
@@ -218,7 +223,11 @@ pub fn render_highlighted_text_styled(
         (text, 0)
     };
     let spans = tokenize_line(visible, lang);
-    let mut row = div().flex().items_center().whitespace_nowrap().font_family("Cascadia Mono");
+    let mut row = div()
+        .flex()
+        .items_center()
+        .whitespace_nowrap()
+        .font_family("Cascadia Mono");
     if highlight_whole_text && !visible.is_empty() {
         row = row
             .px(px(2.0))
@@ -243,7 +252,11 @@ pub fn render_highlighted_text_styled(
                 let mid_s = ws.max(s);
                 let mid_e = we.min(e);
                 if s < mid_s {
-                    row = row.child(div().text_color(rgb(color)).child(visible[s..mid_s].to_string()));
+                    row = row.child(
+                        div()
+                            .text_color(rgb(color))
+                            .child(visible[s..mid_s].to_string()),
+                    );
                 }
                 row = row.child(
                     div()
@@ -255,12 +268,20 @@ pub fn render_highlighted_text_styled(
                         .child(visible[mid_s..mid_e].to_string()),
                 );
                 if mid_e < e {
-                    row = row.child(div().text_color(rgb(color)).child(visible[mid_e..e].to_string()));
+                    row = row.child(
+                        div()
+                            .text_color(rgb(color))
+                            .child(visible[mid_e..e].to_string()),
+                    );
                 }
                 continue;
             }
         }
-        row = row.child(div().text_color(rgb(color)).child(visible[sp.start..sp.end].to_string()));
+        row = row.child(
+            div()
+                .text_color(rgb(color))
+                .child(visible[sp.start..sp.end].to_string()),
+        );
     }
     if truncated_bytes > 0 {
         row = row.child(
@@ -275,8 +296,10 @@ pub fn render_highlighted_text_styled(
 
 pub struct HunkActions {
     pub staged: bool,
-    pub on_stage_toggle: Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>,
-    pub on_discard: Option<Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>>,
+    pub on_stage_toggle:
+        Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>,
+    pub on_discard:
+        Option<Box<dyn Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static>>,
 }
 
 pub fn diff_row_height(font_size: f32) -> f32 {
@@ -294,7 +317,17 @@ pub fn render_diff_row_element(
     on_toggle_hunk: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     hunk_actions: Option<HunkActions>,
 ) -> AnyElement {
-    render_diff_row_element_ws(id_prefix, ix, row, lang, font_size, false, p, on_toggle_hunk, hunk_actions)
+    render_diff_row_element_ws(
+        id_prefix,
+        ix,
+        row,
+        lang,
+        font_size,
+        false,
+        p,
+        on_toggle_hunk,
+        hunk_actions,
+    )
 }
 
 pub fn render_diff_row_element_ws(
@@ -448,7 +481,11 @@ pub fn render_diff_row_element_hscroll(
                     );
                 }
                 let st_cb = acts.on_stage_toggle;
-                let st_label = if acts.staged { "Unstage hunk" } else { "Stage hunk" };
+                let st_label = if acts.staged {
+                    "Unstage hunk"
+                } else {
+                    "Stage hunk"
+                };
                 let st_fg = if acts.staged { p.mod_fg } else { p.add_fg };
                 let st_hov = if acts.staged { p.mod_bg } else { p.add_bg };
                 btns = btns.child(
@@ -496,8 +533,13 @@ pub fn render_diff_row_element_hscroll(
                     DiffHighlightStyle::FullLine => rgba((full_bg << 8) | 0xff),
                 }
             };
-            let hl_whole_text = is_chg && style == DiffHighlightStyle::WordOnly && word_range.is_none();
-            let bar_col = if is_chg { rgba((pfx_col << 8) | 0xff) } else { rgba(TRANSPARENT) };
+            let hl_whole_text =
+                is_chg && style == DiffHighlightStyle::WordOnly && word_range.is_none();
+            let bar_col = if is_chg {
+                rgba((pfx_col << 8) | 0xff)
+            } else {
+                rgba(TRANSPARENT)
+            };
             div()
                 .id((id_prefix, ix))
                 .h(px(row_h))
@@ -576,7 +618,9 @@ pub fn render_diff_row_element_hscroll(
                         let (full_bg, word_bg, fg, bar_c) = match line.kind {
                             DiffLineKind::Add => (p.add_bg, p.add_word_bg, p.text_pri, p.add_fg),
                             DiffLineKind::Delete => (p.del_bg, p.del_word_bg, p.text_pri, p.del_fg),
-                            DiffLineKind::Note => (p.bg_canvas, p.bg_canvas, p.text_muted, p.text_muted),
+                            DiffLineKind::Note => {
+                                (p.bg_canvas, p.bg_canvas, p.text_muted, p.text_muted)
+                            }
                             _ => (p.bg_canvas, p.bg_canvas, p.text_sec, p.text_muted),
                         };
                         let row_bg = if !is_chg {
@@ -588,7 +632,8 @@ pub fn render_diff_row_element_hscroll(
                                 DiffHighlightStyle::FullLine => rgba((full_bg << 8) | 0xff),
                             }
                         };
-                        let hl_whole_text = is_chg && style == DiffHighlightStyle::WordOnly && wr.is_none();
+                        let hl_whole_text =
+                            is_chg && style == DiffHighlightStyle::WordOnly && wr.is_none();
                         let lno = if is_note {
                             0
                         } else if is_right {
@@ -626,7 +671,11 @@ pub fn render_diff_row_element_hscroll(
                             .overflow_hidden()
                             .text_size(px(if is_note { 10.0 } else { font_size }))
                             // Fixed gutter: thin bar + line number + marker (never scrolls horizontally)
-                            .child(div().w(px(3.0)).h_full().flex_shrink_0().bg(if is_chg { rgba((bar_c << 8) | 0xff) } else { rgba(TRANSPARENT) }))
+                            .child(div().w(px(3.0)).h_full().flex_shrink_0().bg(if is_chg {
+                                rgba((bar_c << 8) | 0xff)
+                            } else {
+                                rgba(TRANSPARENT)
+                            }))
                             .child(
                                 div()
                                     .w(px(34.0))
@@ -645,7 +694,11 @@ pub fn render_diff_row_element_hscroll(
                                 div()
                                     .w(px(12.0))
                                     .flex_shrink_0()
-                                    .font_weight(if is_chg { gpui::FontWeight::SEMIBOLD } else { gpui::FontWeight::NORMAL })
+                                    .font_weight(if is_chg {
+                                        gpui::FontWeight::SEMIBOLD
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
                                     .text_color(rgb(bar_c))
                                     .child(marker),
                             )
@@ -675,7 +728,13 @@ pub fn render_diff_row_element_hscroll(
                 .flex()
                 .items_stretch()
                 .child(render_half(left, false))
-                .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(p.border_subtle)))
+                .child(
+                    div()
+                        .w(px(1.0))
+                        .h_full()
+                        .flex_shrink_0()
+                        .bg(rgb(p.border_subtle)),
+                )
                 .child(render_half(right, true))
                 .into_any_element()
         }
@@ -748,11 +807,7 @@ pub fn render_diff_mode_toggle(
                 .items_center()
                 .gap(px(4.0))
                 .text_size(px(11.0))
-                .text_color(rgb(if split_diff {
-                    p.text_pri
-                } else {
-                    p.text_muted
-                }))
+                .text_color(rgb(if split_diff { p.text_pri } else { p.text_muted }))
                 .cursor_default()
                 .on_click(on_split)
                 .child(icon(
@@ -829,10 +884,22 @@ pub fn render_split_column_header(left_label: &str, right_label: &str, p: &Palet
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(rgb(p.del_fg)))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(p.del_fg)),
+                )
                 .child(left_label.to_string()),
         )
-        .child(div().w(px(1.0)).h_full().flex_shrink_0().bg(rgb(p.border_subtle)))
+        .child(
+            div()
+                .w(px(1.0))
+                .h_full()
+                .flex_shrink_0()
+                .bg(rgb(p.border_subtle)),
+        )
         .child(
             div()
                 .flex_1()
@@ -841,7 +908,13 @@ pub fn render_split_column_header(left_label: &str, right_label: &str, p: &Palet
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().w(px(6.0)).h(px(6.0)).rounded(px(999.0)).bg(rgb(p.add_fg)))
+                .child(
+                    div()
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded(px(999.0))
+                        .bg(rgb(p.add_fg)),
+                )
                 .child(right_label.to_string()),
         )
         .into_any_element()
@@ -924,7 +997,11 @@ pub fn render_diff_hscroll_bar(
                 .h(px(14.0))
                 .px(px(6.0))
                 .rounded(px(R_SM))
-                .bg(rgb(if word_wrap { p.accent_bg } else { p.bg_elevated }))
+                .bg(rgb(if word_wrap {
+                    p.accent_bg
+                } else {
+                    p.bg_elevated
+                }))
                 .border_1()
                 .border_color(rgb(if word_wrap { p.accent } else { p.border_subtle }))
                 .text_color(rgb(if word_wrap { p.accent } else { p.text_sec }))
@@ -998,7 +1075,11 @@ pub fn render_wrapped_diff_row(
                         .justify_end()
                         .text_size(px(FONT_XS))
                         .text_color(rgb(p.text_muted))
-                        .child(if line.old_line > 0 { format!("{}", line.old_line) } else { String::new() }),
+                        .child(if line.old_line > 0 {
+                            format!("{}", line.old_line)
+                        } else {
+                            String::new()
+                        }),
                 )
                 .child(
                     div()
@@ -1008,7 +1089,11 @@ pub fn render_wrapped_diff_row(
                         .justify_end()
                         .text_size(px(FONT_XS))
                         .text_color(rgb(p.text_muted))
-                        .child(if line.new_line > 0 { format!("{}", line.new_line) } else { String::new() }),
+                        .child(if line.new_line > 0 {
+                            format!("{}", line.new_line)
+                        } else {
+                            String::new()
+                        }),
                 )
                 .child(
                     div()
@@ -1035,7 +1120,9 @@ pub fn render_wrapped_diff_row(
             let _ = hunk_actions;
             let style = ACTIVE_DIFF_HIGHLIGHT_STYLE.with(|c| c.get());
             let filler_bg = rgba(p.diff_filler_bg);
-            let render_half = |cell: Option<(DiffLine, Option<(usize, usize)>)>, is_right: bool| -> AnyElement {
+            let render_half = |cell: Option<(DiffLine, Option<(usize, usize)>)>,
+                               is_right: bool|
+             -> AnyElement {
                 match cell {
                     None => div()
                         .flex_1()
@@ -1049,7 +1136,9 @@ pub fn render_wrapped_diff_row(
                         let (full_bg, word_bg, fg, bar_c) = match line.kind {
                             DiffLineKind::Add => (p.add_bg, p.add_word_bg, p.text_pri, p.add_fg),
                             DiffLineKind::Delete => (p.del_bg, p.del_word_bg, p.text_pri, p.del_fg),
-                            DiffLineKind::Note => (p.bg_canvas, p.bg_canvas, p.text_muted, p.text_muted),
+                            DiffLineKind::Note => {
+                                (p.bg_canvas, p.bg_canvas, p.text_muted, p.text_muted)
+                            }
                             _ => (p.bg_canvas, p.bg_canvas, p.text_sec, p.text_muted),
                         };
                         let row_bg = if !is_chg {
@@ -1061,24 +1150,44 @@ pub fn render_wrapped_diff_row(
                                 DiffHighlightStyle::FullLine => rgba((full_bg << 8) | 0xff),
                             }
                         };
-                        let lno = if is_note { 0 } else if is_right { line.new_line } else { line.old_line };
-                        let marker = if is_chg { line.kind.prefix() } else if is_note { "\\" } else { " " };
+                        let lno = if is_note {
+                            0
+                        } else if is_right {
+                            line.new_line
+                        } else {
+                            line.old_line
+                        };
+                        let marker = if is_chg {
+                            line.kind.prefix()
+                        } else if is_note {
+                            "\\"
+                        } else {
+                            " "
+                        };
                         let text_vis = vis_ws(&line.text);
                         let (visible, truncated) = if text_vis.len() > MAX_RENDER_LINE_CHARS {
                             let mut cut = MAX_RENDER_LINE_CHARS;
-                            while cut > 0 && !text_vis.is_char_boundary(cut) { cut -= 1; }
+                            while cut > 0 && !text_vis.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
                             (&text_vis[..cut], text_vis.len() - cut)
                         } else {
                             (text_vis.as_str(), 0)
                         };
                         let text_el = if is_chg && style == DiffHighlightStyle::WordOnly {
-                            if let Some((ws, we)) = wr.filter(|_| !show_ws && !is_note && truncated == 0) {
+                            if let Some((ws, we)) =
+                                wr.filter(|_| !show_ws && !is_note && truncated == 0)
+                            {
                                 let ws = ws.min(visible.len());
                                 let we = we.min(visible.len()).max(ws);
                                 let mut s_idx = ws;
-                                while s_idx > 0 && !visible.is_char_boundary(s_idx) { s_idx -= 1; }
+                                while s_idx > 0 && !visible.is_char_boundary(s_idx) {
+                                    s_idx -= 1;
+                                }
                                 let mut e_idx = we;
-                                while e_idx < visible.len() && !visible.is_char_boundary(e_idx) { e_idx += 1; }
+                                while e_idx < visible.len() && !visible.is_char_boundary(e_idx) {
+                                    e_idx += 1;
+                                }
                                 let hl = if s_idx < e_idx {
                                     vec![(
                                         s_idx..e_idx,
@@ -1133,7 +1242,18 @@ pub fn render_wrapped_diff_row(
                             .items_start()
                             .gap(px(6.0))
                             .text_size(px(font_size))
-                            .child(div().w(px(3.0)).h_full().min_h(px(diff_row_height(font_size))).flex_shrink_0().bg(if is_chg { rgba((bar_c << 8) | 0xff) } else { rgba(TRANSPARENT) }))
+                            .child(
+                                div()
+                                    .w(px(3.0))
+                                    .h_full()
+                                    .min_h(px(diff_row_height(font_size)))
+                                    .flex_shrink_0()
+                                    .bg(if is_chg {
+                                        rgba((bar_c << 8) | 0xff)
+                                    } else {
+                                        rgba(TRANSPARENT)
+                                    }),
+                            )
                             .child(
                                 div()
                                     .w(px(34.0))
@@ -1142,7 +1262,11 @@ pub fn render_wrapped_diff_row(
                                     .justify_end()
                                     .text_size(px(FONT_XS))
                                     .text_color(rgb(p.text_muted))
-                                    .child(if lno > 0 { format!("{lno}") } else { String::new() }),
+                                    .child(if lno > 0 {
+                                        format!("{lno}")
+                                    } else {
+                                        String::new()
+                                    }),
                             )
                             .child(
                                 div()
@@ -1194,9 +1318,16 @@ pub fn render_diff_scroll_markers(
     }
     let slots = total.min(120);
     let mut flags = vec![0u8; slots];
-    for (i, r) in rows.iter().enumerate() {
+    // PERF-08: stride-sample huge diffs (> 2,000 rows) to avoid scanning 50k rows per frame.
+    let step = if total > 2_000 {
+        (total / 1_000).max(1)
+    } else {
+        1
+    };
+    let mut i = 0;
+    while i < total {
         let bucket = (i * slots) / total;
-        match r {
+        match &rows[i] {
             DiffDisplayRow::HunkHeader { .. } => flags[bucket] |= 4,
             DiffDisplayRow::Unified { line, .. } => match line.kind {
                 DiffLineKind::Add => flags[bucket] |= 1,
@@ -1204,14 +1335,21 @@ pub fn render_diff_scroll_markers(
                 _ => {}
             },
             DiffDisplayRow::Split { left, right } => {
-                if left.as_ref().is_some_and(|(l, _)| l.kind == DiffLineKind::Delete) {
+                if left
+                    .as_ref()
+                    .is_some_and(|(l, _)| l.kind == DiffLineKind::Delete)
+                {
                     flags[bucket] |= 2;
                 }
-                if right.as_ref().is_some_and(|(r, _)| r.kind == DiffLineKind::Add) {
+                if right
+                    .as_ref()
+                    .is_some_and(|(r, _)| r.kind == DiffLineKind::Add)
+                {
                     flags[bucket] |= 1;
                 }
             }
         }
+        i += step;
     }
     let add_col = p.add_fg;
     let del_col = p.del_fg;
@@ -1265,7 +1403,12 @@ mod tests {
         build_diff_rows(&diff, true, &HashSet::new())
     }
 
-    fn only_split_pairs(rows: &[DiffDisplayRow]) -> Vec<(&Option<(DiffLine, Option<(usize, usize)>)>, &Option<(DiffLine, Option<(usize, usize)>)>)> {
+    fn only_split_pairs(
+        rows: &[DiffDisplayRow],
+    ) -> Vec<(
+        &Option<(DiffLine, Option<(usize, usize)>)>,
+        &Option<(DiffLine, Option<(usize, usize)>)>,
+    )> {
         rows.iter()
             .filter_map(|r| match r {
                 DiffDisplayRow::Split { left, right } => Some((left, right)),
@@ -1291,7 +1434,10 @@ diff --git a/sample.rs b/sample.rs
         assert_eq!(pairs[0].1.as_ref().unwrap().0.kind, DiffLineKind::Context);
         // Added lines must ONLY appear on the right with None filler on the left!
         for idx in [1, 2] {
-            assert!(pairs[idx].0.is_none(), "left must be empty filler for added row {idx}");
+            assert!(
+                pairs[idx].0.is_none(),
+                "left must be empty filler for added row {idx}"
+            );
             let (rl, wr) = pairs[idx].1.as_ref().unwrap();
             assert_eq!(rl.kind, DiffLineKind::Add);
             assert!(wr.is_none());
@@ -1317,7 +1463,10 @@ diff --git a/sample.rs b/sample.rs
             assert_eq!(ll.kind, DiffLineKind::Delete);
             assert!(wr.is_none());
             assert_eq!(ll.old_line, (idx + 1) as u32);
-            assert!(pairs[idx].1.is_none(), "right must be empty filler for deleted row {idx}");
+            assert!(
+                pairs[idx].1.is_none(),
+                "right must be empty filler for deleted row {idx}"
+            );
         }
     }
 

@@ -116,11 +116,18 @@ pub fn list_gcm_accounts(host: &str) -> Vec<String> {
         format!("https://{clean}")
     };
     let mut cmd = Command::new("git");
-    cmd.args(["credential-manager", "github", "list", "--url", &url, "--no-ui"])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "credential-manager",
+        "github",
+        "list",
+        "--url",
+        &url,
+        "--no-ui",
+    ])
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     match cmd.output() {
@@ -140,9 +147,16 @@ pub fn gcm_browser_login(host: &str) -> Result<Vec<String>, String> {
         format!("https://{clean}")
     };
     let mut cmd = Command::new("git");
-    cmd.args(["credential-manager", "github", "login", "--url", &url, "--browser"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args([
+        "credential-manager",
+        "github",
+        "login",
+        "--url",
+        &url,
+        "--browser",
+    ])
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     let out = cmd
@@ -167,12 +181,16 @@ pub fn format_credential_fill_query(host: &str, username: &str) -> Option<String
     let clean_user = username.trim();
     if clean_host.is_empty()
         || clean_user.is_empty()
-        || clean_host.chars().any(|c| c.is_control() || c.is_whitespace())
+        || clean_host
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
         || clean_user.chars().any(|c| c.is_control())
     {
         return None;
     }
-    Some(format!("protocol=https\nhost={clean_host}\nusername={clean_user}\n\n"))
+    Some(format!(
+        "protocol=https\nhost={clean_host}\nusername={clean_user}\n\n"
+    ))
 }
 
 pub fn read_gcm_token(host: &str, username: &str) -> Option<String> {
@@ -209,8 +227,10 @@ pub fn read_gcm_token(host: &str, username: &str) -> Option<String> {
 }
 
 pub fn detect_system_identities(repo: Option<&Path>, extra_host: Option<&str>) -> DetectedIdentity {
-    let global_name = run_capture("git", &["config", "--global", "user.name"], None).unwrap_or_default();
-    let global_email = run_capture("git", &["config", "--global", "user.email"], None).unwrap_or_default();
+    let global_name =
+        run_capture("git", &["config", "--global", "user.name"], None).unwrap_or_default();
+    let global_email =
+        run_capture("git", &["config", "--global", "user.email"], None).unwrap_or_default();
     let (local_name, local_email) = if let Some(r) = repo {
         (
             run_capture("git", &["config", "--local", "user.name"], Some(r)).unwrap_or_default(),
@@ -222,7 +242,10 @@ pub fn detect_system_identities(repo: Option<&Path>, extra_host: Option<&str>) -
 
     let mut gh_accounts = Vec::new();
     let mut gh_cmd = Command::new("gh");
-    gh_cmd.args(["auth", "status"]).stdout(Stdio::piped()).stderr(Stdio::piped());
+    gh_cmd
+        .args(["auth", "status"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     gh_cmd.creation_flags(CREATE_NO_WINDOW);
     if let Ok(out) = gh_cmd.output() {
@@ -234,11 +257,20 @@ pub fn detect_system_identities(repo: Option<&Path>, extra_host: Option<&str>) -
         let mut current_host = "github.com".to_string();
         for line in combined.lines() {
             let t = line.trim();
-            if !t.starts_with('✓') && !t.starts_with('-') && !t.starts_with('X') && t.contains('.') && !t.contains(' ') {
+            if !t.starts_with('✓')
+                && !t.starts_with('-')
+                && !t.starts_with('X')
+                && t.contains('.')
+                && !t.contains(' ')
+            {
                 current_host = t.to_string();
             }
             if let Some(idx) = t.find("account ") {
-                let login = t[idx + 8..].split_whitespace().next().unwrap_or("").to_string();
+                let login = t[idx + 8..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
                 if !login.is_empty() {
                     gh_accounts.push((current_host.clone(), login));
                 }
@@ -283,14 +315,7 @@ pub fn get_token_for_account(account: &GitAccount) -> Option<String> {
         }
         return run_capture(
             "gh",
-            &[
-                "auth",
-                "token",
-                "--hostname",
-                &host,
-                "--user",
-                user,
-            ],
+            &["auth", "token", "--hostname", &host, "--user", user],
             None,
         )
         .filter(|s| !s.is_empty());
@@ -345,7 +370,12 @@ mod win_cred {
     #[link(name = "advapi32")]
     unsafe extern "system" {
         fn CredWriteW(credential: *const CREDENTIALW, flags: u32) -> i32;
-        fn CredReadW(target_name: *const u16, cred_type: u32, flags: u32, credential: *mut *mut CREDENTIALW) -> i32;
+        fn CredReadW(
+            target_name: *const u16,
+            cred_type: u32,
+            flags: u32,
+            credential: *mut *mut CREDENTIALW,
+        ) -> i32;
         fn CredDeleteW(target_name: *const u16, cred_type: u32, flags: u32) -> i32;
         fn CredFree(buffer: *mut c_void);
     }
@@ -363,7 +393,10 @@ mod win_cred {
             Type: CRED_TYPE_GENERIC,
             TargetName: target_w.as_mut_ptr(),
             Comment: ptr::null_mut(),
-            LastWritten: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
+            LastWritten: FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            },
             CredentialBlobSize: bytes.len() as u32,
             CredentialBlob: bytes.as_ptr() as *mut u8,
             Persist: CRED_PERSIST_LOCAL_MACHINE,
@@ -376,14 +409,18 @@ mod win_cred {
             Ok(())
         } else {
             let err = std::io::Error::last_os_error();
-            Err(format!("Windows Credential Manager rejected saving the token ({err})"))
+            Err(format!(
+                "Windows Credential Manager rejected saving the token ({err})"
+            ))
         }
     }
 
     pub fn read(target: &str) -> Option<String> {
         let target_w = to_wide(target);
         let mut cred_ptr: *mut CREDENTIALW = ptr::null_mut();
-        if unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) } == 0 || cred_ptr.is_null() {
+        if unsafe { CredReadW(target_w.as_ptr(), CRED_TYPE_GENERIC, 0, &mut cred_ptr) } == 0
+            || cred_ptr.is_null()
+        {
             return None;
         }
         let result = unsafe {
@@ -391,7 +428,10 @@ mod win_cred {
             if cred.CredentialBlob.is_null() || cred.CredentialBlobSize == 0 {
                 None
             } else {
-                let slice = std::slice::from_raw_parts(cred.CredentialBlob, cred.CredentialBlobSize as usize);
+                let slice = std::slice::from_raw_parts(
+                    cred.CredentialBlob,
+                    cred.CredentialBlobSize as usize,
+                );
                 String::from_utf8(slice.to_vec()).ok()
             }
         };

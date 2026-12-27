@@ -67,9 +67,8 @@ jobs:
   bench:
     name: Benchmark check
     runs-on: windows-latest
-    # Currently 3 synthetic budgets are tracked as over-budget; keep visible without blocking unrelated PRs
-    # until Phase 14 perf items land.
-    continue-on-error: true
+    # Runs self-contained 50k diff parse + highlight budgets in CI; skips 100k/200k
+    # fixture checks unless OXIDE_BENCH_DATA_DIR is mounted.
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
