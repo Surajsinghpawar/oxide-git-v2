@@ -353,7 +353,6 @@ fn sec_02_terminal_launch_never_uses_cmd_or_interpolates_path() {
 }
 
 #[test]
-#[ignore = "Known finding AI-01: redact_secrets misses JSON quoted keys like \"password\": \"...\""]
 fn redact_secrets_catches_json_quoted_keys_and_multi_bearer() {
     let sample = r#"+"password": "supersecretvalue123""#;
     let (out, n) = redact_secrets(sample);
@@ -365,6 +364,11 @@ fn redact_secrets_catches_json_quoted_keys_and_multi_bearer() {
         n2 >= 2 && !out2.contains("tok_first_12345") && !out2.contains("tok_second_67890"),
         "leaked 2nd bearer: {out2}"
     );
+
+    // Truncated PEM block must not swallow subsequent files in the diff.
+    let trunc_pem = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADAN\ndiff --git a/ok.rs b/ok.rs\n+fn safe() {}\n";
+    let (out3, n3) = redact_secrets(trunc_pem);
+    assert!(n3 >= 1 && !out3.contains("MIIEvgIBADAN") && out3.contains("fn safe()"));
 }
 
 #[test]

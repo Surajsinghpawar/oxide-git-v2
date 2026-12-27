@@ -569,16 +569,21 @@ fn redact_token_prefixes(line: &str, count: &mut usize) -> String {
 
 fn redact_bearer_and_basic_urls(line: &str, count: &mut usize) -> String {
     let mut out = line.to_string();
-    let low = out.to_ascii_lowercase();
-    if let Some(pos) = low.find("bearer ") {
-        let after_idx = pos + "bearer ".len();
+    let mut search_from = 0usize;
+    while search_from < out.len() {
+        let low = out[search_from..].to_ascii_lowercase();
+        let Some(rel) = low.find("bearer ") else { break };
+        let after_idx = search_from + rel + "bearer ".len();
         let tok_len = out[after_idx..]
             .bytes()
-            .take_while(|b| !b.is_ascii_whitespace() && *b != b'"' && *b != b'\'' && *b != b';')
+            .take_while(|b| !b.is_ascii_whitespace() && *b != b'"' && *b != b'\'' && *b != b';' && *b != b',')
             .count();
         if tok_len >= 8 && !out[after_idx..].starts_with("[REDACTED]") {
             out.replace_range(after_idx..after_idx + tok_len, "[REDACTED]");
             *count += 1;
+            search_from = after_idx + "[REDACTED]".len();
+        } else {
+            search_from = after_idx + tok_len.max(1);
         }
     }
     // Redact basic-auth URLs: https://user:pass@host
@@ -631,15 +636,20 @@ fn is_sensitive_assignment_line(trimmed: &str) -> bool {
     let Some((lhs, rhs)) = body.split_once('=').or_else(|| body.split_once(':')) else {
         return false;
     };
-    let key = lhs.trim().to_ascii_uppercase();
+    let key = lhs
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim()
+        .to_ascii_uppercase();
     let val = rhs.trim().trim_matches(|c| c == '"' || c == '\'' || c == ',');
-    if val.len() < 6 || val.starts_with('[') || val.starts_with("env(") || val.starts_with('$') {
+    if val.len() < 4 || val.starts_with('[') || val.starts_with("env(") || val.starts_with('$') {
         return false;
     }
     let sensitive_names = [
         "PASSWORD",
         "PASSWD",
         "SECRET",
+        "TOKEN",
         "API_KEY",
         "APIKEY",
         "ACCESS_KEY",
@@ -658,6 +668,7 @@ pub fn redact_secrets(input: &str) -> (String, usize) {
     let mut out = String::with_capacity(input.len());
     let mut count = 0usize;
     let mut in_private_key = false;
+    let mut pem_lines_skipped = 0usize;
 
     for (i, line) in input.lines().enumerate() {
         if i > 0 {
@@ -667,18 +678,25 @@ pub fn redact_secrets(input: &str) -> (String, usize) {
             .strip_prefix('+')
             .or_else(|| line.strip_prefix('-'))
             .unwrap_or(line);
+        if in_private_key && (check.starts_with("diff --git ") || pem_lines_skipped >= 100) {
+            in_private_key = false;
+            pem_lines_skipped = 0;
+        }
         if check.contains("PRIVATE KEY-----") {
             if check.contains("BEGIN ") {
                 in_private_key = true;
+                pem_lines_skipped = 0;
                 count += 1;
                 out.push_str("[REDACTED PRIVATE KEY]");
                 continue;
             } else if check.contains("END ") {
                 in_private_key = false;
+                pem_lines_skipped = 0;
                 continue;
             }
         }
         if in_private_key {
+            pem_lines_skipped += 1;
             continue;
         }
         if is_sensitive_assignment_line(line) {
