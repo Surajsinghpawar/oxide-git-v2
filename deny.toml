@@ -11,12 +11,10 @@ feature-depth = 1
 [advisories]
 # Keep advisories strict; do NOT ignore real vulnerabilities silently.
 # Unmaintained transitive crates tracked in feature_parity_checklist.md (Phase 14):
-# - RUSTSEC-2024-0436 (paste 1.0.15, non-Windows/dev transitive lockfile dep)
-# - RUSTSEC-2026-0192 (ttf-parser 0.25.1, transitive dep of gpui 0.3.0)
 unmaintained = "all"
 ignore = [
-    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained transitive dep (not used by oxide-core or Windows build); tracked in Phase 14" },
-    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is a transitive dep of gpui 0.3.0 with no upstream fix yet; tracked in Phase 14" },
+    { id = "RUSTSEC-2024-0436", reason = "paste 1.0.15 is pulled in transitively by rav1e 0.8.1 (not in Windows runtime graph; no fixed upgrade exists). Review date: 2027-06-30" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser 0.25.1 is pulled in transitively by gpui 0.3.0, fontdb 0.23.0, and gpui_renderer_wgpu 0.3.0 (no fixed upgrade exists; track upstream GPUI migration). Review date: 2027-06-30" },
 ]
 
 [licenses]
