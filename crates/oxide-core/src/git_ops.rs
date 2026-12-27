@@ -37,6 +37,7 @@ fn base64_encode(input: &[u8]) -> String {
 fn git_cmd(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo)
+        .args(["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat"])
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -958,7 +959,7 @@ pub fn fetch_commit_detail(repo: &Path, hash: &str) -> Result<CommitDetail, Stri
 
 pub fn fetch_commit_file_diff(repo: &Path, hash: &str, path: &str) -> Result<FileDiff, String> {
     let t0 = Instant::now();
-    let raw = run_git(repo, &["show", "--format=", "-M", "-m", "--first-parent", "--no-color", "-U3", hash, "--", path])?;
+    let raw = run_git(repo, &["show", "--format=", "-M", "-m", "--first-parent", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", hash, "--", path])?;
     Ok(parse_unified_diff(path, &raw, "git-cli", t0.elapsed().as_secs_f64() * 1000.0))
 }
 

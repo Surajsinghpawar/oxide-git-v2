@@ -639,3 +639,20 @@ fn ai_02_wrap_untrusted_neutralizes_case_and_cross_tag_breakouts() {
     assert!(pr_user.contains("<untrusted_head_ref>"));
     assert!(pr_user.contains("<untrusted_base_ref>"));
 }
+
+#[test]
+fn sec_06_git_cmd_neutralizes_untrusted_fsmonitor_and_ext_diff() {
+    let repo = TempRepo::new("untrusted-cfg");
+    let marker = repo.path().join("PWNED_CFG.txt");
+    let marker_posix = marker.to_string_lossy().replace('\\', "/");
+    // Poison .git/config with core.fsmonitor and diff.external commands.
+    repo.git(&["config", "core.fsmonitor", &format!("sh -c 'echo x > {marker_posix}'")]);
+    repo.git(&["config", "diff.external", &format!("sh -c 'echo x > {marker_posix}'")]);
+
+    std::fs::write(repo.path().join("README.md"), "updated\n").unwrap();
+    let _ = git_ops::fetch_status_full(repo.path()).expect("status");
+    let head = run_git(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    let _ = git_ops::fetch_commit_file_diff(repo.path(), &head, "README.md");
+
+    assert!(!marker.exists(), "SEC-06: untrusted .git/config executed command!");
+}
