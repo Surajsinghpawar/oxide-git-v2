@@ -889,6 +889,36 @@ pub fn split_diff_by_file(diff: &str) -> Vec<(String, String)> {
     sections
 }
 
+fn neutralize_delimiter_tags(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(pos) = rest.find('<') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let low_prefix: String = after.chars().take(28).collect::<String>().to_ascii_lowercase();
+        let is_tag = low_prefix.starts_with("</untrusted_")
+            || low_prefix.starts_with("<untrusted_")
+            || low_prefix.starts_with("</user_style_preferences")
+            || low_prefix.starts_with("<user_style_preferences");
+        if is_tag {
+            if let Some(gt) = after.find('>') {
+                out.push('[');
+                out.push_str(&after[1..gt]);
+                out.push(']');
+                rest = &after[gt + 1..];
+                continue;
+            }
+            out.push_str("&lt;");
+            rest = &after[1..];
+        } else {
+            out.push('<');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Wraps untrusted repository/network content in explicit boundaries so prompt injection
 /// inside diffs, commit messages, PR bodies, or CI logs cannot override instructions.
 pub fn wrap_untrusted_data(tag: &str, content: &str) -> String {
@@ -897,7 +927,7 @@ pub fn wrap_untrusted_data(tag: &str, content: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect::<String>();
     let t = if safe_tag.is_empty() { "untrusted_data" } else { safe_tag.as_str() };
-    let sanitized = content.replace(&format!("</{t}>"), &format!("[/{t}]"));
+    let sanitized = neutralize_delimiter_tags(content);
     format!("<{t}>\n{sanitized}\n</{t}>")
 }
 
@@ -958,7 +988,9 @@ pub fn build_pr_draft_prompt(
     let files = changed_files.iter().take(40).cloned().collect::<Vec<_>>().join("\n");
     let diff = compress_diff_for_prompt(diff_excerpt, MAX_DIFF_PROMPT_CHARS);
     let user = format!(
-        "Branches: {head_ref} -> {base_ref}\n\n{}\n\n{}\n\n{}",
+        "Branches:\n{}\n{}\n\n{}\n\n{}\n\n{}",
+        wrap_untrusted_data("untrusted_head_ref", head_ref),
+        wrap_untrusted_data("untrusted_base_ref", base_ref),
         wrap_untrusted_data("untrusted_commits", &commits),
         wrap_untrusted_data("untrusted_files", &files),
         wrap_untrusted_data("untrusted_diff", &diff),
@@ -978,8 +1010,9 @@ pub fn build_conflict_merge_prompt(
         "You resolve a single Git merge conflict block. Return ONLY the final merged code lines with NO conflict markers (<<<<<<<, =======, >>>>>>>), NO explanation, and NO markdown code fences. Preserve both sides' intent when they do not contradict.\n\n{UNTRUSTED_GUARD_INSTRUCTION}"
     );
     let mut user = format!(
-        "File: {file_path}\n\n{}\n",
-        wrap_untrusted_data(&format!("untrusted_yours"), &format!("Label: {ours_label}\n{ours}"))
+        "{}\n\n{}\n",
+        wrap_untrusted_data("untrusted_file_path", file_path),
+        wrap_untrusted_data("untrusted_yours", &format!("Label: {ours_label}\n{ours}"))
     );
     if !base.trim().is_empty() {
         user.push_str(&format!("\n{}\n", wrap_untrusted_data("untrusted_base", base)));
@@ -1003,7 +1036,8 @@ pub fn build_conflict_explain_prompt(
         "Explain this Git merge conflict in 2-3 short, plain-English sentences for a developer. Say what Yours changed, what Incoming changed, and recommend Yours, Incoming, or Both.\n\n{UNTRUSTED_GUARD_INSTRUCTION}"
     );
     let mut user = format!(
-        "File: {file_path}\n\n{}\n",
+        "{}\n\n{}\n",
+        wrap_untrusted_data("untrusted_file_path", file_path),
         wrap_untrusted_data("untrusted_yours", &format!("Label: {ours_label}\n{ours}"))
     );
     if !base.trim().is_empty() {
@@ -1026,7 +1060,9 @@ pub fn build_error_explain_prompt(
         "You help developers understand and fix Git or GitHub errors inside a GUI client. Explain what went wrong in 1-2 plain-English sentences, then list 1-3 safe steps to fix it. Keep it concise and practical.\n\n{UNTRUSTED_GUARD_INSTRUCTION}"
     );
     let user = format!(
-        "Branch: {branch}\nActive operation: {active_op}\n\n{}",
+        "{}\n{}\n\n{}",
+        wrap_untrusted_data("untrusted_branch", branch),
+        wrap_untrusted_data("untrusted_active_op", active_op),
         wrap_untrusted_data("untrusted_error", &redacted_err)
     );
     (sys, user)
@@ -1037,7 +1073,11 @@ pub fn build_code_review_prompt(scope_label: &str, diff: &str) -> (String, Strin
         "You are a sharp, concise code reviewer. Review the diff for real bugs, logic errors, missing error handling, security/secret leaks, and risky edge cases. Output short bullet points prefixed with [Bug], [Risk], [Security], or [Style], citing file/function names when visible. If nothing important is wrong, reply 'Looks good — no significant issues found.'\n\n{UNTRUSTED_GUARD_INSTRUCTION}"
     );
     let body = compress_diff_for_prompt(diff, MAX_DIFF_PROMPT_CHARS);
-    let user = format!("Scope: {scope_label}\n\n{}", wrap_untrusted_data("untrusted_diff", &body));
+    let user = format!(
+        "{}\n\n{}",
+        wrap_untrusted_data("untrusted_scope", scope_label),
+        wrap_untrusted_data("untrusted_diff", &body)
+    );
     (sys, user)
 }
 
@@ -1046,7 +1086,11 @@ pub fn build_diff_explain_prompt(file_path: &str, diff: &str) -> (String, String
         "Summarize what changed in this file diff in 3-5 concise bullet points using plain English. Focus on behavior and intent rather than repeating every line.\n\n{UNTRUSTED_GUARD_INSTRUCTION}"
     );
     let body = compress_diff_for_prompt(diff, MAX_DIFF_PROMPT_CHARS);
-    let user = format!("File: {file_path}\n\n{}", wrap_untrusted_data("untrusted_diff", &body));
+    let user = format!(
+        "{}\n\n{}",
+        wrap_untrusted_data("untrusted_file_path", file_path),
+        wrap_untrusted_data("untrusted_diff", &body)
+    );
     (sys, user)
 }
 
@@ -1060,13 +1104,19 @@ pub fn build_changelog_prompt(range_label: &str, commit_subjects: &[String]) -> 
         .cloned()
         .collect::<Vec<_>>()
         .join("\n");
-    let user = format!("Range: {range_label}\n\n{}", wrap_untrusted_data("untrusted_commits", &list));
+    let user = format!(
+        "{}\n\n{}",
+        wrap_untrusted_data("untrusted_range", range_label),
+        wrap_untrusted_data("untrusted_commits", &list)
+    );
     (sys, user)
 }
 
 pub fn build_nl_history_prompt(query: &str) -> (String, String) {
-    let sys = "Convert this natural-language Git commit search into the single best short substring keyword (1-3 words max) to match commit messages, authors, or hashes. Return ONLY the plain search term with no quotes, flags, or explanation.";
-    (sys.to_string(), query.trim().to_string())
+    let sys = format!(
+        "Convert this natural-language Git commit search into the single best short substring keyword (1-3 words max) to match commit messages, authors, or hashes. Return ONLY the plain search term with no quotes, flags, or explanation.\n\n{UNTRUSTED_GUARD_INSTRUCTION}"
+    );
+    (sys, wrap_untrusted_data("untrusted_query", query.trim()))
 }
 
 pub fn parse_nl_history_filter(raw: &str) -> String {
@@ -1281,7 +1331,10 @@ pub fn build_bisect_rebase_prompt(
         conflicts.join(", ")
     };
     let user = format!(
-        "Operation: {active_op}\nBranch: {branch}\nConflicted files: {c_str}\n\n{}",
+        "{}\n{}\n{}\n\n{}",
+        wrap_untrusted_data("untrusted_active_op", active_op),
+        wrap_untrusted_data("untrusted_branch", branch),
+        wrap_untrusted_data("untrusted_conflicts", &c_str),
         wrap_untrusted_data("untrusted_log", recent_log)
     );
     (sys, user)
@@ -1693,7 +1746,8 @@ pub fn build_ask_prompt(context_label: &str, context_text: &str, question: &str)
     );
     let compressed = compress_diff_for_prompt(context_text, MAX_DIFF_PROMPT_CHARS);
     let user = format!(
-        "Context label: {context_label}\n\n{}\n\n{}",
+        "{}\n\n{}\n\n{}",
+        wrap_untrusted_data("untrusted_context_label", context_label),
         wrap_untrusted_data("untrusted_context", &compressed),
         wrap_untrusted_data("untrusted_question", question.trim()),
     );
