@@ -1183,6 +1183,7 @@ pub struct OxideGitApp {
     ai_cancel: Arc<AtomicBool>,
     initial_loading: bool,
     initial_loading_repo: Option<String>,
+    config_dirty_since: Option<Instant>,
     branch_diff_gen: u64,
     branch_diff_loading: bool,
     branch_diff_commits: Vec<(String, String)>,
@@ -2027,6 +2028,7 @@ impl OxideGitApp {
             ai_cancel: Arc::new(AtomicBool::new(false)),
             initial_loading: false,
             initial_loading_repo: None,
+            config_dirty_since: None,
             branch_diff_gen: 0,
             branch_diff_loading: false,
             branch_diff_commits: Vec::new(),
@@ -2579,6 +2581,12 @@ impl OxideGitApp {
             .lock()
             .map(|r| r.try_iter().collect())
             .unwrap_or_default();
+
+        if self.config_dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.config_dirty_since = None;
+            let cfg = self.config.clone();
+            std::thread::spawn(move || cfg.save());
+        }
 
         if self.ai_busy {
             if let Some(started) = self.ai_started_at {
@@ -28771,7 +28779,8 @@ impl Render for OxideGitApp {
             self.config.window_height = vh.round();
             self.config.window_x = Some(vx.round());
             self.config.window_y = Some(vy.round());
-            self.config.save();
+            // Debounce disk write off the render path (flushed in drain_events after 500ms settle).
+            self.config_dirty_since = Some(Instant::now());
         }
         let p = self.palette;
         self.win_focused = window.is_window_active();
@@ -29522,5 +29531,19 @@ mod pr_markdown_tests {
             body.contains("needs_cloud_consent()"),
             "AI-04: ensure_ai_ready_or_prompt must enforce needs_cloud_consent()"
         );
+    }
+
+    #[test]
+    fn perf_03_window_resize_debounces_config_save() {
+        let src = include_str!("app.rs");
+        let idx = src
+            .find("self.config.window_width = vw.round();")
+            .expect("window resize handler exists");
+        let slice = &src[idx..idx + 350];
+        assert!(
+            !slice.contains("self.config.save();"),
+            "PERF-03: render() must not call self.config.save() synchronously on resize/move"
+        );
+        assert!(slice.contains("config_dirty_since"));
     }
 }
