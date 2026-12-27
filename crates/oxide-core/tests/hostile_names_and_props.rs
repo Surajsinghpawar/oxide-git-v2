@@ -293,16 +293,20 @@ fn clone_rejects_argument_injection_and_ext_urls() {
 }
 
 #[test]
-#[ignore = "Known finding SEC-02 / SEC-07: PowerShell AST shows U+2019 smart quote breaks out of single-quoted string"]
-fn powershell_escaping_blocks_unicode_smart_quote_breakout() {
+fn sec_02_terminal_launch_never_uses_cmd_or_interpolates_path() {
+    let rsq = '\u{2019}';
+    let lsq = '\u{2018}';
+    let evil_path = PathBuf::from(format!(r"C:\repos\test{rsq}; Write-Output PWNED; {lsq}&calc"));
+    let (prog, args, envs) = git_ops::terminal_launch_spec(&evil_path, "powershell");
+    assert_eq!(prog, "powershell.exe");
+    assert!(!args.iter().any(|a| a.contains("Write-Output") || a.contains("calc")));
+    assert!(envs
+        .iter()
+        .any(|(k, v)| k == "OXIDE_REPO_DIR" && v == &evil_path.to_string_lossy().into_owned()));
+
     #[cfg(target_os = "windows")]
     {
-        // Mirrors the exact interpolation in git_ops::open_in_terminal (L5045)
-        // and git_ops::send_windows_toast (L5350).
-        let rsq = '\u{2019}';
-        let lsq = '\u{2018}';
-        let evil_path = format!(r"C:\repos\test{rsq}; Write-Output PWNED; {lsq}");
-        let ps_cmd = format!("Set-Location '{}'", evil_path);
+        let ps_cmd = args.last().unwrap();
         let check = format!(
             "$t=$null;$e=$null;$a=[System.Management.Automation.Language.Parser]::ParseInput(@'\n{ps_cmd}\n'@,[ref]$t,[ref]$e);($a.FindAll({{param($n) $n -is [System.Management.Automation.Language.CommandAst]}},$true)|ForEach-Object{{$_.GetCommandName()}}) -join ','"
         );

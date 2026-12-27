@@ -5103,27 +5103,48 @@ pub fn open_in_explorer(path: &Path) {
     }
 }
 
-pub fn open_in_terminal(repo: &Path, terminal: &str) -> Result<(), String> {
+/// Builds safe `(program, args, env)` for launching a terminal at `repo` without `cmd.exe`
+/// or string interpolation (immune to quotes, Unicode curly quotes, and shell metacharacters).
+pub fn terminal_launch_spec(repo: &Path, terminal: &str) -> (String, Vec<String>, Vec<(String, String)>) {
     let t = terminal.trim();
+    if t.eq_ignore_ascii_case("wt") {
+        (
+            "wt".to_string(),
+            vec!["-d".to_string(), repo.to_string_lossy().into_owned()],
+            Vec::new(),
+        )
+    } else {
+        (
+            "powershell.exe".to_string(),
+            vec![
+                "-NoExit".to_string(),
+                "-Command".to_string(),
+                "Set-Location -LiteralPath $env:OXIDE_REPO_DIR".to_string(),
+            ],
+            vec![(
+                "OXIDE_REPO_DIR".to_string(),
+                repo.to_string_lossy().into_owned(),
+            )],
+        )
+    }
+}
+
+pub fn open_in_terminal(repo: &Path, terminal: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        if t.eq_ignore_ascii_case("wt") {
-            Command::new("wt")
-                .args(["-d", &repo.to_string_lossy()])
-                .spawn()
-                .map_err(|e| format!("Failed launching Windows Terminal: {e}"))?;
-        } else {
-            Command::new("cmd")
-                .args(["/C", "start", "powershell", "-NoExit", "-Command", &format!("Set-Location '{}'", repo.to_string_lossy())])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| format!("Failed launching terminal: {e}"))?;
+        let (prog, args, envs) = terminal_launch_spec(repo, terminal);
+        let mut cmd = Command::new(&prog);
+        cmd.args(&args).current_dir(repo);
+        for (k, v) in envs {
+            cmd.env(k, v);
         }
+        cmd.spawn()
+            .map_err(|e| format!("Failed launching terminal: {e}"))?;
         return Ok(());
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (repo, t);
+        let _ = (repo, terminal);
         Ok(())
     }
 }
