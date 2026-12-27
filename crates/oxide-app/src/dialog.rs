@@ -13,10 +13,11 @@
 //! - [`DialogKind::Progress`]: progress bar, current step, Cancel; backdrop click blocked; auto-closes when done.
 
 use crate::icons::icon;
-use crate::theme::{Palette, FONT_LG, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_4, SPACE_5};
+use crate::theme::{r, Palette, FONT_LG, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_4, SPACE_5};
 use crate::ui_kit::{danger_btn, primary_btn, secondary_btn};
 use gpui::{
-    div, prelude::*, px, rgb, rgba, AnyElement, FontWeight, MouseButton, SharedString, Window, App,
+    div, prelude::*, px, rgb, rgba, AnyElement, App, FocusHandle, FontWeight, MouseButton,
+    SharedString, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub fn dialog_scrim(
     id: impl Into<gpui::ElementId>,
     kind: DialogKind,
     motion_t: f32,
+    p: &Palette,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
     child: AnyElement,
 ) -> AnyElement {
@@ -119,7 +121,7 @@ pub fn dialog_scrim(
         .id(id)
         .absolute()
         .inset_0()
-        .bg(rgba(0x090b0eb0))
+        .bg(rgba(p.scrim_modal))
         .flex()
         .items_center()
         .justify_center()
@@ -138,6 +140,7 @@ pub fn dialog_scrim(
 /// Top-anchored backdrop scrim for the Ctrl+K command palette.
 pub fn palette_scrim(
     id: impl Into<gpui::ElementId>,
+    p: &Palette,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
     child: AnyElement,
 ) -> AnyElement {
@@ -145,7 +148,7 @@ pub fn palette_scrim(
         .id(id)
         .absolute()
         .inset_0()
-        .bg(rgba(0x090b0e90))
+        .bg(rgba(p.scrim_palette))
         .flex()
         .justify_center()
         .pt(px(72.0))
@@ -155,11 +158,13 @@ pub fn palette_scrim(
 }
 
 /// Fixed-width dialog card for migrated modals that still render custom inner layouts.
+#[allow(dead_code)]
 pub fn dialog_card(size: DialogSize, max_height_px: f32, p: &Palette) -> gpui::Div {
     dialog_card_w(size.width_px(), max_height_px, p)
 }
 
 /// Clamped dialog card allowing wide read-only diff/blame viewers while preserving dialog tokens.
+#[allow(dead_code)]
 pub fn dialog_card_w(width_px: f32, max_height_px: f32, p: &Palette) -> gpui::Div {
     div()
         .w(px(width_px))
@@ -178,6 +183,7 @@ pub fn dialog_card_w(width_px: f32, max_height_px: f32, p: &Palette) -> gpui::Di
 }
 
 /// Maps legacy pixel widths to the nearest semantic [`DialogSize`].
+#[allow(dead_code)]
 #[inline]
 pub const fn size_for_width(width_px: f32) -> DialogSize {
     if width_px <= 480.0 {
@@ -190,11 +196,67 @@ pub const fn size_for_width(width_px: f32) -> DialogSize {
 }
 
 /// Renders the shared Dialog frame (scrim, fixed header, scrollable body, fixed footer).
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn render_dialog_shell(
     props: DialogShellProps,
     body_children: Vec<AnyElement>,
     p: &Palette,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    on_safe: impl Fn(&mut Window, &mut App) + 'static,
+    on_primary: impl Fn(&mut Window, &mut App) + 'static,
+    on_toggle_remember: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
+) -> AnyElement {
+    render_dialog_shell_with_focus(
+        props,
+        body_children,
+        p,
+        None,
+        None,
+        on_close,
+        on_safe,
+        on_primary,
+        on_toggle_remember,
+    )
+}
+
+/// Renders the shared Dialog frame with explicit focus handles for keyboard focus rings &
+/// safe-initial-focus on destructive confirmations.
+#[allow(clippy::too_many_arguments)]
+pub fn render_dialog_shell_with_focus(
+    props: DialogShellProps,
+    body_children: Vec<AnyElement>,
+    p: &Palette,
+    safe_focus: Option<&FocusHandle>,
+    primary_focus: Option<&FocusHandle>,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    on_safe: impl Fn(&mut Window, &mut App) + 'static,
+    on_primary: impl Fn(&mut Window, &mut App) + 'static,
+    on_toggle_remember: Option<Box<dyn Fn(&mut Window, &mut App) + 'static>>,
+) -> AnyElement {
+    let width_px = props.size.width_px();
+    render_dialog_shell_w(
+        props,
+        width_px,
+        body_children,
+        p,
+        safe_focus,
+        primary_focus,
+        on_close,
+        on_safe,
+        on_primary,
+        on_toggle_remember,
+    )
+}
+
+/// Renders the shared Dialog frame at a custom clamped width (for wide read-only diff/blame/compare views).
+#[allow(clippy::too_many_arguments)]
+pub fn render_dialog_shell_w(
+    props: DialogShellProps,
+    width_px: f32,
+    body_children: Vec<AnyElement>,
+    p: &Palette,
+    safe_focus: Option<&FocusHandle>,
+    primary_focus: Option<&FocusHandle>,
     on_close: impl Fn(&mut Window, &mut App) + 'static,
     on_safe: impl Fn(&mut Window, &mut App) + 'static,
     on_primary: impl Fn(&mut Window, &mut App) + 'static,
@@ -211,27 +273,27 @@ pub fn render_dialog_shell(
 
     let header = div()
         .flex_shrink_0()
-        .px(px(SPACE_5))
-        .pt(px(SPACE_4))
-        .pb(px(SPACE_3))
+        .px(r(SPACE_5))
+        .pt(r(SPACE_4))
+        .pb(r(SPACE_3))
         .border_b_1()
         .border_color(rgb(p.border_subtle))
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(SPACE_3))
+        .gap(r(SPACE_3))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(SPACE_2))
+                .gap(r(SPACE_2))
                 .min_w_0()
                 .child(icon(props.icon_path, 15.0, props.icon_color))
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(FONT_LG))
+                        .text_size(r(FONT_LG))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.text_pri))
                         .child(props.title),
@@ -240,16 +302,16 @@ pub fn render_dialog_shell(
         .child(
             div()
                 .id("dlg_close_x")
-                .w(px(26.0))
-                .h(px(26.0))
-                .rounded(px(R_SM))
+                .w(r(26.0))
+                .h(r(26.0))
+                .rounded(r(R_SM))
                 .flex_shrink_0()
                 .hover(|s| s.bg(rgb(p.bg_hover)))
                 .active(|s| s.opacity(0.8))
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(move |_, window, cx| (on_close_hdr)(window, cx))
                 .child(icon("icons/x.svg", 13.0, p.text_muted)),
         );
@@ -259,15 +321,15 @@ pub fn render_dialog_shell(
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .px(px(SPACE_5))
-        .py(px(SPACE_4))
+        .px(r(SPACE_5))
+        .py(r(SPACE_4))
         .flex()
         .flex_col()
-        .gap(px(SPACE_3));
+        .gap(r(SPACE_3));
     if let Some(desc) = props.description {
         body_col = body_col.child(
             div()
-                .text_size(px(FONT_SM))
+                .text_size(r(FONT_SM))
                 .text_color(rgb(p.text_sec))
                 .child(desc),
         );
@@ -277,43 +339,35 @@ pub fn render_dialog_shell(
     }
 
     let safe_btn = secondary_btn("dlg_safe_btn", props.safe_label, p)
-        .h(px(30.0))
-        .px(px(SPACE_4))
+        .h(r(30.0))
+        .px(r(SPACE_4))
+        .when_some(safe_focus, |d, fh| d.track_focus(fh).tab_stop(true))
         .on_click(move |_, window, cx| (on_safe)(window, cx));
 
     let primary_el: Option<AnyElement> = props.primary_label.map(|lbl| {
         if !props.primary_enabled {
-            div()
-                .id("dlg_primary_disabled")
-                .h(px(30.0))
-                .px(px(SPACE_4))
-                .rounded(px(R_MD))
-                .bg(rgb(p.bg_elevated))
-                .border_1()
-                .border_color(rgb(p.border_subtle))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(12.0))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(p.text_muted))
-                .child(lbl)
+            primary_btn("dlg_primary_disabled", lbl, false, p)
+                .h(r(30.0))
+                .px(r(SPACE_4))
                 .into_any_element()
         } else {
             match props.primary_tone {
                 DialogTone::Destructive => danger_btn("dlg_primary_btn", lbl, p)
-                    .h(px(30.0))
-                    .px(px(SPACE_4))
+                    .h(r(30.0))
+                    .px(r(SPACE_4))
+                    .when_some(primary_focus, |d, fh| d.track_focus(fh).tab_stop(true))
                     .on_click(move |_, window, cx| (on_primary)(window, cx))
                     .into_any_element(),
                 DialogTone::Primary => primary_btn("dlg_primary_btn", lbl, true, p)
-                    .h(px(30.0))
-                    .px(px(SPACE_4))
+                    .h(r(30.0))
+                    .px(r(SPACE_4))
+                    .when_some(primary_focus, |d, fh| d.track_focus(fh).tab_stop(true))
                     .on_click(move |_, window, cx| (on_primary)(window, cx))
                     .into_any_element(),
                 DialogTone::Neutral => secondary_btn("dlg_primary_btn", lbl, p)
-                    .h(px(30.0))
-                    .px(px(SPACE_4))
+                    .h(r(30.0))
+                    .px(r(SPACE_4))
+                    .when_some(primary_focus, |d, fh| d.track_focus(fh).tab_stop(true))
                     .on_click(move |_, window, cx| (on_primary)(window, cx))
                     .into_any_element(),
             }
@@ -327,7 +381,7 @@ pub fn render_dialog_shell(
             .flex()
             .items_center()
             .gap(px(7.0))
-            .cursor_pointer()
+            .cursor_default()
             .child(
                 div()
                     .w(px(14.0))
@@ -340,7 +394,7 @@ pub fn render_dialog_shell(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .when(checked, |d| d.child(icon("icons/check.svg", 9.0, 0xffffff))),
+                    .when(checked, |d| d.child(icon("icons/check.svg", 9.0, p.text_on_accent))),
             )
             .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(rem_lbl));
         if let Some(cb) = on_toggle_remember {
@@ -351,35 +405,35 @@ pub fn render_dialog_shell(
 
     let footer = div()
         .flex_shrink_0()
-        .px(px(SPACE_5))
-        .py(px(SPACE_3))
+        .px(r(SPACE_5))
+        .py(r(SPACE_3))
         .border_t_1()
         .border_color(rgb(p.border_subtle))
         .bg(rgb(p.bg_panel))
         .flex()
         .flex_col()
-        .gap(px(SPACE_2))
+        .gap(r(SPACE_2))
         .when_some(remember_row, |d, row| d.child(row))
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(SPACE_2))
-                .child(div().flex().items_center().gap(px(SPACE_2)).when_some(props.extra_footer_left, |d, el| d.child(el)))
+                .gap(r(SPACE_2))
+                .child(div().flex().items_center().gap(r(SPACE_2)).when_some(props.extra_footer_left, |d, el| d.child(el)))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap(px(SPACE_2))
+                        .gap(r(SPACE_2))
                         .child(safe_btn)
                         .when_some(primary_el, |d, el| d.child(el)),
                 ),
         );
 
     let card = div()
-        .w(px(props.size.width_px()))
+        .w(px(width_px))
         .max_w_full()
         .max_h(px(max_h))
         .rounded(px(R_LG))
@@ -398,7 +452,7 @@ pub fn render_dialog_shell(
         .id("dlg_scrim")
         .absolute()
         .inset_0()
-        .bg(rgba(0x090b0eb0))
+        .bg(rgba(p.scrim_modal))
         .flex()
         .items_center()
         .justify_center()
@@ -424,10 +478,10 @@ pub fn dialog_field_row(
     div()
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(r(5.0))
         .child(
             div()
-                .text_size(px(FONT_XS))
+                .text_size(r(FONT_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(p.text_pri))
                 .child(label.into()),
@@ -438,8 +492,8 @@ pub fn dialog_field_row(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .text_size(px(11.0))
+                    .gap(r(5.0))
+                    .text_size(r(11.0))
                     .text_color(rgb(p.del_fg))
                     .child(icon("icons/alert.svg", 11.5, p.del_fg))
                     .child(err.to_string()),
@@ -451,33 +505,25 @@ pub fn dialog_field_row(
 /// Helper: compact affected-items list box (for `DialogKind::Confirm`).
 pub fn dialog_affected_items_box(items: &[String], p: &Palette) -> AnyElement {
     div()
+        .id("dlg_affected_items")
         .max_h(px(160.0))
-        .overflow_hidden()
-        .rounded(px(R_MD))
+        .overflow_y_scroll()
+        .rounded(r(R_MD))
         .bg(rgb(p.bg_panel))
         .border_1()
         .border_color(rgb(p.border_subtle))
-        .p(px(SPACE_2))
+        .p(r(SPACE_2))
         .flex()
         .flex_col()
-        .gap(px(3.0))
-        .children(items.iter().take(12).map(|item| {
+        .gap(r(3.0))
+        .children(items.iter().map(|item| {
             div()
                 .font_family("Cascadia Mono")
-                .text_size(px(11.0))
+                .text_size(r(11.0))
                 .text_color(rgb(p.text_sec))
                 .truncate()
                 .child(item.clone())
         }))
-        .when(items.len() > 12, |d| {
-            d.child(
-                div()
-                    .pt(px(2.0))
-                    .text_size(px(10.5))
-                    .text_color(rgb(p.text_muted))
-                    .child(format!("…and {} more", items.len() - 12)),
-            )
-        })
         .into_any_element()
 }
 

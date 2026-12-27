@@ -1,5 +1,5 @@
 use crate::icons::icon;
-use crate::theme::{Palette, FONT_SM, FONT_XS, R_MD, R_SM, SPACE_2, SPACE_3};
+use crate::theme::{Palette, FONT_SM, FONT_XS, R_MD, R_SM, SPACE_2, SPACE_3, TRANSPARENT};
 use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, IntoElement};
 use oxide_core::config::DiffHighlightStyle;
 use oxide_core::highlight::{tokenize_line, word_diff_ranges, Lang, TokenKind};
@@ -392,7 +392,7 @@ pub fn render_diff_row_element_hscroll(
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(on_toggle_hunk)
                 .child(
                     div()
@@ -439,7 +439,7 @@ pub fn render_diff_row_element_hscroll(
                             .items_center()
                             .text_size(px(10.0))
                             .text_color(rgb(p.del_fg))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(move |e, w, cx| {
                                 cx.stop_propagation();
                                 disc_cb(e, w, cx);
@@ -466,7 +466,7 @@ pub fn render_diff_row_element_hscroll(
                         .text_size(px(10.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(st_fg))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(move |e, w, cx| {
                             cx.stop_propagation();
                             st_cb(e, w, cx);
@@ -497,7 +497,7 @@ pub fn render_diff_row_element_hscroll(
                 }
             };
             let hl_whole_text = is_chg && style == DiffHighlightStyle::WordOnly && word_range.is_none();
-            let bar_col = if is_chg { rgba((pfx_col << 8) | 0xff) } else { rgba(0x00000000) };
+            let bar_col = if is_chg { rgba((pfx_col << 8) | 0xff) } else { rgba(TRANSPARENT) };
             div()
                 .id((id_prefix, ix))
                 .h(px(row_h))
@@ -560,11 +560,7 @@ pub fn render_diff_row_element_hscroll(
                 .into_any_element()
         }
         DiffDisplayRow::Split { left, right } => {
-            let filler_bg = if p.dark {
-                rgba(0xffffff0a)
-            } else {
-                rgba(0x0000000a)
-            };
+            let filler_bg = rgba(p.diff_filler_bg);
             let render_half = |cell: Option<(DiffLine, Option<(usize, usize)>)>, is_right: bool| {
                 match cell {
                     None => div()
@@ -630,7 +626,7 @@ pub fn render_diff_row_element_hscroll(
                             .overflow_hidden()
                             .text_size(px(if is_note { 10.0 } else { font_size }))
                             // Fixed gutter: thin bar + line number + marker (never scrolls horizontally)
-                            .child(div().w(px(3.0)).h_full().flex_shrink_0().bg(if is_chg { rgba((bar_c << 8) | 0xff) } else { rgba(0x00000000) }))
+                            .child(div().w(px(3.0)).h_full().flex_shrink_0().bg(if is_chg { rgba((bar_c << 8) | 0xff) } else { rgba(TRANSPARENT) }))
                             .child(
                                 div()
                                     .w(px(34.0))
@@ -713,7 +709,7 @@ pub fn render_diff_mode_toggle(
                 .bg(if !split_diff {
                     rgb(p.bg_elevated)
                 } else {
-                    rgba(0x00000000)
+                    rgba(TRANSPARENT)
                 })
                 .flex()
                 .items_center()
@@ -724,7 +720,7 @@ pub fn render_diff_mode_toggle(
                 } else {
                     p.text_muted
                 }))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(on_unified)
                 .child(icon(
                     "icons/unified.svg",
@@ -746,7 +742,7 @@ pub fn render_diff_mode_toggle(
                 .bg(if split_diff {
                     rgb(p.bg_elevated)
                 } else {
-                    rgba(0x00000000)
+                    rgba(TRANSPARENT)
                 })
                 .flex()
                 .items_center()
@@ -757,7 +753,7 @@ pub fn render_diff_mode_toggle(
                 } else {
                     p.text_muted
                 }))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(on_split)
                 .child(icon(
                     "icons/split.svg",
@@ -898,7 +894,7 @@ pub fn render_diff_hscroll_bar(
                         .id((id_prefix, 0usize))
                         .h_full()
                         .w(gpui::relative(left_pct))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(on_left),
                 )
                 .child(
@@ -909,7 +905,7 @@ pub fn render_diff_hscroll_bar(
                         .rounded(px(999.0))
                         .bg(rgb(if hscroll_px > 0.0 { p.accent } else { p.border }))
                         .hover(|s| s.bg(rgb(p.accent)))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(on_reset),
                 )
                 .child(
@@ -917,7 +913,7 @@ pub fn render_diff_hscroll_bar(
                         .id((id_prefix, 1usize))
                         .h_full()
                         .w(gpui::relative(right_pct))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(on_right),
                 )
                 .into_any_element()
@@ -935,7 +931,7 @@ pub fn render_diff_hscroll_bar(
                 .flex()
                 .items_center()
                 .flex_shrink_0()
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(on_wrap)
                 .child(if word_wrap { "Wrap: On" } else { "Wrap" }),
         )
@@ -1038,7 +1034,7 @@ pub fn render_wrapped_diff_row(
             let _ = on_toggle_hunk;
             let _ = hunk_actions;
             let style = ACTIVE_DIFF_HIGHLIGHT_STYLE.with(|c| c.get());
-            let filler_bg = if p.dark { rgba(0xffffff0a) } else { rgba(0x0000000a) };
+            let filler_bg = rgba(p.diff_filler_bg);
             let render_half = |cell: Option<(DiffLine, Option<(usize, usize)>)>, is_right: bool| -> AnyElement {
                 match cell {
                     None => div()
@@ -1128,7 +1124,7 @@ pub fn render_wrapped_diff_row(
                             .items_start()
                             .gap(px(6.0))
                             .text_size(px(font_size))
-                            .child(div().w(px(3.0)).h_full().min_h(px(diff_row_height(font_size))).flex_shrink_0().bg(if is_chg { rgba((bar_c << 8) | 0xff) } else { rgba(0x00000000) }))
+                            .child(div().w(px(3.0)).h_full().min_h(px(diff_row_height(font_size))).flex_shrink_0().bg(if is_chg { rgba((bar_c << 8) | 0xff) } else { rgba(TRANSPARENT) }))
                             .child(
                                 div()
                                     .w(px(34.0))
@@ -1244,7 +1240,7 @@ pub fn render_diff_scroll_markers(
                 .w_full()
                 .min_h(px(1.0))
                 .when_some(color, |d, c| d.bg(rgb(c)))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(move |_, w, cx| on_jump(&target_ix, w, cx))
         }))
         .into_any_element()

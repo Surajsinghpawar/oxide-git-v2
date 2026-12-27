@@ -1,6 +1,7 @@
 use crate::dialog::{
-    dialog_affected_items_box, dialog_card, dialog_card_w, dialog_scrim, palette_scrim,
-    render_dialog_shell, size_for_width, DialogKind, DialogShellProps, DialogSize, DialogTone,
+    dialog_affected_items_box, dialog_scrim, initial_focus_is_safe, palette_scrim,
+    render_dialog_shell_w, render_dialog_shell_with_focus,
+    DialogKind, DialogShellProps, DialogSize, DialogTone,
 };
 use crate::diff_view::{
     build_diff_rows, diff_row_height, render_diff_empty_state, render_diff_hscroll_bar,
@@ -23,7 +24,7 @@ use crate::settings_view::{
     settings_toggle,
 };
 use crate::text_input::{TextInput, TextInputEvent};
-use crate::theme::{Palette, FONT_LG, FONT_MD, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_1, SPACE_2, SPACE_3};
+use crate::theme::{Palette, FONT_LG, FONT_MD, FONT_SM, FONT_XS, R_LG, R_MD, R_SM, SPACE_1, SPACE_2, SPACE_3, TRANSPARENT};
 use crate::tooltips::{self, TooltipContext, TooltipId};
 use crate::ui_kit::{
     danger_btn, icon_btn, pill_badge, primary_btn, secondary_btn,
@@ -1092,6 +1093,9 @@ pub struct OxideGitApp {
     ram_mb: f64,
     last_ram_check: Instant,
     root_focus: gpui::FocusHandle,
+    dlg_safe_focus: gpui::FocusHandle,
+    dlg_primary_focus: gpui::FocusHandle,
+    restore_focus: Option<gpui::FocusHandle>,
     pending_root_focus: bool,
     index_lock_age_secs: Option<u64>,
     selected_branch_name: Option<String>,
@@ -1249,11 +1253,13 @@ impl OxideGitApp {
         let (tx, rx) = channel();
         let rx = Arc::new(std::sync::Mutex::new(rx));
         let root_focus = cx.focus_handle();
+        let dlg_safe_focus = cx.focus_handle();
+        let dlg_primary_focus = cx.focus_handle();
 
-        let file_filter_input = cx.new(|cx| TextInput::new(cx, "Filter changed files...", palette));
-        let branch_filter_input = cx.new(|cx| TextInput::new(cx, "Filter branches...", palette));
-        let history_filter_input = cx.new(|cx| TextInput::new(cx, "Search commits, authors, hashes...", palette));
-        let commit_file_filter_input = cx.new(|cx| TextInput::new(cx, "Filter files...", palette));
+        let file_filter_input = cx.new(|cx| TextInput::new(cx, "Filter changed files…", palette));
+        let branch_filter_input = cx.new(|cx| TextInput::new(cx, "Filter branches…", palette));
+        let history_filter_input = cx.new(|cx| TextInput::new(cx, "Search commits, authors, hashes…", palette));
+        let commit_file_filter_input = cx.new(|cx| TextInput::new(cx, "Filter files…", palette));
         let tag_name_input = cx.new(|cx| TextInput::new(cx, "v1.0.0", palette));
         let branch_at_input = cx.new(|cx| TextInput::new(cx, "branch-name", palette));
         let stash_message_input = cx.new(|cx| TextInput::new(cx, "Stash message (optional)", palette));
@@ -1272,7 +1278,7 @@ impl OxideGitApp {
                 .with_mono(true)
                 .with_min_height(64.0)
         });
-        let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command, branch, or repo...", palette));
+        let palette_input = cx.new(|cx| TextInput::new(cx, "Type a command, branch, or repo…", palette));
         let commit_summary_input = cx.new(|cx| TextInput::new(cx, "Summary (required)", palette));
         let commit_desc_input = cx.new(|cx| TextInput::new(cx, "Description (optional)", palette).with_multiline(true));
         let clone_url_input = cx.new(|cx| TextInput::new(cx, "https://github.com/org/repo.git", palette));
@@ -1368,6 +1374,7 @@ impl OxideGitApp {
                 if empty {
                     this.settings_confirm_reset_all = false;
                     this.modal = None;
+                    this.pending_root_focus = true;
                 } else {
                     this.settings_search_input.update(cx, |i, cx| i.clear(cx));
                 }
@@ -1391,6 +1398,7 @@ impl OxideGitApp {
             TextInputEvent::Escape => {
                 this.settings_confirm_reset_all = false;
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1428,6 +1436,7 @@ impl OxideGitApp {
             }
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1452,6 +1461,7 @@ impl OxideGitApp {
             }
             TextInputEvent::Escape => {
                 this.popover = ActivePopover::None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1495,6 +1505,7 @@ impl OxideGitApp {
             TextInputEvent::Submit => this.do_create_tag(cx),
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1505,6 +1516,7 @@ impl OxideGitApp {
             TextInputEvent::Submit => this.do_create_branch_at(cx),
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1515,6 +1527,7 @@ impl OxideGitApp {
             TextInputEvent::Submit => this.do_stash_rename(cx),
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1525,6 +1538,7 @@ impl OxideGitApp {
             TextInputEvent::Submit => this.do_stash_branch(cx),
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1542,6 +1556,7 @@ impl OxideGitApp {
             TextInputEvent::Submit => this.do_create_tag_at_head(cx),
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1614,6 +1629,7 @@ impl OxideGitApp {
             }
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1624,6 +1640,7 @@ impl OxideGitApp {
             TextInputEvent::Submit => this.do_create_branch(cx),
             TextInputEvent::Escape => {
                 this.modal = None;
+                this.pending_root_focus = true;
                 cx.notify();
             }
             _ => {}
@@ -1885,6 +1902,9 @@ impl OxideGitApp {
             ram_mb: process_memory_mb(),
             last_ram_check: Instant::now(),
             root_focus,
+            dlg_safe_focus,
+            dlg_primary_focus,
+            restore_focus: None,
             pending_root_focus: true,
             index_lock_age_secs: None,
             selected_branch_name: None,
@@ -2405,6 +2425,14 @@ impl OxideGitApp {
                     cx.notify();
                 }
             }
+            "tab" if self.modal.is_some() => {
+                if ks.modifiers.shift {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+                cx.stop_propagation();
+            }
             "a" if ctrl && self.modal.is_none() && self.active_tab == ActiveTab::Changes => {
                 let any_input_focused = self.any_text_input_focused(window, cx);
                 if !any_input_focused {
@@ -2450,6 +2478,7 @@ impl OxideGitApp {
     }
 
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.restore_focus = window.focused(cx);
         self.popover = ActivePopover::None;
         self.palette_selected_ix = 0;
         crate::popup_list::reveal_index(&self.palette_scroll, 0);
@@ -4490,7 +4519,7 @@ impl OxideGitApp {
             UndoAction::RestoreDiscard { repo, rel_path, backup } => {
                 let p_lbl = rel_path.clone();
                 self.discard_backup_stack.retain(|(_, _, b)| b != &backup);
-                self.run_write_action(WriteAction::RestoreDiscardBackup, "Restoring discarded file...",
+                self.run_write_action(WriteAction::RestoreDiscardBackup, "Restoring discarded file…",
                     move || restore_discard_backup(&repo, &rel_path, &backup).map(|_| format!("Restored {p_lbl}")),
                     false,
                 );
@@ -4505,7 +4534,7 @@ impl OxideGitApp {
     fn restore_last_discard(&mut self) {
         if let Some((repo, rel_path, backup)) = self.discard_backup_stack.pop() {
             let p_lbl = rel_path.clone();
-            self.run_write_action(WriteAction::RestoreDiscardBackup, "Restoring discarded file...",
+            self.run_write_action(WriteAction::RestoreDiscardBackup, "Restoring discarded file…",
                 move || restore_discard_backup(&repo, &rel_path, &backup).map(|_| format!("Restored {p_lbl}")),
                 false,
             );
@@ -4721,7 +4750,7 @@ impl OxideGitApp {
     fn spawn_snapshot(&mut self, repo: PathBuf, show_busy: bool) {
         if show_busy {
             self.busy = true;
-            self.busy_label = "Refreshing...".to_string();
+            self.busy_label = "Refreshing…".to_string();
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -4913,7 +4942,7 @@ impl OxideGitApp {
         self.conflict_resolved_files.insert(path.clone());
         let lbl = format!("Resolved & staged '{path}'");
         git_ops::clear_conflict_draft(&repo, &path);
-        self.run_write_action(WriteAction::ResolveConflictSave, "Saving & staging resolution...", move || {
+        self.run_write_action(WriteAction::ResolveConflictSave, "Saving & staging resolution…", move || {
             git_ops::apply_all_conflict_resolutions(&repo, &cf, &results)?;
             git_ops::resolve_conflict(&repo, &path, "mark").map(|_| lbl)
         }, false);
@@ -4930,7 +4959,7 @@ impl OxideGitApp {
         if let Some(ref repo) = self.repo_path {
             git_ops::clear_conflict_draft(repo, &path);
         }
-        self.run_write_action(WriteAction::ResolveConflictMode, "Resolving conflict...", move || {
+        self.run_write_action(WriteAction::ResolveConflictMode, "Resolving conflict…", move || {
             git_ops::resolve_conflict(&repo, &path, mode).map(|_| msg)
         }, false);
     }
@@ -4939,7 +4968,7 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         let op = self.status.active_op;
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::ContinueOp, "Continuing operation...", move || {
+        self.run_write_action(WriteAction::ContinueOp, "Continuing operation…", move || {
             git_ops::continue_op(&repo, op).map(|_| "Continued Git operation".to_string())
         }, false);
         self.start_history_stream(r2);
@@ -4948,7 +4977,7 @@ impl OxideGitApp {
     fn do_abort_op(&mut self, op: ActiveGitOp) {
         let Some(repo) = self.repo_path.clone() else { return };
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::AbortOp, "Aborting operation...", move || {
+        self.run_write_action(WriteAction::AbortOp, "Aborting operation…", move || {
             git_ops::abort_op(&repo, op).map(|_| "Aborted Git operation".to_string())
         }, false);
         self.start_history_stream(r2);
@@ -5108,7 +5137,7 @@ impl OxideGitApp {
         self.tag_name_input.update(cx, |i, cx| i.clear(cx));
         let tag_label = name.clone();
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::CreateTag, "Creating tag...", move || {
+        self.run_write_action(WriteAction::CreateTag, "Creating tag…", move || {
             git_ops::create_tag(&repo, &name, &target_hash).map(|_| format!("Created tag '{tag_label}'"))
         }, false);
         self.start_history_stream(r2);
@@ -5126,7 +5155,7 @@ impl OxideGitApp {
         self.branch_at_input.update(cx, |i, cx| i.clear(cx));
         let bl = name.clone();
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::CreateBranchAt, "Creating branch...", move || {
+        self.run_write_action(WriteAction::CreateBranchAt, "Creating branch…", move || {
             git_ops::create_branch_at(&repo, &name, &target_hash).map(|_| format!("Created & switched to '{bl}'"))
         }, false);
         self.start_history_stream(r2);
@@ -5135,7 +5164,7 @@ impl OxideGitApp {
     fn do_checkout_commit(&mut self, hash: String, short_hash: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::CheckoutCommit, "Checking out commit...", move || {
+        self.run_write_action(WriteAction::CheckoutCommit, "Checking out commit…", move || {
             git_ops::checkout_commit(&repo, &hash).map(|_| format!("Detached HEAD at {short_hash}"))
         }, false);
         self.start_history_stream(r2);
@@ -5144,7 +5173,7 @@ impl OxideGitApp {
     fn do_cherry_pick(&mut self, hash: String, short_hash: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::CherryPickCommit, "Cherry-picking...", move || {
+        self.run_write_action(WriteAction::CherryPickCommit, "Cherry-picking…", move || {
             git_ops::cherry_pick(&repo, &hash).map(|_| format!("Cherry-picked {short_hash}"))
         }, false);
         self.start_history_stream(r2);
@@ -5153,7 +5182,7 @@ impl OxideGitApp {
     fn do_revert_commit(&mut self, hash: String, short_hash: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let r2 = repo.clone();
-        self.run_write_action(WriteAction::RevertCommit, "Reverting commit...", move || {
+        self.run_write_action(WriteAction::RevertCommit, "Reverting commit…", move || {
             git_ops::revert_commit(&repo, &hash).map(|_| format!("Reverted {short_hash}"))
         }, false);
         self.start_history_stream(r2);
@@ -5163,7 +5192,7 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         let r2 = repo.clone();
         let mode_lbl = if hard { "hard" } else { "soft" };
-        self.run_write_action(WriteAction::ResetBranch, "Resetting branch...", move || {
+        self.run_write_action(WriteAction::ResetBranch, "Resetting branch…", move || {
             git_ops::reset_to_commit(&repo, &hash, hard).map(|_| format!("Reset ({mode_lbl}) to {short_hash}"))
         }, false);
         self.start_history_stream(r2);
@@ -5213,7 +5242,7 @@ impl OxideGitApp {
         let staged = self.stash_staged_only;
         self.stash_message_input.update(cx, |i, cx| i.clear(cx));
         self.selected_stash_ref = None;
-        self.run_write_action(WriteAction::StashPush, "Stashing changes...", move || {
+        self.run_write_action(WriteAction::StashPush, "Stashing changes…", move || {
             git_ops::stash_push_opts(&repo, &msg, inc_u, keep_idx, staged)
                 .map(|_| "Created stash entry".to_string())
         }, false);
@@ -5229,7 +5258,7 @@ impl OxideGitApp {
             self.selected_stash_diff = None;
             self.stash_diff_rows.clear();
         }
-        self.run_write_action(WriteAction::StashApplyOrPop, if pop { "Popping stash..." } else { "Applying stash..." }, move || {
+        self.run_write_action(WriteAction::StashApplyOrPop, if pop { "Popping stash…" } else { "Applying stash…" }, move || {
             git_ops::stash_apply(&repo, &reference, pop).map(|_| lbl)
         }, false);
     }
@@ -5242,7 +5271,7 @@ impl OxideGitApp {
         self.selected_stash_diff = None;
         self.stash_diff_rows.clear();
         let msg = format!("Dropped {reference}");
-        self.run_write_action(WriteAction::StashDrop, "Dropping stash...", move || {
+        self.run_write_action(WriteAction::StashDrop, "Dropping stash…", move || {
             git_ops::stash_drop(&repo, &reference).map(|_| msg)
         }, false);
     }
@@ -5254,7 +5283,7 @@ impl OxideGitApp {
         self.selected_stash_file = None;
         self.selected_stash_diff = None;
         self.stash_diff_rows.clear();
-        self.run_write_action(WriteAction::StashClear, "Clearing stashes...", move || {
+        self.run_write_action(WriteAction::StashClear, "Clearing stashes…", move || {
             git_ops::stash_clear(&repo).map(|_| "Cleared all stashes".to_string())
         }, false);
     }
@@ -5270,7 +5299,7 @@ impl OxideGitApp {
         self.modal = None;
         self.stash_rename_input.update(cx, |i, cx| i.clear(cx));
         let lbl = format!("Renamed {reference} to '{name}'");
-        self.run_write_action(WriteAction::StashRename, "Renaming stash...", move || {
+        self.run_write_action(WriteAction::StashRename, "Renaming stash…", move || {
             git_ops::stash_rename(&repo, &reference, &name).map(|_| lbl)
         }, false);
     }
@@ -5287,7 +5316,7 @@ impl OxideGitApp {
         self.stash_branch_input.update(cx, |i, cx| i.clear(cx));
         self.selected_stash_ref = None;
         let lbl = format!("Created branch '{name}' from {reference}");
-        self.run_write_action(WriteAction::StashBranch, "Creating branch from stash...", move || {
+        self.run_write_action(WriteAction::StashBranch, "Creating branch from stash…", move || {
             git_ops::stash_branch(&repo, &name, &reference).map(|_| lbl)
         }, false);
     }
@@ -5295,7 +5324,7 @@ impl OxideGitApp {
     fn do_restore_stash_file(&mut self, reference: String, path: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let lbl = format!("Restored '{path}' from {reference}");
-        self.run_write_action(WriteAction::RestoreFileFromStash, "Restoring file...", move || {
+        self.run_write_action(WriteAction::RestoreFileFromStash, "Restoring file…", move || {
             git_ops::restore_file_from_stash(&repo, &reference, &path).map(|_| lbl)
         }, false);
     }
@@ -5330,7 +5359,7 @@ impl OxideGitApp {
         let r3 = repo.clone();
         let tx = self.tx.clone();
         self.busy = true;
-        self.busy_label = "Creating tag...".to_string();
+        self.busy_label = "Creating tag…".to_string();
         std::thread::spawn(move || match git_ops::create_annotated_tag(&repo, &name, "HEAD", &msg) {
             Ok(()) => {
                 let _ = tx.send(WorkerEvent::ActionDone { message: lbl, refresh: invalidation_for(WriteAction::CreateTagAtHead), optimistic_id: None, clear_commit: false, open_path: None });
@@ -5348,7 +5377,7 @@ impl OxideGitApp {
         let tx = self.tx.clone();
         self.modal = Some(Modal::Tags { tags: Vec::new(), loading: true, error: None });
         self.busy = true;
-        self.busy_label = "Deleting tag...".to_string();
+        self.busy_label = "Deleting tag…".to_string();
         std::thread::spawn(move || match git_ops::delete_tag(&repo, &name) {
             Ok(_) => {
                 let _ = tx.send(WorkerEvent::ActionDone { message: format!("Deleted tag '{name}'"), refresh: invalidation_for(WriteAction::DeleteTag), optimistic_id: None, clear_commit: false, open_path: None });
@@ -5365,12 +5394,12 @@ impl OxideGitApp {
         match name {
             Some(t) => {
                 let msg = format!("Pushed tag '{t}'");
-                self.run_write_action(WriteAction::PushTag, "Pushing tag...", move || {
+                self.run_write_action(WriteAction::PushTag, "Pushing tag…", move || {
                     git_ops::push_tag(&repo, &t, h.as_deref(), tok.as_deref(), false).map(|_| msg)
                 }, false);
             }
             None => {
-                self.run_write_action(WriteAction::PushAllTags, "Pushing all tags...", move || {
+                self.run_write_action(WriteAction::PushAllTags, "Pushing all tags…", move || {
                     git_ops::push_tags(&repo, h.as_deref(), tok.as_deref(), false).map(|_| "Pushed all tags".to_string())
                 }, false);
             }
@@ -5400,7 +5429,7 @@ impl OxideGitApp {
         let r2 = repo.clone();
         let tx = self.tx.clone();
         self.busy = true;
-        self.busy_label = "Adding worktree...".to_string();
+        self.busy_label = "Adding worktree…".to_string();
         std::thread::spawn(move || match git_ops::add_worktree(&repo, std::path::Path::new(&dir), &branch, is_new) {
             Ok(()) => {
                 let _ = tx.send(WorkerEvent::ActionDone { message: format!("Added worktree for '{branch}'"), refresh: invalidation_for(WriteAction::AddWorktree), optimistic_id: None, clear_commit: false, open_path: None });
@@ -5416,7 +5445,7 @@ impl OxideGitApp {
         let tx = self.tx.clone();
         self.modal = Some(Modal::Worktrees { list: Vec::new(), loading: true, error: None });
         self.busy = true;
-        self.busy_label = "Removing worktree...".to_string();
+        self.busy_label = "Removing worktree…".to_string();
         std::thread::spawn(move || match git_ops::remove_worktree(&repo, &path, false) {
             Ok(()) => {
                 let _ = tx.send(WorkerEvent::ActionDone { message: "Removed worktree".to_string(), refresh: invalidation_for(WriteAction::RemoveWorktree), optimistic_id: None, clear_commit: false, open_path: None });
@@ -5602,7 +5631,7 @@ impl OxideGitApp {
         let req_gen = self.pr_files_req_gen.load(Ordering::Relaxed);
         let gh2 = gh.clone();
         let tok2 = tok.clone();
-        self.run_write_action(WriteAction::PostPrComment, "Posting comment...",
+        self.run_write_action(WriteAction::PostPrComment, "Posting comment…",
             move || {
                 github::post_pr_comment(&gh, &tok, pr_num, &body)?;
                 if let Ok(conv) = github::list_pr_conversation(&gh2, Some(&tok2), pr_num) {
@@ -5649,7 +5678,7 @@ impl OxideGitApp {
         }
         self.run_write_action_optimistic(
             WriteAction::EditPr,
-            "Updating PR...",
+            "Updating PR…",
             rollback,
             move || github::update_pull_request(&gh, &tok, pr_number, &title, &body).map(|_| format!("Updated PR #{pr_number}")),
             false,
@@ -5693,7 +5722,7 @@ impl OxideGitApp {
         let body = self.pr_merge_body_input.read(cx).value().to_string();
         self.modal = None;
         self.busy = true;
-        self.busy_label = format!("Merging PR #{pr_number}...");
+        self.busy_label = format!("Merging PR #{pr_number}…");
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = github::merge_pull_request(&gh, &tok, pr_number, method, &title, &body);
@@ -5707,7 +5736,7 @@ impl OxideGitApp {
             self.show_error("Sign in with a GitHub token in Accounts to update branch.".to_string());
             return;
         };
-        self.run_write_action(WriteAction::UpdatePrBranch, "Updating PR branch...",
+        self.run_write_action(WriteAction::UpdatePrBranch, "Updating PR branch…",
             move || github::update_pr_branch(&gh, &tok, pr_number).map(|_| format!("Updated PR #{pr_number} branch")),
             false,
         );
@@ -5715,7 +5744,7 @@ impl OxideGitApp {
 
     fn do_checkout_pr(&mut self, pr_number: u64) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::CheckoutPr, "Checking out PR locally...",
+        self.run_write_action(WriteAction::CheckoutPr, "Checking out PR locally…",
             move || git_ops::checkout_pr_branch(&repo, pr_number),
             false,
         );
@@ -5755,7 +5784,7 @@ impl OxideGitApp {
         let lbl = format!("{} PR #{pr_number}", if state == "closed" { "Closed" } else { "Reopened" });
         self.run_write_action_optimistic(
             WriteAction::SetPrState,
-            if state == "closed" { "Closing PR..." } else { "Reopening PR..." },
+            if state == "closed" { "Closing PR…" } else { "Reopening PR…" },
             rollback,
             move || github::set_pr_state(&gh, &tok, pr_number, state).map(|_| lbl),
             false,
@@ -5818,7 +5847,7 @@ impl OxideGitApp {
         };
         self.run_write_action_optimistic(
             WriteAction::CreatePr,
-            "Creating pull request...",
+            "Creating pull request…",
             rollback,
             move || github::create_pull_request(&gh, &tok, &title, &body, &head_ref, &base, draft).map(|n| format!("Created PR #{n}")),
             false,
@@ -5841,7 +5870,7 @@ impl OxideGitApp {
         self.modal = None;
         self.run_write_action(
             WriteAction::AfterMergeCleanup,
-            "Cleaning up merged branch...",
+            "Cleaning up merged branch…",
             move || {
                 let mut msgs = Vec::new();
                 let mut backup_sha: Option<(PathBuf, String)> = None;
@@ -5926,7 +5955,7 @@ impl OxideGitApp {
         };
         let req_gen = self.pr_files_req_gen.load(Ordering::Relaxed);
         let tx = self.tx.clone();
-        self.run_write_action(WriteAction::SubmitPrReview, "Submitting review...",
+        self.run_write_action(WriteAction::SubmitPrReview, "Submitting review…",
             move || {
                 github::submit_pr_review_with_comments(&gh, &tok, pr_num, event, &body, &head_sha, &pending)?;
                 let _ = tx.send(WorkerEvent::PrReviewAccepted);
@@ -5978,7 +6007,7 @@ impl OxideGitApp {
         let r2 = repo.clone();
         let tx = self.tx.clone();
         self.busy = true;
-        self.busy_label = "Updating submodules...".to_string();
+        self.busy_label = "Updating submodules…".to_string();
         std::thread::spawn(move || match git_ops::update_submodules(&repo) {
             Ok(msg) => {
                 let _ = tx.send(WorkerEvent::ActionDone {
@@ -6001,7 +6030,7 @@ impl OxideGitApp {
 
     fn do_lfs_pull(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::LfsPull, "Running git lfs pull...",
+        self.run_write_action(WriteAction::LfsPull, "Running git lfs pull…",
             move || git_ops::lfs_pull(&repo).map(|m| if m.is_empty() { "LFS pull complete".to_string() } else { m }),
             false,
         );
@@ -6968,7 +6997,7 @@ impl OxideGitApp {
         let n_lbl = name.clone();
         self.remote_name_input.update(cx, |i, cx| i.set_value("", cx));
         self.remote_url_input.update(cx, |i, cx| i.set_value("", cx));
-        self.run_write_action(WriteAction::SetRemote, "Saving remote...",
+        self.run_write_action(WriteAction::SetRemote, "Saving remote…",
             move || git_ops::set_remote(&repo, &name, &url).map(|_| format!("Saved remote '{n_lbl}'")),
             false,
         );
@@ -6982,7 +7011,7 @@ impl OxideGitApp {
             self.show_error("Enter a local user.name or user.email to save.".to_string());
             return;
         }
-        self.run_write_action(WriteAction::SaveRepoIdentity, "Saving repo identity...",
+        self.run_write_action(WriteAction::SaveRepoIdentity, "Saving repo identity…",
             move || git_ops::set_local_identity(&repo, &name, &email).map(|_| "Saved repo-local Git identity".to_string()),
             false,
         );
@@ -7007,7 +7036,7 @@ impl OxideGitApp {
     fn do_delete_cleanup_branches(&mut self, branches: Vec<String>) {
         let Some(repo) = self.repo_path.clone() else { return };
         self.modal = None;
-        self.run_write_action(WriteAction::DeleteBranchesBulk, "Deleting branches safely...",
+        self.run_write_action(WriteAction::DeleteBranchesBulk, "Deleting branches safely…",
             move || {
                 let (deleted, errors) = git_ops::delete_branches_safe(&repo, &branches);
                 if errors.is_empty() {
@@ -7022,7 +7051,7 @@ impl OxideGitApp {
 
     fn do_optimize_repo_speed(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::OptimizeSpeed, "Optimizing repository...",
+        self.run_write_action(WriteAction::OptimizeSpeed, "Optimizing repository…",
             move || git_ops::enable_repo_speedups(&repo),
             false,
         );
@@ -7047,7 +7076,7 @@ impl OxideGitApp {
     fn do_run_interactive_rebase(&mut self, base_ref: String, entries: Vec<git_ops::RebaseTodoEntry>) {
         let Some(repo) = self.repo_path.clone() else { return };
         self.modal = None;
-        self.run_write_action(WriteAction::InteractiveRebase, "Running interactive rebase...",
+        self.run_write_action(WriteAction::InteractiveRebase, "Running interactive rebase…",
             move || git_ops::run_interactive_rebase(&repo, &base_ref, &entries),
             false,
         );
@@ -7055,7 +7084,7 @@ impl OxideGitApp {
 
     fn do_fixup_commit(&mut self, hash: String, short_hash: String) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::CreateFixup, "Creating fixup commit...",
+        self.run_write_action(WriteAction::CreateFixup, "Creating fixup commit…",
             move || git_ops::create_fixup_commit(&repo, &hash).map(|_| format!("Created fixup! commit for {short_hash}")),
             true,
         );
@@ -7103,7 +7132,7 @@ impl OxideGitApp {
             return;
         };
         let label = acc.label.clone();
-        self.run_write_action(WriteAction::VerifyAccount, "Verifying account token...",
+        self.run_write_action(WriteAction::VerifyAccount, "Verifying account token…",
             move || github::verify_user(&acc, &tok).map(|u| format!("Verified @{} ({label})", u.login)),
             false,
         );
@@ -7122,7 +7151,7 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         self.modal = None;
         self.index_lock_age_secs = None;
-        self.run_write_action(WriteAction::RemoveIndexLock, "Removing index.lock...",
+        self.run_write_action(WriteAction::RemoveIndexLock, "Removing index.lock…",
             move || git_ops::remove_index_lock(&repo).map(|_| "Removed stale .git/index.lock".to_string()),
             false,
         );
@@ -7131,7 +7160,7 @@ impl OxideGitApp {
     fn do_remove_remote(&mut self, name: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let n_lbl = name.clone();
-        self.run_write_action(WriteAction::RemoveRemote, "Removing remote...",
+        self.run_write_action(WriteAction::RemoveRemote, "Removing remote…",
             move || git_ops::remove_remote(&repo, &name).map(|_| format!("Removed remote '{n_lbl}'")),
             false,
         );
@@ -7141,7 +7170,7 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         let Some(ref diff) = self.current_diff else { return };
         let Some(patch) = git_ops::build_single_line_patch(diff, line_idx) else { return };
-        self.run_write_action(WriteAction::StageLine, if reverse { "Unstaging line..." } else { "Staging line..." },
+        self.run_write_action(WriteAction::StageLine, if reverse { "Unstaging line…" } else { "Staging line…" },
             move || git_ops::stage_hunk_patch(&repo, &patch, reverse).map(|_| if reverse { "Unstaged line".to_string() } else { "Staged line".to_string() }),
             false,
         );
@@ -7192,7 +7221,7 @@ impl OxideGitApp {
     fn do_ignore_rule(&mut self, rule: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let r_msg = rule.clone();
-        self.run_write_action(WriteAction::UpdateGitignore, "Updating .gitignore...",
+        self.run_write_action(WriteAction::UpdateGitignore, "Updating .gitignore…",
             move || {
                 git_ops::append_gitignore_rule(&repo, &rule).map(|added| {
                     if added {
@@ -7249,7 +7278,7 @@ impl OxideGitApp {
         }
         self.modal = None;
         self.squash_msg_input.update(cx, |i, cx| i.clear(cx));
-        self.run_write_action(WriteAction::SquashCommits, "Squashing commits...",
+        self.run_write_action(WriteAction::SquashCommits, "Squashing commits…",
             move || git_ops::squash_last_n(&repo, n, &msg).map(|_| format!("Squashed last {n} commits")),
             false,
         );
@@ -7344,7 +7373,7 @@ impl OxideGitApp {
         let sign_commits = self.cp_sign_commits;
         let no_verify = self.cp_no_verify;
         self.busy = true;
-        self.busy_label = format!("Cherry-picking {} commit(s) onto '{target}'...", hashes.len());
+        self.busy_label = format!("Cherry-picking {} commit(s) onto '{target}'…", hashes.len());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             match git_ops::cherry_pick_to_target_opts(&repo, &target, &hashes, add_x, skip_empty, sign_commits, no_verify) {
@@ -7375,7 +7404,7 @@ impl OxideGitApp {
         let cur = self.status.branch.clone();
         let t_lbl = target.clone();
         let s = self.cp_compare_data.as_ref().map(|d| d.source_branch.clone()).unwrap_or_default();
-        self.run_write_action(WriteAction::UndoCherryPickBatch, "Undoing cherry-pick batch...",
+        self.run_write_action(WriteAction::UndoCherryPickBatch, "Undoing cherry-pick batch…",
             move || {
                 if cur == target {
                     git_ops::run_git(&repo, &["reset", "--hard", &orig_sha])?;
@@ -7474,23 +7503,23 @@ impl OxideGitApp {
             let reduced = crate::motion::effective_reduced_motion(self.config.reduced_motion);
             self.motion.on_file_stage_move(p.clone(), false, reduced);
             self.set_toast_with_undo(format!("Unstaged {p}"), UndoAction::ToggleStage { entry: undo_entry });
-            self.run_write_action(WriteAction::UnstageFile, "Unstaging...", move || git_ops::unstage_file(&repo, &p).map(|_| format!("Unstaged {p}")), false);
+            self.run_write_action(WriteAction::UnstageFile, "Unstaging…", move || git_ops::unstage_file(&repo, &p).map(|_| format!("Unstaged {p}")), false);
         } else {
             let reduced = crate::motion::effective_reduced_motion(self.config.reduced_motion);
             self.motion.on_file_stage_move(p.clone(), true, reduced);
             self.set_toast_with_undo(format!("Staged {p}"), UndoAction::ToggleStage { entry: undo_entry });
-            self.run_write_action(WriteAction::StageFile, "Staging...", move || git_ops::stage_file(&repo, &p).map(|_| format!("Staged {p}")), false);
+            self.run_write_action(WriteAction::StageFile, "Staging…", move || git_ops::stage_file(&repo, &p).map(|_| format!("Staged {p}")), false);
         }
     }
 
     fn do_stage_all(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::StageAll, "Staging all...", move || git_ops::stage_all(&repo).map(|_| "Staged all changes".to_string()), false);
+        self.run_write_action(WriteAction::StageAll, "Staging all…", move || git_ops::stage_all(&repo).map(|_| "Staged all changes".to_string()), false);
     }
 
     fn do_unstage_all(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::UnstageAll, "Unstaging all...", move || git_ops::unstage_all(&repo).map(|_| "Unstaged all changes".to_string()), false);
+        self.run_write_action(WriteAction::UnstageAll, "Unstaging all…", move || git_ops::unstage_all(&repo).map(|_| "Unstaged all changes".to_string()), false);
     }
 
     fn do_discard_confirmed(&mut self, entry: FileEntry) {
@@ -7498,7 +7527,7 @@ impl OxideGitApp {
         let p = entry.path.clone();
         let tx = self.tx.clone();
         self.busy = true;
-        self.busy_label = "Discarding...".to_string();
+        self.busy_label = "Discarding…".to_string();
         std::thread::spawn(move || {
             let backup = save_discard_backup(&repo, &p);
             match git_ops::discard_file(&repo, &entry) {
@@ -7616,11 +7645,11 @@ impl OxideGitApp {
         self.redo_commit_stack.clear();
         self.busy = true;
         self.busy_label = if push_after {
-            "Committing & pushing..."
+            "Committing & pushing…"
         } else if amend {
-            "Amending commit..."
+            "Amending commit…"
         } else {
-            "Committing..."
+            "Committing…"
         }
         .to_string();
         let tx = self.tx.clone();
@@ -7681,7 +7710,7 @@ impl OxideGitApp {
     fn do_clean_files(&mut self, include_ignored: bool) {
         let Some(repo) = self.repo_path.clone() else { return };
         self.modal = None;
-        self.run_write_action(WriteAction::CleanUntracked, "Cleaning files...",
+        self.run_write_action(WriteAction::CleanUntracked, "Cleaning files…",
             move || {
                 let _ = git_ops::clean_untracked_files(&repo, include_ignored)?;
                 Ok(if include_ignored {
@@ -7699,7 +7728,7 @@ impl OxideGitApp {
         let short: String = hash.chars().take(7).collect();
         self.modal = None;
         let lbl = format!("Restored {path} from {short}");
-        self.run_write_action(WriteAction::RestoreFileFromCommit, "Restoring file...",
+        self.run_write_action(WriteAction::RestoreFileFromCommit, "Restoring file…",
             move || {
                 git_ops::restore_file_from_commit(&repo, &hash, &path)?;
                 Ok(lbl)
@@ -7790,7 +7819,7 @@ impl OxideGitApp {
     fn do_export_commit_patch(&mut self, hash: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let out_dir = git_ops::default_export_dir();
-        self.run_write_action(WriteAction::ExportArtifact, "Exporting .patch...",
+        self.run_write_action(WriteAction::ExportArtifact, "Exporting .patch…",
             move || {
                 let p = git_ops::export_commit_patch(&repo, &hash, &out_dir)?;
                 git_ops::open_in_explorer(&p);
@@ -7803,7 +7832,7 @@ impl OxideGitApp {
     fn do_export_commit_zip(&mut self, hash: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let out_dir = git_ops::default_export_dir();
-        self.run_write_action(WriteAction::ExportArtifact, "Exporting .zip...",
+        self.run_write_action(WriteAction::ExportArtifact, "Exporting .zip…",
             move || {
                 let p = git_ops::export_commit_zip(&repo, &hash, &out_dir)?;
                 git_ops::open_in_explorer(&p);
@@ -8149,7 +8178,7 @@ impl OxideGitApp {
         // (avoids Git's superlinear explicit-pathspec matcher on 50,000+ file repos).
         let use_all_fast_path = total_in_group > 0 && n == total_in_group;
         self.selected_file_keys.clear();
-        self.run_write_action(if stage { WriteAction::StageBulk } else { WriteAction::UnstageBulk }, if stage { "Staging selected files..." } else { "Unstaging selected files..." },
+        self.run_write_action(if stage { WriteAction::StageBulk } else { WriteAction::UnstageBulk }, if stage { "Staging selected files…" } else { "Unstaging selected files…" },
             move || {
                 if stage {
                     if use_all_fast_path {
@@ -8180,7 +8209,7 @@ impl OxideGitApp {
         self.selected_file_keys.clear();
         let tx = self.tx.clone();
         self.busy = true;
-        self.busy_label = format!("Discarding {n} file(s)...");
+        self.busy_label = format!("Discarding {n} file(s)…");
         std::thread::spawn(move || {
             for e in entries.iter().take(20) {
                 if let Some(bak) = oxide_core::service::save_discard_backup(&repo, &e.path) {
@@ -8222,7 +8251,7 @@ impl OxideGitApp {
         }
         let n = paths.len();
         self.selected_file_keys.clear();
-        self.run_write_action(WriteAction::StashBulk, "Stashing selected files...",
+        self.run_write_action(WriteAction::StashBulk, "Stashing selected files…",
             move || {
                 git_ops::stash_files_bulk(&repo, &paths, &format!("Selected {n} file(s)"))?;
                 Ok(format!("Stashed {n} file(s)"))
@@ -8314,7 +8343,7 @@ impl OxideGitApp {
     fn do_intent_to_add(&mut self, path: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let lbl = format!("Marked {path} intent-to-add (git add -N)");
-        self.run_write_action(WriteAction::IntentToAdd, "Marking intent-to-add...",
+        self.run_write_action(WriteAction::IntentToAdd, "Marking intent-to-add…",
             move || {
                 git_ops::stage_intent_to_add(&repo, &path)?;
                 Ok(lbl)
@@ -8343,7 +8372,7 @@ impl OxideGitApp {
         }
         self.run_write_action_optimistic(
             WriteAction::SetPrDraft,
-            if to_draft { "Converting to draft..." } else { "Marking ready..." },
+            if to_draft { "Converting to draft…" } else { "Marking ready…" },
             rollback,
             move || {
                 github::set_pr_draft(&gh, &token, &node_id, to_draft)?;
@@ -8360,7 +8389,7 @@ impl OxideGitApp {
             self.show_error("Sign in to GitHub first to re-run failed Actions jobs.".to_string());
             return;
         };
-        self.run_write_action(WriteAction::RerunFailedActions, "Re-running failed jobs...",
+        self.run_write_action(WriteAction::RerunFailedActions, "Re-running failed jobs…",
             move || {
                 github::rerun_failed_actions_jobs(&gh, &token, run_id)?;
                 Ok("Triggered re-run of failed jobs".to_string())
@@ -8385,7 +8414,7 @@ impl OxideGitApp {
     fn do_undo_last_commit(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
         self.busy = true;
-        self.busy_label = "Undoing commit...".to_string();
+        self.busy_label = "Undoing commit…".to_string();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(WorkerEvent::CommitUndone(git_ops::undo_last_commit_record(&repo)));
@@ -8396,7 +8425,7 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         let Some(undone) = self.redo_commit_stack.pop() else { return };
         let lbl = format!("Restored commit: {}", undone.summary);
-        self.run_write_action(WriteAction::RedoCommit, "Redoing commit...", move || {
+        self.run_write_action(WriteAction::RedoCommit, "Redoing commit…", move || {
             git_ops::redo_undone_commit(&repo, &undone).map(|_| lbl)
         }, true);
     }
@@ -8404,7 +8433,7 @@ impl OxideGitApp {
     fn do_stage_hunk(&mut self, patch: String, reverse: bool) {
         let Some(repo) = self.repo_path.clone() else { return };
         let lbl = if reverse { "Unstaged hunk" } else { "Staged hunk" };
-        self.run_write_action(if reverse { WriteAction::UnstageHunk } else { WriteAction::StageHunk }, if reverse { "Unstaging hunk..." } else { "Staging hunk..." },
+        self.run_write_action(if reverse { WriteAction::UnstageHunk } else { WriteAction::StageHunk }, if reverse { "Unstaging hunk…" } else { "Staging hunk…" },
             move || git_ops::stage_hunk_patch(&repo, &patch, reverse).map(|_| lbl.to_string()),
             false,
         );
@@ -8412,7 +8441,7 @@ impl OxideGitApp {
 
     fn do_discard_hunk(&mut self, patch: String) {
         let Some(repo) = self.repo_path.clone() else { return };
-        self.run_write_action(WriteAction::DiscardHunk, "Discarding hunk...", move || {
+        self.run_write_action(WriteAction::DiscardHunk, "Discarding hunk…", move || {
             git_ops::discard_hunk_patch(&repo, &patch).map(|_| "Discarded hunk".to_string())
         }, false);
     }
@@ -8425,10 +8454,10 @@ impl OxideGitApp {
         }
         let Some(repo) = self.repo_path.clone() else { return };
         if is_remote {
-            self.run_write_action(WriteAction::CheckoutBranch, "Switching branch...", move || git_ops::checkout_remote_branch(&repo, &branch).map(|l| format!("Switched to '{l}'")), false);
+            self.run_write_action(WriteAction::CheckoutBranch, "Switching branch…", move || git_ops::checkout_remote_branch(&repo, &branch).map(|l| format!("Switched to '{l}'")), false);
         } else {
             self.config.record_branch(&repo, &branch);
-            self.run_write_action(WriteAction::CheckoutBranch, "Switching branch...", move || git_ops::checkout_branch(&repo, &branch).map(|_| format!("Switched to '{branch}'")), false);
+            self.run_write_action(WriteAction::CheckoutBranch, "Switching branch…", move || git_ops::checkout_branch(&repo, &branch).map(|_| format!("Switched to '{branch}'")), false);
         }
     }
 
@@ -8438,7 +8467,7 @@ impl OxideGitApp {
         if name.is_empty() { return; }
         self.modal = None;
         self.new_branch_input.update(cx, |i, cx| i.clear(cx));
-        self.run_write_action(WriteAction::CreateBranch, "Creating branch...", move || git_ops::create_branch(&repo, &name).map(|_| format!("Created & switched to '{name}'")), false);
+        self.run_write_action(WriteAction::CreateBranch, "Creating branch…", move || git_ops::create_branch(&repo, &name).map(|_| format!("Created & switched to '{name}'")), false);
     }
 
     fn open_rename_branch_modal(&mut self, cx: &mut Context<Self>) {
@@ -8461,7 +8490,7 @@ impl OxideGitApp {
             return;
         }
         self.modal = None;
-        self.run_write_action(WriteAction::RenameBranch, "Renaming branch...",
+        self.run_write_action(WriteAction::RenameBranch, "Renaming branch…",
             move || git_ops::rename_branch(&repo, &old_name, &new_name).map(|_| format!("Renamed '{old_name}' → '{new_name}'")),
             false,
         );
@@ -8477,7 +8506,7 @@ impl OxideGitApp {
         } else {
             format!("Merged '{target}'")
         };
-        self.run_write_action(WriteAction::MergeBranch, "Merging branch...",
+        self.run_write_action(WriteAction::MergeBranch, "Merging branch…",
             move || git_ops::merge_branch(&repo, &target, no_ff, squash).map(|_| lbl),
             false,
         );
@@ -8486,7 +8515,7 @@ impl OxideGitApp {
     fn do_rebase_branch(&mut self, target: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         self.modal = None;
-        self.run_write_action(WriteAction::RebaseBranch, "Rebasing branch...",
+        self.run_write_action(WriteAction::RebaseBranch, "Rebasing branch…",
             move || git_ops::rebase_onto(&repo, &target).map(|_| format!("Rebased onto '{target}'")),
             false,
         );
@@ -8495,7 +8524,7 @@ impl OxideGitApp {
     fn do_stash_single_file(&mut self, path: String) {
         let Some(repo) = self.repo_path.clone() else { return };
         let msg = format!("Stash {path}");
-        self.run_write_action(WriteAction::StashSingleFile, "Stashing file...",
+        self.run_write_action(WriteAction::StashSingleFile, "Stashing file…",
             move || git_ops::stash_single_file(&repo, &path, &msg).map(|_| format!("Stashed {path}")),
             false,
         );
@@ -8504,13 +8533,13 @@ impl OxideGitApp {
     fn do_pull_rebase(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
         let (h, tok) = self.active_auth();
-        self.run_write_action(WriteAction::Pull, "Pulling (--rebase)...", move || git_ops::pull(&repo, true, h.as_deref(), tok.as_deref(), false).map(|_| "Pull (rebase) complete".to_string()), false);
+        self.run_write_action(WriteAction::Pull, "Pulling (--rebase)…", move || git_ops::pull(&repo, true, h.as_deref(), tok.as_deref(), false).map(|_| "Pull (rebase) complete".to_string()), false);
     }
 
     fn do_push_tags_all(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
         let (h, tok) = self.active_auth();
-        self.run_write_action(WriteAction::PushAllTags, "Pushing tags...", move || git_ops::push_tags(&repo, h.as_deref(), tok.as_deref(), false).map(|_| "Pushed all tags".to_string()), false);
+        self.run_write_action(WriteAction::PushAllTags, "Pushing tags…", move || git_ops::push_tags(&repo, h.as_deref(), tok.as_deref(), false).map(|_| "Pushed all tags".to_string()), false);
     }
 
     fn apply_commit_template(&mut self, prefix: &str, cx: &mut Context<Self>) {
@@ -8569,7 +8598,7 @@ impl OxideGitApp {
         let remote_name = self.remotes.first().map(|r| r.name.clone()).unwrap_or_else(|| "origin".to_string());
         let branch_name = self.status.branch.clone();
         let prev_behind = self.status.behind;
-        self.run_write_action(WriteAction::Fetch, "Fetching...", move || {
+        self.run_write_action(WriteAction::Fetch, "Fetching…", move || {
             git_ops::fetch_remote(&repo, h.as_deref(), tok.as_deref(), false)?;
             let new_behind = git_ops::fetch_snapshot(&repo).map(|s| s.status.behind).unwrap_or(prev_behind);
             let delta = new_behind.saturating_sub(prev_behind);
@@ -8589,13 +8618,13 @@ impl OxideGitApp {
     fn do_pull(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
         let (h, tok) = self.active_auth();
-        self.run_write_action(WriteAction::Pull, "Pulling...", move || git_ops::pull(&repo, false, h.as_deref(), tok.as_deref(), false).map(|_| "Pull complete".to_string()), false);
+        self.run_write_action(WriteAction::Pull, "Pulling…", move || git_ops::pull(&repo, false, h.as_deref(), tok.as_deref(), false).map(|_| "Pull complete".to_string()), false);
     }
 
     fn do_push(&mut self, force: bool) {
         let Some(repo) = self.repo_path.clone() else { return };
         let (h, tok) = self.active_auth();
-        self.run_write_action(WriteAction::Push, if force { "Force pushing..." } else { "Pushing..." }, move || {
+        self.run_write_action(WriteAction::Push, if force { "Force pushing…" } else { "Pushing…" }, move || {
             git_ops::push(&repo, force, h.as_deref(), tok.as_deref(), false).map(|_| if force { "Force push complete".to_string() } else { "Push complete".to_string() })
         }, false);
     }
@@ -8604,7 +8633,7 @@ impl OxideGitApp {
         let Some(repo) = self.repo_path.clone() else { return };
         let branch = self.status.branch.clone();
         let (h, tok) = self.active_auth();
-        self.run_write_action(WriteAction::PublishBranch, "Publishing...", move || git_ops::publish_branch(&repo, &branch, h.as_deref(), tok.as_deref(), false).map(|_| format!("Published '{branch}'")), false);
+        self.run_write_action(WriteAction::PublishBranch, "Publishing…", move || git_ops::publish_branch(&repo, &branch, h.as_deref(), tok.as_deref(), false).map(|_| format!("Published '{branch}'")), false);
     }
 
     fn do_clone(&mut self, cx: &mut Context<Self>) {
@@ -8623,13 +8652,13 @@ impl OxideGitApp {
         self.modal = None;
         self.busy = true;
         self.busy_label = if depth.is_some() {
-            "Shallow cloning...".to_string()
+            "Shallow cloning…".to_string()
         } else if sparse {
-            "Sparse cloning...".to_string()
+            "Sparse cloning…".to_string()
         } else if partial {
-            "Partial cloning...".to_string()
+            "Partial cloning…".to_string()
         } else {
-            "Cloning...".to_string()
+            "Cloning…".to_string()
         };
         let tx = self.tx.clone();
         std::thread::spawn(move || match git_ops::clone_repo_opts_full(&url, std::path::Path::new(&parent), &folder, depth, partial, sparse, host.as_deref(), tok.as_deref()) {
@@ -8652,7 +8681,7 @@ impl OxideGitApp {
         let readme = self.new_repo_readme;
         self.modal = None;
         self.busy = true;
-        self.busy_label = "Initializing...".to_string();
+        self.busy_label = "Initializing…".to_string();
         let tx = self.tx.clone();
         std::thread::spawn(move || match git_ops::init_repo_with_options(std::path::Path::new(&dir), gi, readme) {
             Ok(p) => {
@@ -8676,7 +8705,7 @@ impl OxideGitApp {
 
     fn do_gcm_browser_login(&mut self, host: String, bind_repo: bool, retry_fetch: bool) {
         self.busy = true;
-        self.busy_label = format!("Signing in to {host}...");
+        self.busy_label = format!("Signing in to {host}…");
         let tx = self.tx.clone();
         let clean = github::normalize_host(&host);
         let h = if clean.is_empty() { "github.com".to_string() } else { clean };
@@ -8848,7 +8877,7 @@ impl OxideGitApp {
     fn do_quick_stash(&mut self) {
         let Some(repo) = self.repo_path.clone() else { return };
         let msg = format!("WIP on {}", self.status.branch);
-        self.run_write_action(WriteAction::StashPush, "Stashing changes...",
+        self.run_write_action(WriteAction::StashPush, "Stashing changes…",
             move || git_ops::stash_push_opts(&repo, &msg, true, false, false).map(|_| "Stashed working changes".to_string()),
             false,
         );
@@ -9054,18 +9083,18 @@ impl OxideGitApp {
             ("Git: Pull with Rebase", "Sync", PaletteAction::PullRebase),
             ("Git: Push", "Sync", PaletteAction::Push),
             ("Git: Push All Tags", "Tags", PaletteAction::PushTags),
-            ("Git: Force Push (--force-with-lease)...", "Confirm", PaletteAction::ForcePush),
+            ("Git: Force Push (--force-with-lease)…", "Confirm", PaletteAction::ForcePush),
             ("Git: Refresh Repository", "F5", PaletteAction::Refresh),
             ("Commit: Commit and Push", "Ctrl+Enter", PaletteAction::CommitAndPush),
             ("Commit: Prefill Summary from Branch Name", "Commit", PaletteAction::PrefillFromBranch),
             ("Diff: Toggle Unified / Split View", "View", PaletteAction::ToggleSplit),
-            ("Branch: Create New Branch...", "Branch", PaletteAction::NewBranch),
-            ("Branch: Rename Current Branch...", "Branch", PaletteAction::RenameBranch),
-            ("Branch: Merge Branch into Current...", "Branch", PaletteAction::MergeBranch),
-            ("Branch: Rebase Current Branch...", "Branch", PaletteAction::RebaseBranch),
-            ("Repo: Open Local Repository...", "Ctrl+O", PaletteAction::OpenRepo),
-            ("Repo: Clone Repository...", "GitHub", PaletteAction::CloneRepo),
-            ("Repo: New Repository...", "Init", PaletteAction::NewRepo),
+            ("Branch: Create New Branch…", "Branch", PaletteAction::NewBranch),
+            ("Branch: Rename Current Branch…", "Branch", PaletteAction::RenameBranch),
+            ("Branch: Merge Branch into Current…", "Branch", PaletteAction::MergeBranch),
+            ("Branch: Rebase Current Branch…", "Branch", PaletteAction::RebaseBranch),
+            ("Repo: Open Local Repository…", "Ctrl+O", PaletteAction::OpenRepo),
+            ("Repo: Clone Repository…", "GitHub", PaletteAction::CloneRepo),
+            ("Repo: New Repository…", "Init", PaletteAction::NewRepo),
             ("Accounts: Manage Accounts & Sign-In", "Auth", PaletteAction::OpenAccounts),
             ("Tools: Manage Tags…", "Tags", PaletteAction::OpenTags),
             ("Tools: Manage Worktrees…", "Worktrees", PaletteAction::OpenWorktrees),
@@ -9575,7 +9604,7 @@ impl OxideGitApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_repo(p_open.clone(), cx);
                         cx.notify();
@@ -9606,7 +9635,7 @@ impl OxideGitApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_click(cx.listener(|this, _, _, cx| this.pick_folder_for("open", cx)))
                     .child(icon("icons/plus.svg", 11.0, p.text_muted)),
             )
@@ -9736,7 +9765,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("icons/branch.svg", 12.0, 0xffffff)),
+                            .child(icon("icons/branch.svg", 12.0, p.text_on_accent)),
                     )
                     // Repo picker
                     .child(
@@ -9752,7 +9781,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .gap(px(5.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                                 this.set_hover_tooltip(TooltipId::RepoPicker, String::new(), false, *hov, cx);
                             }))
@@ -9779,7 +9808,7 @@ impl OxideGitApp {
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                                     this.set_hover_tooltip(TooltipId::BranchPicker, String::new(), false, *hov, cx);
                                 }))
@@ -9809,7 +9838,7 @@ impl OxideGitApp {
                                 .bg(rgb(if active { p.accent_bg } else { p.bg_canvas }))
                                 .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                 .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .flex().items_center().overflow_hidden().cursor_pointer()
+                                .flex().items_center().overflow_hidden().cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_repo(rp.clone(), cx);
                                     cx.notify();
@@ -9824,7 +9853,7 @@ impl OxideGitApp {
                                     .bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                     .flex().items_center().flex_shrink_0()
-                                    .text_size(px(10.0)).text_color(rgb(p.text_muted)).cursor_pointer()
+                                    .text_size(px(10.0)).text_color(rgb(p.text_muted)).cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.popover = if this.popover == ActivePopover::Repo { ActivePopover::None } else { ActivePopover::Repo };
                                         cx.notify();
@@ -9867,7 +9896,7 @@ impl OxideGitApp {
                                 .items_center()
                                 .justify_between()
                                 .gap(px(6.0))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.open_command_palette(window, cx);
@@ -9923,7 +9952,7 @@ impl OxideGitApp {
                                 .gap(px(4.0))
                                 .text_size(px(FONT_XS))
                                 .text_color(rgb(if self.popover == ActivePopover::Ai { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.popover = if this.popover == ActivePopover::Ai { ActivePopover::None } else { ActivePopover::Ai };
                                     cx.notify();
@@ -9951,7 +9980,7 @@ impl OxideGitApp {
                                 .gap(px(3.0))
                                 .text_size(px(FONT_XS))
                                 .text_color(rgb(if self.popover == ActivePopover::Tools { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                                     this.set_hover_tooltip(TooltipId::ToolsMenu, String::new(), false, *hov, cx);
                                 }))
@@ -9997,7 +10026,7 @@ impl OxideGitApp {
                                             .justify_center()
                                             .text_size(px(8.5))
                                             .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(0xffffff))
+                                            .text_color(rgb(p.text_on_accent))
                                             .child(badge_txt),
                                     )
                                 }),
@@ -10017,7 +10046,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .gap(px(5.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                                 this.set_hover_tooltip(TooltipId::AccountPill, String::new(), false, *hov, cx);
                             }))
@@ -10037,7 +10066,7 @@ impl OxideGitApp {
                                     .justify_center()
                                     .text_size(px(9.0))
                                     .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0xffffff))
+                                    .text_color(rgb(p.text_on_accent))
                                     .child(acc_initials),
                             )
                             .when(show_acc_name, |d| d.child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(acc_handle))),
@@ -10077,7 +10106,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(|_, window, _| window.minimize_window())
                             .child(div().w(px(10.0)).h(px(1.2)).bg(rgb(p.text_sec))),
                     )
@@ -10092,7 +10121,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(|_, window, _| window.zoom_window())
                             .child(if is_max {
                                 icon("icons/restore.svg", 12.0, p.text_sec).into_any_element()
@@ -10111,12 +10140,12 @@ impl OxideGitApp {
                             .w(px(44.0))
                             .h_full()
                             .window_control_area(gpui::WindowControlArea::Close)
-                            .hover(|s| s.bg(rgb(0xe81123)))
-                            .active(|s| s.bg(rgb(0xc50f1f)))
+                            .hover(|s| s.bg(rgb(p.win_close_hover)))
+                            .active(|s| s.bg(rgb(p.win_close_active)))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(|_, window, _| window.remove_window())
                             .child(icon("icons/x.svg", 12.0, p.text_sec)),
                     ),
@@ -10171,7 +10200,7 @@ impl OxideGitApp {
                     .text_size(px(FONT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(fg))
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                         this.set_hover_tooltip(TooltipId::PrimaryAction, String::new(), false, *hov, cx);
                     }))
@@ -10219,7 +10248,7 @@ impl OxideGitApp {
                             .hover(|s| s.bg(rgb(p.bg_hover)))
                             .flex()
                             .items_center()
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.popover = if this.popover == ActivePopover::SyncMenu {
                                     ActivePopover::None
@@ -10369,7 +10398,7 @@ impl OxideGitApp {
                 .child(
                     div().flex().items_center().justify_between().px(px(6.0)).py(px(4.0)).border_b_1().border_color(rgb(p.border_subtle))
                         .child(
-                            div().id("tl_back").flex().items_center().gap(px(5.0)).cursor_pointer()
+                            div().id("tl_back").flex().items_center().gap(px(5.0)).cursor_default()
                                 .text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.accent))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.tools_active_cat = None;
@@ -10430,7 +10459,7 @@ impl OxideGitApp {
                     let cnt = crate::action_registry::actions_in_category(cat).len();
                     div().id(("tlcat", ix)).h(px(32.0)).px(px(8.0)).rounded(px(R_MD))
                         .hover(|s| s.bg(rgb(p.bg_hover)))
-                        .flex().items_center().justify_between().cursor_pointer()
+                        .flex().items_center().justify_between().cursor_default()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.tools_active_cat = Some(cat);
                             this.tools_pop_selected_ix = 0;
@@ -10545,7 +10574,7 @@ impl OxideGitApp {
                             .h(px(30.0))
                             .px(px(8.0))
                             .rounded(px(R_MD))
-                            .when(enabled, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                            .when(enabled, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_default())
                             .when(!enabled, |d| d.opacity(0.5))
                             .flex()
                             .items_center()
@@ -10583,7 +10612,7 @@ impl OxideGitApp {
                             .gap(px(7.0))
                             .text_size(px(FONT_XS))
                             .text_color(rgb(p.text_sec))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.popover = ActivePopover::None;
                                 this.settings_category = SettingsCategory::Ai;
@@ -10625,7 +10654,7 @@ impl OxideGitApp {
                     .text_size(px(FONT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(p.accent))
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if !this.busy {
                             this.do_publish();
@@ -10649,7 +10678,7 @@ impl OxideGitApp {
                         .gap(px(5.0))
                         .text_size(px(FONT_XS))
                         .text_color(rgb(p.text_sec))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.busy {
                                 this.do_fetch();
@@ -10666,7 +10695,7 @@ impl OxideGitApp {
                         .id("grp_pull")
                         .h_full()
                         .px(px(9.0))
-                        .bg(if behind > 0 { rgb(p.mod_bg) } else { rgba(0x00000000) })
+                        .bg(if behind > 0 { rgb(p.mod_bg) } else { rgba(TRANSPARENT) })
                         .hover(|s| s.bg(rgb(p.bg_hover)))
                         .flex()
                         .items_center()
@@ -10674,7 +10703,7 @@ impl OxideGitApp {
                         .text_size(px(FONT_XS))
                         .font_weight(if behind > 0 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                         .text_color(rgb(if behind > 0 { p.mod_fg } else { p.text_pri }))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.busy {
                                 this.do_pull();
@@ -10691,7 +10720,7 @@ impl OxideGitApp {
                         .id("grp_push")
                         .h_full()
                         .px(px(9.0))
-                        .bg(if ahead > 0 { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                        .bg(if ahead > 0 { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                         .hover(|s| s.bg(rgb(p.bg_hover)))
                         .flex()
                         .items_center()
@@ -10699,7 +10728,7 @@ impl OxideGitApp {
                         .text_size(px(FONT_XS))
                         .font_weight(if ahead > 0 { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                         .text_color(rgb(if ahead > 0 { p.accent } else { p.text_pri }))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if !this.busy {
                                 this.do_push(false);
@@ -10718,11 +10747,11 @@ impl OxideGitApp {
                     .id("grp_sync_menu")
                     .h_full()
                     .px(px(6.0))
-                    .bg(if self.popover == ActivePopover::SyncMenu { rgb(p.bg_hover) } else { rgba(0x00000000) })
+                    .bg(if self.popover == ActivePopover::SyncMenu { rgb(p.bg_hover) } else { rgba(TRANSPARENT) })
                     .hover(|s| s.bg(rgb(p.bg_hover)))
                     .flex()
                     .items_center()
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.popover = if this.popover == ActivePopover::SyncMenu {
                             ActivePopover::None
@@ -10787,7 +10816,7 @@ impl OxideGitApp {
                                 .items_center()
                                 .gap(px(4.0))
                                 .text_color(rgb(p.text_sec))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .hover(|s| s.text_color(rgb(p.accent)))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.popover = if this.popover == ActivePopover::Branch { ActivePopover::None } else { ActivePopover::Branch };
@@ -10812,7 +10841,7 @@ impl OxideGitApp {
                         d.child(
                             div()
                                 .id("sb_activity_btn")
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.open_notifications(true);
                                     cx.notify();
@@ -10835,7 +10864,7 @@ impl OxideGitApp {
                                 .font_family("Cascadia Mono")
                                 .text_size(px(10.0))
                                 .text_color(rgb(p.accent))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.config.ui_zoom = 1.0;
                                     this.config.diff_font_size = 12.5;
@@ -10857,7 +10886,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .gap(px(4.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_notifications(false);
                                 cx.notify();
@@ -10871,13 +10900,13 @@ impl OxideGitApp {
                             .px(px(6.0))
                             .py(px(1.5))
                             .rounded(px(R_SM))
-                            .bg(if self.show_timings { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                            .bg(if self.show_timings { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                             .hover(|s| s.bg(rgb(p.bg_hover)))
                             .text_color(rgb(if self.show_timings { p.accent } else { p.text_sec }))
                             .flex()
                             .items_center()
                             .gap(px(4.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_timings = !this.show_timings;
                                 cx.notify();
@@ -10976,7 +11005,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.artifacts_banner_dismissed = true;
                                 cx.notify();
@@ -11047,7 +11076,7 @@ impl OxideGitApp {
                                                     .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                                     .font_family("Cascadia Mono").text_size(px(10.0))
                                                     .text_color(rgb(if active { col } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.changes_status_filter = kind;
                                                         this.rebuild_file_items();
@@ -11073,7 +11102,7 @@ impl OxideGitApp {
                                                         .hover(|s| s.bg(rgb(p.bg_hover)))
                                                         .text_size(px(10.0))
                                                         .text_color(rgb(p.text_sec))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.config.changes_sort = this.config.changes_sort.next();
                                                             this.config.save();
@@ -11094,7 +11123,7 @@ impl OxideGitApp {
                                                         .hover(|s| s.bg(rgb(p.bg_hover)))
                                                         .text_size(px(10.0))
                                                         .text_color(rgb(if self.changes_tree_view { p.accent } else { p.text_sec }))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.changes_tree_view = !this.changes_tree_view;
                                                             this.config.changes_tree_view = this.changes_tree_view;
@@ -11116,7 +11145,7 @@ impl OxideGitApp {
                                                         .hover(|s| s.bg(rgb(p.bg_hover)))
                                                         .text_size(px(10.0))
                                                         .text_color(rgb(p.text_sec))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.do_quick_stash();
                                                             cx.notify();
@@ -11225,7 +11254,7 @@ impl OxideGitApp {
                                                 .rounded(px(R_SM))
                                                 .text_size(px(10.0))
                                                 .text_color(rgb(p.text_muted))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_hover(cx.listener(|this, hov: &bool, _, cx| {
                                                     this.set_hover_tooltip(TooltipId::SelectClear, String::new(), false, *hov, cx);
                                                 }))
@@ -11276,7 +11305,7 @@ impl OxideGitApp {
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.conflicts_collapsed = !this.conflicts_collapsed;
                                                         this.rebuild_file_items();
@@ -11339,7 +11368,7 @@ impl OxideGitApp {
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             if staged {
                                                                 this.staged_collapsed = !this.staged_collapsed;
@@ -11372,8 +11401,8 @@ impl OxideGitApp {
                                                                                 this.toggle_select_group(staged);
                                                                                 cx.notify();
                                                                             }))
-                                                                            .when(all_grp_sel, |c| c.child(icon("icons/check.svg", 9.0, 0xffffff)))
-                                                                            .when(part_grp_sel, |c| c.child(div().w(px(7.0)).h(px(1.5)).bg(rgb(0xffffff)))),
+                                                                            .when(all_grp_sel, |c| c.child(icon("icons/check.svg", 9.0, p.text_on_accent)))
+                                                                            .when(part_grp_sel, |c| c.child(div().w(px(7.0)).h(px(1.5)).bg(rgb(p.text_on_accent)))),
                                                                     )
                                                                 })
                                                                 .child(icon(
@@ -11441,7 +11470,7 @@ impl OxideGitApp {
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             if !this.changes_collapsed_dirs.remove(&key) {
                                                                 this.changes_collapsed_dirs.insert(key.clone());
@@ -11474,8 +11503,8 @@ impl OxideGitApp {
                                                                             this.toggle_select_folder(staged, &f_chk);
                                                                             cx.notify();
                                                                         }))
-                                                                        .when(all_f, |c| c.child(icon("icons/check.svg", 8.5, 0xffffff)))
-                                                                        .when(part_f, |c| c.child(div().w(px(6.0)).h(px(1.5)).bg(rgb(0xffffff)))),
+                                                                        .when(all_f, |c| c.child(icon("icons/check.svg", 8.5, p.text_on_accent)))
+                                                                        .when(part_f, |c| c.child(div().w(px(6.0)).h(px(1.5)).bg(rgb(p.text_on_accent)))),
                                                                 )
                                                                 .child(icon(
                                                                     if collapsed { "icons/chevron-right.svg" } else { "icons/chevron-down.svg" },
@@ -11539,7 +11568,7 @@ impl OxideGitApp {
                                                         .items_center()
                                                         .justify_between()
                                                         .gap(px(6.0))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                                                             if *hovering {
                                                                 this.hovered_file_key = Some(rk_hov.clone());
@@ -11641,53 +11670,18 @@ impl OxideGitApp {
                                                                         }),
                                                                 ),
                                                         )
-                                                        // ROW ACTIONS ONLY ON HOVER!
-                                                        .when(is_hovered, |d| {
-                                                            d.child(
-                                                                div()
-                                                                    .flex()
-                                                                    .items_center()
-                                                                    .gap(px(2.0))
-                                                                    .flex_shrink_0()
-                                                                    .when(!entry.staged, |a| {
-                                                                        a.child(
-                                                                            div()
-                                                                                .id(("hstash", ix))
-                                                                                .w(px(20.0))
-                                                                                .h(px(20.0))
-                                                                                .rounded(px(R_SM))
-                                                                                .hover(|s| s.bg(rgb(p.bg_elevated)))
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                    cx.stop_propagation();
-                                                                                    this.do_stash_single_file(e_stash_path.clone());
-                                                                                    cx.notify();
-                                                                                }))
-                                                                                .child(icon("icons/archive.svg", 11.0, p.text_sec)),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .id(("hdsc", ix))
-                                                                                .w(px(20.0))
-                                                                                .h(px(20.0))
-                                                                                .rounded(px(R_SM))
-                                                                                .hover(|s| s.bg(rgb(p.del_bg)))
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                    cx.stop_propagation();
-                                                                                    this.modal = Some(Modal::ConfirmDiscard(e_dsc.clone()));
-                                                                                    cx.notify();
-                                                                                }))
-                                                                                .child(icon("icons/trash.svg", 12.0, p.del_fg)),
-                                                                        )
-                                                                    })
-                                                                    .child(
+                                                        // Keep row actions always reachable (quiet at rest, full emphasis on hover)
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .gap(px(2.0))
+                                                                .flex_shrink_0()
+                                                                .opacity(if is_hovered { 1.0 } else { 0.42 })
+                                                                .when(!entry.staged, |a| {
+                                                                    a.child(
                                                                         div()
-                                                                            .id(("hstg", ix))
+                                                                            .id(("hstash", ix))
                                                                             .w(px(20.0))
                                                                             .h(px(20.0))
                                                                             .rounded(px(R_SM))
@@ -11697,17 +11691,51 @@ impl OxideGitApp {
                                                                             .justify_center()
                                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                                 cx.stop_propagation();
-                                                                                this.do_stage_toggle(e_stg.clone());
+                                                                                this.do_stash_single_file(e_stash_path.clone());
                                                                                 cx.notify();
                                                                             }))
-                                                                            .child(icon(
-                                                                                if entry.staged { "icons/minus.svg" } else { "icons/plus.svg" },
-                                                                                12.0,
-                                                                                if entry.staged { p.del_fg } else { p.add_fg },
-                                                                            )),
-                                                                    ),
-                                                            )
-                                                        })
+                                                                            .child(icon("icons/archive.svg", 11.0, p.text_sec)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(("hdsc", ix))
+                                                                            .w(px(20.0))
+                                                                            .h(px(20.0))
+                                                                            .rounded(px(R_SM))
+                                                                            .hover(|s| s.bg(rgb(p.del_bg)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.modal = Some(Modal::ConfirmDiscard(e_dsc.clone()));
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(icon("icons/trash.svg", 12.0, p.del_fg)),
+                                                                    )
+                                                                })
+                                                                .child(
+                                                                    div()
+                                                                        .id(("hstg", ix))
+                                                                        .w(px(20.0))
+                                                                        .h(px(20.0))
+                                                                        .rounded(px(R_SM))
+                                                                        .hover(|s| s.bg(rgb(p.bg_elevated)))
+                                                                        .flex()
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                                            cx.stop_propagation();
+                                                                            this.do_stage_toggle(e_stg.clone());
+                                                                            cx.notify();
+                                                                        }))
+                                                                        .child(icon(
+                                                                            if entry.staged { "icons/minus.svg" } else { "icons/plus.svg" },
+                                                                            12.0,
+                                                                            if entry.staged { p.del_fg } else { p.add_fg },
+                                                                        )),
+                                                                ),
+                                                        )
                                                         .into_any_element()
                                                 }
                                             })
@@ -11818,7 +11846,7 @@ impl OxideGitApp {
                                                     .text_size(px(10.5))
                                                     .font_weight(if self.amend_mode { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                                     .text_color(rgb(if self.amend_mode { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| this.do_toggle_amend(cx)))
                                                     .when(self.amend_mode, |d| d.child(icon("icons/check.svg", 10.0, p.accent)))
                                                     .child("Amend"),
@@ -11835,7 +11863,7 @@ impl OxideGitApp {
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                                     .text_size(px(10.5))
                                                     .text_color(rgb(if self.show_templates_strip { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_templates_strip = !this.show_templates_strip;
                                                         if this.show_templates_strip {
@@ -11857,7 +11885,7 @@ impl OxideGitApp {
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                                     .text_size(px(10.5))
                                                     .text_color(rgb(if self.show_coauthors_strip { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_coauthors_strip = !this.show_coauthors_strip;
                                                         if this.show_coauthors_strip {
@@ -11880,7 +11908,7 @@ impl OxideGitApp {
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                                     .text_size(px(10.5))
                                                     .text_color(rgb(if self.show_recent_msgs_strip { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.show_recent_msgs_strip = !this.show_recent_msgs_strip;
                                                         if this.show_recent_msgs_strip {
@@ -11902,8 +11930,8 @@ impl OxideGitApp {
                                                     .border_color(rgb(p.accent))
                                                     .hover(|s| s.opacity(0.9))
                                                     .text_size(px(10.5))
-                                                    .text_color(rgb(if self.show_commit_ai_menu { 0xFFFFFF } else { p.accent }))
-                                                    .cursor_pointer()
+                                                    .text_color(rgb(if self.show_commit_ai_menu { p.text_on_accent } else { p.accent }))
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         if this.config.ai.is_enabled() {
                                                             this.show_commit_ai_menu = !this.show_commit_ai_menu;
@@ -11916,7 +11944,7 @@ impl OxideGitApp {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(4.0))
-                                                    .child(icon("icons/sparkles.svg", 10.0, if self.show_commit_ai_menu { 0xFFFFFF } else { p.accent }))
+                                                    .child(icon("icons/sparkles.svg", 10.0, if self.show_commit_ai_menu { p.text_on_accent } else { p.accent }))
                                                     .child(if self.ai_busy {
                                                         "Drafting…"
                                                     } else if self.config.ai.is_enabled() {
@@ -12027,7 +12055,7 @@ impl OxideGitApp {
                                                 div().id("tpl_from_br").px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
                                                     .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
                                                     .font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.accent))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| this.apply_commit_template(&pf, cx)))
                                                     .child("from branch"),
                                             )
@@ -12037,7 +12065,7 @@ impl OxideGitApp {
                                                 .bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
                                                 .hover(|s| s.bg(rgb(p.bg_hover)))
                                                 .font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.accent))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(move |this, _, _, cx| this.apply_commit_template(&val, cx)))
                                                 .child(lbl)
                                         })),
@@ -12057,7 +12085,7 @@ impl OxideGitApp {
                                                 .hover(|s| s.bg(rgb(p.bg_hover)))
                                                 .text_size(px(10.5)).text_color(rgb(p.text_pri))
                                                 .overflow_hidden().whitespace_nowrap().text_ellipsis()
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.commit_summary_input.update(cx, |i, cx| i.set_value(mv.clone(), cx));
                                                     this.show_recent_msgs_strip = false;
@@ -12079,7 +12107,7 @@ impl OxideGitApp {
                                                 let em = ca.email.clone();
                                                 div().id(("cac", ix)).px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
                                                     .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
-                                                    .text_size(px(10.0)).text_color(rgb(p.accent)).cursor_pointer()
+                                                    .text_size(px(10.0)).text_color(rgb(p.accent)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| this.append_coauthor(&nm, &em, cx)))
                                                     .child(format!("+ {}", ca.name))
                                             })))
@@ -12104,7 +12132,7 @@ impl OxideGitApp {
                                         .children(hits.into_iter().enumerate().map(|(ix, (bad, good))| {
                                             div().id(("typo", ix)).px(px(5.0)).py(px(1.0)).rounded(px(R_SM))
                                                 .bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
-                                                .text_size(px(10.0)).text_color(rgb(p.mod_fg)).cursor_pointer()
+                                                .text_size(px(10.0)).text_color(rgb(p.mod_fg)).cursor_default()
                                                 .on_click(cx.listener(move |this, _, _, cx| this.fix_summary_typo(bad, good, cx)))
                                                 .child(format!("{bad} → {good}"))
                                         })),
@@ -12208,7 +12236,7 @@ impl OxideGitApp {
                                                 .text_size(px(FONT_XS))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(p.accent))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if !this.busy {
                                                         this.do_redo_last_commit();
@@ -12234,7 +12262,7 @@ impl OxideGitApp {
                                             .gap(px(5.0))
                                             .text_size(px(FONT_XS))
                                             .text_color(rgb(p.text_sec))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.modal = Some(Modal::ConfirmUndoCommit);
                                                 cx.notify();
@@ -12299,7 +12327,7 @@ impl OxideGitApp {
                     .text_color(rgb(if active { p.text_pri } else { p.text_muted }))
                     .border_b_2()
                     .border_color(rgb(if active { p.accent } else { p.bg_panel }))
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.active_tab = tab;
                         if tab == ActiveTab::Stashes && this.selected_stash_ref.is_none() {
@@ -12394,7 +12422,7 @@ impl OxideGitApp {
                             d2.child(pill_badge("Cherry-pick resume", p.mod_fg, p.mod_bg))
                             .child(secondary_btn("op_cp_skip", "Skip", &p).h(px(24.0)).on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(repo) = this.repo_path.clone() {
-                                    this.run_write_action(WriteAction::ContinueOp, "Skipping cherry-pick commit...", move || {
+                                    this.run_write_action(WriteAction::ContinueOp, "Skipping cherry-pick commit…", move || {
                                         git_ops::cherry_pick_skip(&repo)?;
                                         Ok("Skipped conflicting cherry-pick commit".to_string())
                                     }, false);
@@ -12474,7 +12502,7 @@ impl OxideGitApp {
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(move |e, w, cx| cb(e, w, cx))
                 .when(selected, |d| d.child(icon("icons/check.svg", 11.0, tint_fg)))
                 .when(!selected && recommended, |d| d.child(icon("icons/sparkles.svg", 10.5, p.mod_fg)))
@@ -12542,7 +12570,7 @@ impl OxideGitApp {
                                     .gap(px(4.0))
                                     .text_size(px(FONT_XS))
                                     .text_color(rgb(if show_base { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.conflict_show_base = !this.conflict_show_base;
                                         cx.notify();
@@ -12559,7 +12587,7 @@ impl OxideGitApp {
                                     .bg(rgb(p.bg_elevated))
                                     .border_1()
                                     .border_color(rgb(if can_undo { p.border } else { p.border_subtle }))
-                                    .when(can_undo, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                                    .when(can_undo, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_default())
                                     .when(!can_undo, |d| d.opacity(0.45))
                                     .flex()
                                     .items_center()
@@ -12847,7 +12875,7 @@ impl OxideGitApp {
                                                 .id("cf_prev")
                                                 .h(px(24.0)).px(px(7.0)).rounded(px(R_SM))
                                                 .bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
-                                                .when(can_prev, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                                                .when(can_prev, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_default())
                                                 .when(!can_prev, |d| d.opacity(0.4))
                                                 .flex().items_center().gap(px(3.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri))
                                                 .on_click(cx.listener(|this, _, _, cx| this.conflict_nav(-1, cx)))
@@ -12866,7 +12894,7 @@ impl OxideGitApp {
                                                 .id("cf_next")
                                                 .h(px(24.0)).px(px(7.0)).rounded(px(R_SM))
                                                 .bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
-                                                .when(can_next, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                                                .when(can_next, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_default())
                                                 .when(!can_next, |d| d.opacity(0.4))
                                                 .flex().items_center().gap(px(3.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri))
                                                 .on_click(cx.listener(|this, _, _, cx| this.conflict_nav(1, cx)))
@@ -12991,7 +13019,7 @@ impl OxideGitApp {
                                                                                             .id("cf_ai_not_helpful")
                                                                                             .text_size(px(10.0))
                                                                                             .text_color(rgb(p.text_muted))
-                                                                                            .cursor_pointer()
+                                                                                            .cursor_default()
                                                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                                                 this.ai_not_helpful_count += 1;
                                                                                                 this.conflict_ai_explanation = None;
@@ -13005,7 +13033,7 @@ impl OxideGitApp {
                                                                                             .id("cf_ai_dismiss")
                                                                                             .text_size(px(10.0))
                                                                                             .text_color(rgb(p.text_muted))
-                                                                                            .cursor_pointer()
+                                                                                            .cursor_default()
                                                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                                                 this.conflict_ai_explanation = None;
                                                                                                 cx.notify();
@@ -13118,7 +13146,7 @@ impl OxideGitApp {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(5.0))
-                                                                    .cursor_pointer()
+                                                                    .cursor_default()
                                                                     .text_size(px(FONT_XS))
                                                                     .font_weight(FontWeight::SEMIBOLD)
                                                                     .text_color(rgb(p.mod_fg))
@@ -13143,7 +13171,7 @@ impl OxideGitApp {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(4.0))
-                                                                    .cursor_pointer()
+                                                                    .cursor_default()
                                                                     .text_size(px(FONT_XS))
                                                                     .text_color(rgb(p.text_pri))
                                                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -13165,7 +13193,7 @@ impl OxideGitApp {
                                                                     .flex()
                                                                     .items_center()
                                                                     .gap(px(4.0))
-                                                                    .cursor_pointer()
+                                                                    .cursor_default()
                                                                     .text_size(px(FONT_XS))
                                                                     .font_weight(FontWeight::MEDIUM)
                                                                     .text_color(rgb(p.accent))
@@ -13231,7 +13259,7 @@ impl OxideGitApp {
                                                             .hover(|s| s.bg(rgb(p.bg_hover)))
                                                             .flex()
                                                             .items_center()
-                                                            .cursor_pointer()
+                                                            .cursor_default()
                                                             .text_size(px(FONT_XS))
                                                             .font_weight(FontWeight::MEDIUM)
                                                             .text_color(rgb(p.add_fg))
@@ -13487,7 +13515,7 @@ impl OxideGitApp {
                                         div().id("diff_preview_btn").px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
                                             .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
                                             .text_size(px(10.0)).text_color(rgb(p.accent))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.modal = Some(Modal::FilePreview { rel_path: rp.clone(), content: txt.clone() });
                                                 cx.notify();
@@ -13534,7 +13562,7 @@ impl OxideGitApp {
                                             .gap(px(4.0))
                                             .text_size(px(10.5))
                                             .text_color(rgb(p.accent))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.do_ai_explain_selected_diff(cx);
                                             }))
@@ -13556,7 +13584,7 @@ impl OxideGitApp {
                                             .gap(px(4.0))
                                             .text_size(px(10.5))
                                             .text_color(rgb(p.text_pri))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.open_ai_ask_modal(cx);
                                             }))
@@ -13580,7 +13608,7 @@ impl OxideGitApp {
                                     .font_family("Cascadia Mono")
                                     .text_size(px(10.5))
                                     .text_color(rgb(if self.ignore_whitespace { p.accent } else { p.text_muted }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ignore_whitespace = !this.ignore_whitespace;
                                         if let Some(sel) = this.selected_file.clone() {
@@ -13605,7 +13633,7 @@ impl OxideGitApp {
                                     .font_family("Cascadia Mono")
                                     .text_size(px(11.0))
                                     .text_color(rgb(if self.show_whitespace { p.accent } else { p.text_muted }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_whitespace = !this.show_whitespace;
                                         this.config.diff_show_whitespace = this.show_whitespace;
@@ -13628,7 +13656,7 @@ impl OxideGitApp {
                                     .items_center()
                                     .text_size(px(10.5))
                                     .text_color(rgb(if self.diff_word_wrap { p.accent } else { p.text_muted }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.diff_word_wrap = !this.diff_word_wrap;
                                         this.config.diff_word_wrap = this.diff_word_wrap;
@@ -13643,10 +13671,10 @@ impl OxideGitApp {
                                     .children([(3u32, "3"), (10, "10"), (9999, "All")].into_iter().map(|(c, lbl)| {
                                         let active = self.diff_context_lines == c;
                                         div().id(("dctx", c as usize)).px(px(5.0)).py(px(1.0)).rounded(px(3.0))
-                                            .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                            .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                             .font_family("Cascadia Mono").text_size(px(10.0))
                                             .text_color(rgb(if active { p.accent } else { p.text_muted }))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.diff_context_lines = c;
                                                 if let Some(sel) = this.selected_file.clone() {
@@ -13781,7 +13809,7 @@ impl OxideGitApp {
             .child(match self.current_diff.as_ref() {
                 None => render_diff_empty_state(
                     "icons/clock.svg",
-                    "Loading diff...",
+                    "Loading diff…",
                     "Computing syntax-highlighted changes",
                     p.text_muted,
                     &p,
@@ -14050,7 +14078,7 @@ impl OxideGitApp {
                                                         .text_size(px(10.0))
                                                         .font_family("Cascadia Mono")
                                                         .text_color(rgb(if is_staged { p.mod_fg } else { p.text_muted }))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.do_stage_single_line(li, is_staged);
                                                             cx.notify();
@@ -14144,7 +14172,11 @@ impl OxideGitApp {
         let p = self.palette;
         let Some(ref repo_path) = self.repo_path else {
             return div()
+                .id("dashboard_welcome")
                 .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(24.0))
                 .bg(rgb(p.bg_canvas))
                 .flex()
                 .flex_col()
@@ -14205,7 +14237,7 @@ impl OxideGitApp {
                                 .bg(rgb(p.add_bg))
                                 .text_size(px(FONT_XS))
                                 .text_color(rgb(p.add_fg))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.modal = Some(Modal::Accounts);
                                     cx.notify();
@@ -14223,6 +14255,15 @@ impl OxideGitApp {
                                 .into_any_element()
                         })
                 })
+                .when(self.config.recent_repos.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .pt(px(SPACE_2))
+                            .text_size(px(FONT_XS))
+                            .text_color(rgb(p.text_muted))
+                            .child("Recent repositories will appear here after you open one."),
+                    )
+                })
                 .when(!self.config.recent_repos.is_empty(), |d| {
                     let recents: Vec<String> = self.config.recent_repos.iter().take(6).cloned().collect();
                     d.child(
@@ -14232,7 +14273,7 @@ impl OxideGitApp {
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
-                            .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("RECENT REPOSITORIES"))
+                            .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_muted)).child("Recent repositories"))
                             .children(recents.into_iter().enumerate().map(|(ri, rp)| {
                                 let name = self.config.repo_display_name(std::path::Path::new(&rp));
                                 let pinned = self.config.pinned_repos.contains(&rp);
@@ -14250,7 +14291,7 @@ impl OxideGitApp {
                                     .items_center()
                                     .justify_between()
                                     .gap(px(8.0))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_repo(PathBuf::from(&rp_open), cx);
                                         cx.notify();
@@ -14512,13 +14553,13 @@ impl OxideGitApp {
                     .id(("bt_loc", ix))
                     .h(px(30.0))
                     .px(px(SPACE_3))
-                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                     .hover(|s| if is_sel { s } else { s.bg(rgb(p.bg_hover)) })
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(6.0))
-                    .cursor_pointer()
+                    .cursor_default()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_branch_name = Some(b_click.clone());
                         this.request_preflight(b_click.clone());
@@ -14554,12 +14595,12 @@ impl OxideGitApp {
                         .id(("bt_rem", ix))
                         .h(px(28.0))
                         .px(px(SPACE_3))
-                        .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                        .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                         .hover(|s| if is_sel { s } else { s.bg(rgb(p.bg_hover)) })
                         .flex()
                         .items_center()
                         .gap(px(6.0))
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.selected_branch_name = Some(b_click.clone());
                             cx.notify();
@@ -14742,7 +14783,7 @@ impl OxideGitApp {
                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
                 .flex()
                 .items_center()
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(move |e, w, cx| cb(e, w, cx))
                 .child(label)
         };
@@ -14873,7 +14914,7 @@ impl OxideGitApp {
                                         let joined = self.selected_stash_refs.iter().cloned().collect::<Vec<_>>().join("\n");
                                         d.child(pill_badge(format!("{sc} sel"), p.accent, p.accent_bg))
                                             .child(
-                                                div().id("st_sel_cp").text_size(px(10.0)).text_color(rgb(p.accent)).cursor_pointer()
+                                                div().id("st_sel_cp").text_size(px(10.0)).text_color(rgb(p.accent)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(joined.clone()));
                                                         this.set_toast(format!("Copied {sc} stash ref(s)"), false);
@@ -14883,7 +14924,7 @@ impl OxideGitApp {
                                             )
                                             .child({
                                                 let refs_drop: Vec<String> = self.selected_stash_refs.iter().cloned().collect();
-                                                div().id("st_sel_drp").text_size(px(10.0)).text_color(rgb(p.del_fg)).cursor_pointer()
+                                                div().id("st_sel_drp").text_size(px(10.0)).text_color(rgb(p.del_fg)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if let Some(repo) = this.repo_path.clone() {
                                                             let mut sorted = refs_drop.clone();
@@ -14892,7 +14933,7 @@ impl OxideGitApp {
                                                                 idx(b).cmp(&idx(a))
                                                             });
                                                             this.selected_stash_refs.clear();
-                                                            this.run_write_action(WriteAction::StashDrop, "Dropping selected stashes...", move || {
+                                                            this.run_write_action(WriteAction::StashDrop, "Dropping selected stashes…", move || {
                                                                 let n = sorted.len();
                                                                 for r in &sorted {
                                                                     git_ops::run_git(&repo, &["stash", "drop", r])?;
@@ -14905,7 +14946,7 @@ impl OxideGitApp {
                                                     .child("Drop")
                                             })
                                             .child(
-                                                div().id("st_sel_clr").text_size(px(10.0)).text_color(rgb(p.text_muted)).cursor_pointer()
+                                                div().id("st_sel_clr").text_size(px(10.0)).text_color(rgb(p.text_muted)).cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| { this.selected_stash_refs.clear(); cx.notify(); }))
                                                     .child("×"),
                                             )
@@ -14917,7 +14958,7 @@ impl OxideGitApp {
                                         .id("btn_stash_clear_all")
                                         .text_size(px(FONT_XS))
                                         .text_color(rgb(p.del_fg))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .hover(|s| s.opacity(0.8))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.modal = Some(Modal::ConfirmStashClearAll);
@@ -14971,7 +15012,7 @@ impl OxideGitApp {
                                         .justify_center()
                                         .gap(px(4.0))
                                         .overflow_hidden()
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
                                             if *hov {
                                                 this.hovered_stash_ref = Some(r_hov.clone());
@@ -14994,7 +15035,7 @@ impl OxideGitApp {
                                                 .child({
                                                     let st_chk_ref = st.reference.clone();
                                                     let st_checked = this.selected_stash_refs.contains(&st.reference);
-                                                    div().id(("stchk", ix)).w(px(12.0)).h(px(12.0)).rounded(px(3.0)).flex_shrink_0().cursor_pointer()
+                                                    div().id(("stchk", ix)).w(px(12.0)).h(px(12.0)).rounded(px(3.0)).flex_shrink_0().cursor_default()
                                                         .bg(rgb(if st_checked { p.accent } else { p.bg_input }))
                                                         .border_1().border_color(rgb(if st_checked { p.accent } else { p.border }))
                                                         .flex().items_center().justify_center()
@@ -15005,7 +15046,7 @@ impl OxideGitApp {
                                                             }
                                                             cx.notify();
                                                         }))
-                                                        .when(st_checked, |d| d.child(icon("icons/check.svg", 8.0, 0xffffff)))
+                                                        .when(st_checked, |d| d.child(icon("icons/check.svg", 8.0, p.text_on_accent)))
                                                 })
                                                 .child(
                                                     div()
@@ -15045,64 +15086,63 @@ impl OxideGitApp {
                                                         .text_color(rgb(p.text_muted))
                                                         .child(st.relative_date),
                                                 )
-                                                .when(is_hov, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap(px(4.0))
-                                                            .child(
-                                                                div()
-                                                                    .id(("st_qa", ix))
-                                                                    .px(px(5.0))
-                                                                    .py(px(1.0))
-                                                                    .rounded(px(R_SM))
-                                                                    .bg(rgb(p.bg_elevated))
-                                                                    .hover(|s| s.bg(rgb(p.accent_bg)))
-                                                                    .text_size(px(10.0))
-                                                                    .text_color(rgb(p.accent))
-                                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                        this.do_stash_apply(r_app.clone(), false);
-                                                                        cx.notify();
-                                                                    }))
-                                                                    .child("Apply"),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .id(("st_qp", ix))
-                                                                    .px(px(5.0))
-                                                                    .py(px(1.0))
-                                                                    .rounded(px(R_SM))
-                                                                    .bg(rgb(p.bg_elevated))
-                                                                    .hover(|s| s.bg(rgb(p.add_bg)))
-                                                                    .text_size(px(10.0))
-                                                                    .text_color(rgb(p.add_fg))
-                                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                        this.do_stash_apply(r_pop.clone(), true);
-                                                                        cx.notify();
-                                                                    }))
-                                                                    .child("Pop"),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .id(("st_qd", ix))
-                                                                    .p(px(2.0))
-                                                                    .rounded(px(R_SM))
-                                                                    .hover(|s| s.bg(rgb(p.del_bg)))
-                                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                                        cx.stop_propagation();
-                                                                        this.modal = Some(Modal::ConfirmStashDrop {
-                                                                            reference: r_drp.clone(),
-                                                                            message: m_drp.clone(),
-                                                                        });
-                                                                        cx.notify();
-                                                                    }))
-                                                                    .child(icon("icons/trash.svg", 11.0, p.del_fg)),
-                                                            ),
-                                                    )
-                                                }),
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap(px(4.0))
+                                                        .opacity(if is_hov { 1.0 } else { 0.45 })
+                                                        .child(
+                                                            div()
+                                                                .id(("st_qa", ix))
+                                                                .px(px(5.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(R_SM))
+                                                                .bg(rgb(p.bg_elevated))
+                                                                .hover(|s| s.bg(rgb(p.accent_bg)))
+                                                                .text_size(px(10.0))
+                                                                .text_color(rgb(p.accent))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.do_stash_apply(r_app.clone(), false);
+                                                                    cx.notify();
+                                                                }))
+                                                                .child("Apply"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(("st_qp", ix))
+                                                                .px(px(5.0))
+                                                                .py(px(1.0))
+                                                                .rounded(px(R_SM))
+                                                                .bg(rgb(p.bg_elevated))
+                                                                .hover(|s| s.bg(rgb(p.add_bg)))
+                                                                .text_size(px(10.0))
+                                                                .text_color(rgb(p.add_fg))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.do_stash_apply(r_pop.clone(), true);
+                                                                    cx.notify();
+                                                                }))
+                                                                .child("Pop"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id(("st_qd", ix))
+                                                                .p(px(2.0))
+                                                                .rounded(px(R_SM))
+                                                                .hover(|s| s.bg(rgb(p.del_bg)))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    cx.stop_propagation();
+                                                                    this.modal = Some(Modal::ConfirmStashDrop {
+                                                                        reference: r_drp.clone(),
+                                                                        message: m_drp.clone(),
+                                                                    });
+                                                                    cx.notify();
+                                                                }))
+                                                                .child(icon("icons/trash.svg", 11.0, p.del_fg)),
+                                                        ),
+                                                ),
                                         )
                                 }).collect()
                             }),
@@ -15238,7 +15278,7 @@ impl OxideGitApp {
                                     })),
                             )
                             .child(
-                                secondary_btn("st_btn_apply", "Apply", &p)
+                                secondary_btn("st_btn_apply", "Apply stash", &p)
                                     .h(px(26.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if !this.busy {
@@ -15352,7 +15392,7 @@ impl OxideGitApp {
                                         .items_center()
                                         .justify_between()
                                         .gap(px(8.0))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
                                             if *hov {
                                                 this.hovered_stash_file = Some(p_hov.clone());
@@ -15384,27 +15424,26 @@ impl OxideGitApp {
                                                 .items_center()
                                                 .gap(px(8.0))
                                                 .flex_shrink_0()
-                                                .when(is_hov, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .id(("st_rst", ix))
-                                                            .px(px(6.0))
-                                                            .py(px(1.5))
-                                                            .rounded(px(R_SM))
-                                                            .bg(rgb(p.bg_elevated))
-                                                            .border_1()
-                                                            .border_color(rgb(p.border))
-                                                            .hover(|s| s.bg(rgb(p.accent_bg)).border_color(rgb(p.accent)))
-                                                            .text_size(px(10.0))
-                                                            .text_color(rgb(p.accent))
-                                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                                cx.stop_propagation();
-                                                                this.do_restore_stash_file(r_rst.clone(), p_rst.clone());
-                                                                cx.notify();
-                                                            }))
-                                                            .child("Restore file"),
-                                                    )
-                                                })
+                                                .child(
+                                                    div()
+                                                        .id(("st_rst", ix))
+                                                        .px(px(6.0))
+                                                        .py(px(1.5))
+                                                        .rounded(px(R_SM))
+                                                        .bg(rgb(p.bg_elevated))
+                                                        .border_1()
+                                                        .border_color(rgb(p.border))
+                                                        .opacity(if is_hov { 1.0 } else { 0.45 })
+                                                        .hover(|s| s.bg(rgb(p.accent_bg)).border_color(rgb(p.accent)).opacity(1.0))
+                                                        .text_size(px(10.0))
+                                                        .text_color(rgb(p.accent))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.do_restore_stash_file(r_rst.clone(), p_rst.clone());
+                                                            cx.notify();
+                                                        }))
+                                                        .child("Restore file"),
+                                                )
                                                 .child(
                                                     div()
                                                         .flex()
@@ -15739,7 +15778,7 @@ impl OxideGitApp {
                                                                 .border_color(rgb(p.del_fg))
                                                                 .text_size(px(10.0))
                                                                 .text_color(rgb(p.del_fg))
-                                                                .cursor_pointer()
+                                                                .cursor_default()
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.history_cancel.store(true, Ordering::Relaxed);
                                                                     this.history_loading = false;
@@ -15764,7 +15803,7 @@ impl OxideGitApp {
                                                         .gap(px(3.0))
                                                         .text_size(px(10.0))
                                                         .text_color(rgb(p.accent))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.do_ai_history_filter(cx);
                                                         }))
@@ -15790,7 +15829,7 @@ impl OxideGitApp {
                                                     .border_color(rgb(if self.history_all_branches { p.accent } else { p.border_subtle }))
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(if self.history_all_branches { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.toggle_history_all_branches();
                                                         cx.notify();
@@ -15809,7 +15848,7 @@ impl OxideGitApp {
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(p.text_sec))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.open_default_compare();
                                                         cx.notify();
@@ -15828,7 +15867,7 @@ impl OxideGitApp {
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(p.text_sec))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.open_interactive_rebase_modal(5);
                                                         cx.notify();
@@ -15848,7 +15887,7 @@ impl OxideGitApp {
                                                     .font_family("Cascadia Mono")
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(p.text_sec))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         let head = this.status.head_oid.clone();
                                                         if !head.is_empty() {
@@ -15873,7 +15912,7 @@ impl OxideGitApp {
                                                     .font_family("Cascadia Mono")
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(p.accent))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.run_history_pickaxe();
                                                         cx.notify();
@@ -15892,7 +15931,7 @@ impl OxideGitApp {
                                                     .font_family("Cascadia Mono")
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(if self.history_max_age_days.is_some() { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.history_max_age_days = match this.history_max_age_days {
                                                             None => Some(7),
@@ -15921,7 +15960,7 @@ impl OxideGitApp {
                                                     .border_color(rgb(if self.history_mine_only { p.accent } else { p.border_subtle }))
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(if self.history_mine_only { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.history_mine_only = !this.history_mine_only;
                                                         this.apply_history_filter();
@@ -15940,7 +15979,7 @@ impl OxideGitApp {
                                                     .border_color(rgb(p.border_subtle))
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(p.text_sec))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.run_history_path_filter();
                                                         cx.notify();
@@ -15975,7 +16014,7 @@ impl OxideGitApp {
                                                                 .border_color(rgb(p.border_subtle))
                                                                 .text_size(px(10.0))
                                                                 .text_color(rgb(p.text_sec))
-                                                                .cursor_pointer()
+                                                                .cursor_default()
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     let txt = oxide_core::service::format_commit_range_summary(&sel_ordered);
                                                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt));
@@ -15996,7 +16035,7 @@ impl OxideGitApp {
                                                                     .border_color(rgb(p.border_subtle))
                                                                     .text_size(px(10.0))
                                                                     .text_color(rgb(p.accent))
-                                                                    .cursor_pointer()
+                                                                    .cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.modal = Some(Modal::BranchDiff { base: base.clone(), head: head.clone() });
                                                                         cx.notify();
@@ -16017,7 +16056,7 @@ impl OxideGitApp {
                                                                     .border_color(rgb(p.border_subtle))
                                                                     .text_size(px(10.0))
                                                                     .text_color(rgb(p.mod_fg))
-                                                                    .cursor_pointer()
+                                                                    .cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.modal = Some(Modal::SquashLastN { n: n_sq });
                                                                         cx.notify();
@@ -16030,7 +16069,7 @@ impl OxideGitApp {
                                                                 .id("hist_sel_clr")
                                                                 .text_size(px(10.0))
                                                                 .text_color(rgb(p.text_muted))
-                                                                .cursor_pointer()
+                                                                .cursor_default()
                                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                                     this.selected_history_shas.clear();
                                                                     cx.notify();
@@ -16054,7 +16093,7 @@ impl OxideGitApp {
                                                         .border_color(rgb(p.border_subtle))
                                                         .text_size(px(10.0))
                                                         .text_color(rgb(p.text_sec))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             let txt = oxide_core::service::format_commit_range_summary(&top5);
                                                             cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt));
@@ -16070,7 +16109,7 @@ impl OxideGitApp {
                                                         .id("hist_clear_filter")
                                                         .text_size(px(FONT_XS))
                                                         .text_color(rgb(p.accent))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.last_history_filter.clear();
                                                             this.history_mine_only = false;
@@ -16151,7 +16190,7 @@ impl OxideGitApp {
                                             .border_color(rgb(p.border_subtle))
                                             .flex()
                                             .items_center()
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                                 this.commit_ctx_menu = None;
                                                 if ev.click_count() >= 2 {
@@ -16178,7 +16217,7 @@ impl OxideGitApp {
                                                     .h_full()
                                                     .flex()
                                                     .items_center()
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
                                                         if !this.selected_history_shas.remove(&sha_tog) {
@@ -16197,7 +16236,7 @@ impl OxideGitApp {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .when(is_multi, |d| d.child(icon("icons/check.svg", 8.0, 0xffffff))),
+                                                            .when(is_multi, |d| d.child(icon("icons/check.svg", 8.0, p.text_on_accent))),
                                                     ),
                                             )
                                             // GRAPH LANE GUTTER (smooth vector canvas)
@@ -16294,7 +16333,7 @@ impl OxideGitApp {
                                                                     .justify_center()
                                                                     .text_size(px(8.5))
                                                                     .font_weight(FontWeight::BOLD)
-                                                                    .text_color(rgb(0xffffff))
+                                                                    .text_color(rgb(p.text_on_accent))
                                                                     .child(av_init),
                                                             )
                                                             .child(
@@ -16452,7 +16491,7 @@ impl OxideGitApp {
                                                 .flex()
                                                 .items_center()
                                                 .gap(px(5.0))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(full_hash_copy.clone()));
                                                     this.set_toast(format!("Copied {short_copy}"), false);
@@ -16477,11 +16516,11 @@ impl OxideGitApp {
                                             };
                                             let vh = det.hash.clone();
                                             d.child(
-                                                div().id("cd_verify_sig").cursor_pointer()
+                                                div().id("cd_verify_sig").cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if let Some(repo) = this.repo_path.clone() {
                                                             let h = vh.clone();
-                                                            this.run_write_action(WriteAction::OptimizeSpeed, "Verifying signature...", move || {
+                                                            this.run_write_action(WriteAction::OptimizeSpeed, "Verifying signature…", move || {
                                                                 let out = git_ops::verify_commit_signature_detail(&repo, &h)?;
                                                                 let first = out.lines().next().unwrap_or("Verified").trim().to_string();
                                                                 Ok(format!("Signature: {first}"))
@@ -16499,7 +16538,7 @@ impl OxideGitApp {
                                                 div().id("cd_cp_origin").px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
                                                     .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
                                                     .font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.accent))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.jump_to_commit(&jump_o, cx);
                                                     }))
@@ -16534,7 +16573,7 @@ impl OxideGitApp {
                                                             .h(px(24.0)).px(px(8.0)).rounded(px(R_MD))
                                                             .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
                                                             .flex().items_center().gap(px(4.0))
-                                                            .text_size(px(10.5)).text_color(rgb(p.accent)).cursor_pointer()
+                                                            .text_size(px(10.5)).text_color(rgb(p.accent)).cursor_default()
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.do_ai_explain_selected_commit(cx);
                                                             }))
@@ -16556,7 +16595,7 @@ impl OxideGitApp {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                                     let dummy = CommitRow {
                                                         hash: commit_hash_for_actions.clone(),
@@ -16603,7 +16642,7 @@ impl OxideGitApp {
                                                 .justify_center()
                                                 .text_size(px(9.5))
                                                 .font_weight(FontWeight::BOLD)
-                                                .text_color(rgb(0xffffff))
+                                                .text_color(rgb(p.text_on_accent))
                                                 .child(av_init),
                                         )
                                         .child(
@@ -16698,7 +16737,7 @@ impl OxideGitApp {
                                             .hover(|s| s.bg(rgb(p.accent_bg)).border_color(rgb(p.accent)))
                                             .font_family("Cascadia Mono")
                                             .text_color(rgb(p.accent))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.jump_to_commit(&jump_h, cx);
                                             }))
@@ -16734,7 +16773,7 @@ impl OxideGitApp {
                                                 .text_size(px(FONT_XS))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(rgb(p.accent))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.commit_body_expanded = !this.commit_body_expanded;
                                                     cx.notify();
@@ -16862,13 +16901,13 @@ impl OxideGitApp {
                                         .h_full()
                                         .px(px(6.0))
                                         .rounded(px(3.0))
-                                        .bg(if !self.commit_files_tree_mode { rgb(p.bg_elevated) } else { rgba(0x00000000) })
+                                        .bg(if !self.commit_files_tree_mode { rgb(p.bg_elevated) } else { rgba(TRANSPARENT) })
                                         .flex()
                                         .items_center()
                                         .gap(px(3.0))
                                         .text_size(px(10.5))
                                         .text_color(rgb(if !self.commit_files_tree_mode { p.text_pri } else { p.text_muted }))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if this.commit_files_tree_mode {
                                                 this.commit_files_tree_mode = false;
@@ -16885,13 +16924,13 @@ impl OxideGitApp {
                                         .h_full()
                                         .px(px(6.0))
                                         .rounded(px(3.0))
-                                        .bg(if self.commit_files_tree_mode { rgb(p.bg_elevated) } else { rgba(0x00000000) })
+                                        .bg(if self.commit_files_tree_mode { rgb(p.bg_elevated) } else { rgba(TRANSPARENT) })
                                         .flex()
                                         .items_center()
                                         .gap(px(3.0))
                                         .text_size(px(10.5))
                                         .text_color(rgb(if self.commit_files_tree_mode { p.text_pri } else { p.text_muted }))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if !this.commit_files_tree_mode {
                                                 this.commit_files_tree_mode = true;
@@ -17127,7 +17166,7 @@ impl OxideGitApp {
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(5.0))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if !this.commit_collapsed_dirs.remove(&fp_toggle) {
                                                             this.commit_collapsed_dirs.insert(fp_toggle.clone());
@@ -17189,7 +17228,7 @@ impl OxideGitApp {
                                                     .items_center()
                                                     .justify_between()
                                                     .gap(px(8.0))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                                                         if *hovering {
                                                             this.hovered_commit_file = Some(p_hov.clone());
@@ -17213,7 +17252,7 @@ impl OxideGitApp {
                                                             .overflow_hidden()
                                                             .whitespace_nowrap()
                                                             .child(
-                                                                div().id(("cfchk", ix)).w(px(11.0)).h(px(11.0)).rounded(px(2.5)).flex_shrink_0().cursor_pointer()
+                                                                div().id(("cfchk", ix)).w(px(11.0)).h(px(11.0)).rounded(px(2.5)).flex_shrink_0().cursor_default()
                                                                     .bg(rgb(if is_multi_cf { p.accent } else { p.bg_input }))
                                                                     .border_1().border_color(rgb(if is_multi_cf { p.accent } else { p.border }))
                                                                     .flex().items_center().justify_center()
@@ -17224,7 +17263,7 @@ impl OxideGitApp {
                                                                         }
                                                                         cx.notify();
                                                                     }))
-                                                                    .when(is_multi_cf, |d| d.child(icon("icons/check.svg", 7.5, 0xffffff))),
+                                                                    .when(is_multi_cf, |d| d.child(icon("icons/check.svg", 7.5, p.text_on_accent))),
                                                             )
                                                             .child(
                                                                 div()
@@ -17259,85 +17298,85 @@ impl OxideGitApp {
                                                             .items_center()
                                                             .gap(px(8.0))
                                                             .flex_shrink_0()
-                                                            .when(is_hov, |a| {
-                                                                a.child(
-                                                                    div()
-                                                                        .flex()
-                                                                        .items_center()
-                                                                        .gap(px(2.0))
-                                                                        .child(
-                                                                            div()
-                                                                                .id(("cf_hist", ix))
-                                                                                .w(px(20.0))
-                                                                                .h(px(20.0))
-                                                                                .rounded(px(R_SM))
-                                                                                .hover(|s| s.bg(rgb(p.bg_elevated)))
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                    cx.stop_propagation();
-                                                                                    this.open_file_history(p_hist.clone());
-                                                                                    cx.notify();
-                                                                                }))
-                                                                                .child(icon("icons/history.svg", 11.5, p.text_sec)),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .id(("cf_blame", ix))
-                                                                                .w(px(20.0))
-                                                                                .h(px(20.0))
-                                                                                .rounded(px(R_SM))
-                                                                                .hover(|s| s.bg(rgb(p.bg_elevated)))
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                    cx.stop_propagation();
-                                                                                    this.open_blame(p_blame.clone());
-                                                                                    cx.notify();
-                                                                                }))
-                                                                                .child(icon("icons/code.svg", 11.5, p.text_sec)),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .id(("cf_open", ix))
-                                                                                .w(px(20.0))
-                                                                                .h(px(20.0))
-                                                                                .rounded(px(R_SM))
-                                                                                .hover(|s| s.bg(rgb(p.bg_elevated)))
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                    cx.stop_propagation();
-                                                                                    this.open_commit_file_in_editor(&p_open);
-                                                                                    cx.notify();
-                                                                                }))
-                                                                                .child(icon("icons/external.svg", 11.5, p.text_sec)),
-                                                                        )
-                                                                        .child(
-                                                                            div()
-                                                                                .id(("cf_rst", ix))
-                                                                                .w(px(20.0))
-                                                                                .h(px(20.0))
-                                                                                .rounded(px(R_SM))
-                                                                                .hover(|s| s.bg(rgb(p.accent_bg)))
-                                                                                .flex()
-                                                                                .items_center()
-                                                                                .justify_center()
-                                                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                                                    cx.stop_propagation();
-                                                                                    this.modal = Some(Modal::ConfirmRestoreFile {
-                                                                                        hash: h_rst.clone(),
-                                                                                        path: p_rst.clone(),
-                                                                                    });
-                                                                                    cx.notify();
-                                                                                }))
-                                                                                .child(icon("icons/undo.svg", 11.0, p.accent)),
-                                                                        ),
-                                                                )
-                                                            })
+                                                            // Right: always-reachable actions (quiet at rest, full emphasis on hover) + +/- counts
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .gap(px(2.0))
+                                                                    .opacity(if is_hov { 1.0 } else { 0.42 })
+                                                                    .child(
+                                                                        div()
+                                                                            .id(("cf_hist", ix))
+                                                                            .w(px(20.0))
+                                                                            .h(px(20.0))
+                                                                            .rounded(px(R_SM))
+                                                                            .hover(|s| s.bg(rgb(p.bg_elevated)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.open_file_history(p_hist.clone());
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(icon("icons/history.svg", 11.5, p.text_sec)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(("cf_blame", ix))
+                                                                            .w(px(20.0))
+                                                                            .h(px(20.0))
+                                                                            .rounded(px(R_SM))
+                                                                            .hover(|s| s.bg(rgb(p.bg_elevated)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.open_blame(p_blame.clone());
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(icon("icons/code.svg", 11.5, p.text_sec)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(("cf_open", ix))
+                                                                            .w(px(20.0))
+                                                                            .h(px(20.0))
+                                                                            .rounded(px(R_SM))
+                                                                            .hover(|s| s.bg(rgb(p.bg_elevated)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.open_commit_file_in_editor(&p_open);
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(icon("icons/external.svg", 11.5, p.text_sec)),
+                                                                    )
+                                                                    .child(
+                                                                        div()
+                                                                            .id(("cf_rst", ix))
+                                                                            .w(px(20.0))
+                                                                            .h(px(20.0))
+                                                                            .rounded(px(R_SM))
+                                                                            .hover(|s| s.bg(rgb(p.accent_bg)))
+                                                                            .flex()
+                                                                            .items_center()
+                                                                            .justify_center()
+                                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                                cx.stop_propagation();
+                                                                                this.modal = Some(Modal::ConfirmRestoreFile {
+                                                                                    hash: h_rst.clone(),
+                                                                                    path: p_rst.clone(),
+                                                                                });
+                                                                                cx.notify();
+                                                                            }))
+                                                                            .child(icon("icons/undo.svg", 11.0, p.accent)),
+                                                                    ),
+                                                            )
                                                             .child(
                                                                 div()
                                                                     .flex()
@@ -17824,7 +17863,7 @@ impl OxideGitApp {
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(move |e, w, cx| cb(e, w, cx))
                 .child(icon(icon_path, 12.5, ic))
                 .child(div().text_size(px(FONT_XS)).text_color(rgb(fg)).child(label))
@@ -18245,7 +18284,7 @@ impl OxideGitApp {
                 .rounded(px(R_MD))
                 .when(!disabled, |d| {
                     d.hover(|s| s.bg(rgb(if danger { p.del_bg } else { p.bg_hover })))
-                        .cursor_pointer()
+                        .cursor_default()
                 })
                 .when(disabled, |d| d.opacity(0.48))
                 .flex()
@@ -18385,7 +18424,7 @@ impl OxideGitApp {
                     .child(menu_row(
                         "cm_checkout",
                         "icons/commit.svg",
-                        if is_detached_here { "Checkout commit (HEAD)" } else { "Checkout commit..." },
+                        if is_detached_here { "Checkout commit (HEAD)" } else { "Checkout commit…" },
                         "C",
                         is_head,
                         false,
@@ -18400,7 +18439,7 @@ impl OxideGitApp {
                             cx.notify();
                         }))),
                     ).on_hover(cx.listener({ let sha = commit.short_hash.clone(); move |this, hov: &bool, _, cx| { this.set_hover_tooltip(TooltipId::CommitCheckout, sha.clone(), is_head, *hov, cx); } })))
-                    .child(menu_row("cm_branch", "icons/branch.svg", "Create branch here...", "B", false, false, Some(Box::new(cx.listener(move |this, _, window, cx| {
+                    .child(menu_row("cm_branch", "icons/branch.svg", "Create branch here…", "B", false, false, Some(Box::new(cx.listener(move |this, _, window, cx| {
                         this.commit_ctx_menu = None;
                         this.tooltip_active = None;
                         this.branch_at_input.update(cx, |i, cx| i.clear(cx));
@@ -18412,7 +18451,7 @@ impl OxideGitApp {
                         fh.focus(window, cx);
                         cx.notify();
                     })))).on_hover(cx.listener({ let sha = commit.short_hash.clone(); move |this, hov: &bool, _, cx| { this.set_hover_tooltip(TooltipId::CommitCreateBranch, sha.clone(), is_head, *hov, cx); } })))
-                    .child(menu_row("cm_tag", "icons/tag.svg", "Create tag here...", "T", false, false, Some(Box::new(cx.listener(move |this, _, window, cx| {
+                    .child(menu_row("cm_tag", "icons/tag.svg", "Create tag here…", "T", false, false, Some(Box::new(cx.listener(move |this, _, window, cx| {
                         this.commit_ctx_menu = None;
                         this.tooltip_active = None;
                         this.tag_name_input.update(cx, |i, cx| i.clear(cx));
@@ -18428,7 +18467,7 @@ impl OxideGitApp {
                     .child(menu_row(
                         "cm_cherry",
                         "icons/cherry.svg",
-                        if is_head { "Cherry-pick (at HEAD)" } else { "Cherry-pick..." },
+                        if is_head { "Cherry-pick (at HEAD)" } else { "Cherry-pick…" },
                         "P",
                         is_head,
                         false,
@@ -18443,7 +18482,7 @@ impl OxideGitApp {
                             cx.notify();
                         }))),
                     ).on_hover(cx.listener({ let sha = commit.short_hash.clone(); move |this, hov: &bool, _, cx| { this.set_hover_tooltip(TooltipId::CommitCherryPick, sha.clone(), is_head, *hov, cx); } })))
-                    .child(menu_row("cm_revert", "icons/rotate-ccw.svg", "Revert commit...", "R", false, false, Some(Box::new(cx.listener(move |this, _, _, cx| {
+                    .child(menu_row("cm_revert", "icons/rotate-ccw.svg", "Revert commit…", "R", false, false, Some(Box::new(cx.listener(move |this, _, _, cx| {
                         this.commit_ctx_menu = None;
                         this.tooltip_active = None;
                         this.modal = Some(Modal::ConfirmRevert {
@@ -18488,7 +18527,7 @@ impl OxideGitApp {
                     .child(menu_row(
                         "cm_reset_soft",
                         "icons/undo.svg",
-                        if is_head { "Reset here (at HEAD)" } else { "Reset here (soft)..." },
+                        if is_head { "Reset here (at HEAD)" } else { "Reset here (soft)…" },
                         "",
                         is_head,
                         false,
@@ -18512,7 +18551,7 @@ impl OxideGitApp {
                     .child(menu_row(
                         "cm_reset_hard",
                         "icons/alert.svg",
-                        if is_head { "Reset hard (at HEAD)" } else { "Reset here (hard)..." },
+                        if is_head { "Reset hard (at HEAD)" } else { "Reset here (hard)…" },
                         "",
                         is_head,
                         true,
@@ -18576,16 +18615,16 @@ impl OxideGitApp {
                     .gap(px(2.0))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .child(self.popover_item("act_open_repo", "icons/folder.svg", "Open local repository...", "Ctrl+O", cx.listener(|this, _, _, cx| {
+                    .child(self.popover_item("act_open_repo", "icons/folder.svg", "Open local repository…", "Ctrl+O", cx.listener(|this, _, _, cx| {
                         this.popover = ActivePopover::None;
                         this.pick_folder_for("open", cx);
                     })))
-                    .child(self.popover_item("act_clone_repo", "icons/cloud.svg", "Clone repository...", "", cx.listener(|this, _, _, cx| {
+                    .child(self.popover_item("act_clone_repo", "icons/cloud.svg", "Clone repository…", "", cx.listener(|this, _, _, cx| {
                         this.popover = ActivePopover::None;
                         this.modal = Some(Modal::Clone);
                         cx.notify();
                     })))
-                    .child(self.popover_item("act_new_repo", "icons/plus.svg", "New repository...", "", cx.listener(|this, _, _, cx| {
+                    .child(self.popover_item("act_new_repo", "icons/plus.svg", "New repository…", "", cx.listener(|this, _, _, cx| {
                         this.popover = ActivePopover::None;
                         this.modal = Some(Modal::NewRepo);
                         cx.notify();
@@ -18632,12 +18671,12 @@ impl OxideGitApp {
                                                         .w_full()
                                                         .px(px(8.0))
                                                         .rounded(px(R_MD))
-                                                        .bg(if is_cur { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                                        .bg(if is_cur { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                                                         .hover(|s| s.bg(rgb(p.bg_hover)))
                                                         .flex()
                                                         .items_center()
                                                         .justify_between()
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| this.open_repo(r_open.clone(), cx)))
                                                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                                             cx.stop_propagation();
@@ -18661,7 +18700,7 @@ impl OxideGitApp {
                                                                 .child(
                                                                     div().id(("pin_repo", idx)).px(px(4.0)).py(px(1.0)).rounded(px(R_SM))
                                                                         .hover(|s| s.bg(rgb(p.accent_bg))).text_size(px(12.0))
-                                                                        .text_color(rgb(if is_pinned { p.mod_fg } else { p.text_muted })).cursor_pointer()
+                                                                        .text_color(rgb(if is_pinned { p.mod_fg } else { p.text_muted })).cursor_default()
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             cx.stop_propagation();
                                                                             let pinned = this.config.toggle_pin_repo(&r_pin);
@@ -18712,7 +18751,7 @@ impl OxideGitApp {
             .flex()
             .items_center()
             .justify_between()
-            .cursor_pointer()
+            .cursor_default()
             .on_click(on_click)
             .child(
                 div()
@@ -18795,7 +18834,7 @@ impl OxideGitApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(self.branch_filter_input.clone())
-                    .child(self.popover_item("act_new_branch", "icons/plus.svg", "New branch...", "", cx.listener(|this, _, window, cx| {
+                    .child(self.popover_item("act_new_branch", "icons/plus.svg", "New branch…", "", cx.listener(|this, _, window, cx| {
                         this.popover = ActivePopover::None;
                         this.tooltip_active = None;
                         this.modal = Some(Modal::NewBranch);
@@ -18875,12 +18914,12 @@ impl OxideGitApp {
                                                     .w_full()
                                                     .px(px(8.0))
                                                     .rounded(px(R_MD))
-                                                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
                                                     .flex()
                                                     .items_center()
                                                     .justify_between()
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if !b.is_current {
                                                             this.request_checkout_branch(bname.clone(), is_remote);
@@ -19000,7 +19039,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.popover = ActivePopover::None;
                                 this.modal = Some(Modal::ConfirmForcePush);
@@ -19044,7 +19083,7 @@ impl OxideGitApp {
                                     .id("clear_timings")
                                     .text_size(px(FONT_XS))
                                     .text_color(rgb(p.accent))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.timing.clear();
                                         cx.notify();
@@ -19054,7 +19093,7 @@ impl OxideGitApp {
                             .child(
                                 div()
                                     .id("close_timings")
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.show_timings = false;
                                         cx.notify();
@@ -19143,7 +19182,7 @@ impl OxideGitApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .cursor_pointer()
+                        .cursor_default()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.config.pr_list_collapsed = false;
                             this.config.save();
@@ -19205,11 +19244,11 @@ impl OxideGitApp {
                                     .px(px(8.0))
                                     .py(px(3.0))
                                     .rounded(px(R_SM))
-                                    .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                     .text_size(px(FONT_XS))
                                     .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                     .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.load_prs(st);
                                         cx.notify();
@@ -19267,7 +19306,7 @@ impl OxideGitApp {
                                 .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                 .text_size(px(10.5))
                                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.pr_quick_filter = mode;
                                     cx.notify();
@@ -19321,7 +19360,7 @@ impl OxideGitApp {
                                         .w_full()
                                         .px(px(12.0))
                                         .py(px(7.0))
-                                        .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                        .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                                         .hover(|s| if is_sel { s } else { s.bg(rgb(p.bg_hover)) })
                                         .border_b_1()
                                         .border_color(rgb(p.border_subtle))
@@ -19329,7 +19368,7 @@ impl OxideGitApp {
                                         .flex_col()
                                         .justify_center()
                                         .gap(px(3.0))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.select_pr(num);
                                             cx.notify();
@@ -19484,7 +19523,7 @@ impl OxideGitApp {
                                             div().flex_1().min_w_0().flex().items_center().gap(px(7.0))
                                                 .child(
                                                     div().id("pr_hdr_tog").w(px(20.0)).h(px(20.0)).rounded(px(R_SM)).hover(|s| s.bg(rgb(p.bg_hover)))
-                                                        .flex().items_center().justify_center().cursor_pointer()
+                                                        .flex().items_center().justify_center().cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.pr_header_collapsed = !this.pr_header_collapsed;
                                                             cx.notify();
@@ -19497,7 +19536,7 @@ impl OxideGitApp {
                                                 .when(pr.draft, |d| d.child(pill_badge("Draft", p.text_muted, p.bg_elevated)))
                                                 // Single auto-loaded checks badge -> opens Checks tab
                                                 .child(
-                                                    div().id("pr_checks_badge").cursor_pointer()
+                                                    div().id("pr_checks_badge").cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.pr_detail_tab = PrDetailTab::Checks;
                                                             cx.notify();
@@ -19549,13 +19588,13 @@ impl OxideGitApp {
                                                         this.open_merge_pr_modal(&pr_for_merge, cx);
                                                     })))
                                                 })
-                                                // Single "..." overflow menu button (replaces duplicate Copy row & clutter)
+                                                // Single "…" overflow menu button (replaces duplicate Copy row & clutter)
                                                 .child(
                                                     div().id("pr_more_btn").h(px(26.0)).w(px(28.0)).rounded(px(R_MD))
                                                         .bg(rgb(if menu_open { p.accent_bg } else { p.bg_elevated }))
                                                         .border_1().border_color(rgb(if menu_open { p.accent } else { p.border_subtle }))
                                                         .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                        .flex().items_center().justify_center().cursor_pointer()
+                                                        .flex().items_center().justify_center().cursor_default()
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.pr_menu_open = !this.pr_menu_open;
                                                             cx.notify();
@@ -19611,7 +19650,7 @@ impl OxideGitApp {
                                                                     this.show_error(e);
                                                                 }
                                                             }))
-                                                            .child(format!("#{num}"))
+                                                            .child(div().underline().child(format!("#{num}")))
                                                     })))
                                             })
                                     })
@@ -19629,10 +19668,10 @@ impl OxideGitApp {
                                     ].into_iter().enumerate().map(|(ix, (tab, lbl))| {
                                         let active = self.pr_detail_tab == tab;
                                         div().id(("prdtab", ix)).px(px(10.0)).py(px(4.0)).rounded(px(R_SM))
-                                            .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                            .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                             .text_size(px(FONT_XS)).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                             .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.pr_detail_tab = tab;
                                                 cx.notify();
@@ -19669,20 +19708,20 @@ impl OxideGitApp {
                                                                     .child(div().id("prf_list").px(px(6.0)).py(px(1.0)).rounded(px(R_SM))
                                                                         .bg(rgb(if !pr_tree { p.accent_bg } else { p.bg_elevated }))
                                                                         .text_color(rgb(if !pr_tree { p.accent } else { p.text_muted }))
-                                                                        .cursor_pointer()
+                                                                        .cursor_default()
                                                                         .on_click(cx.listener(|this, _, _, cx| { this.pr_files_tree_view = false; cx.notify(); }))
                                                                         .child("List"))
                                                                     .child(div().id("prf_tree").px(px(6.0)).py(px(1.0)).rounded(px(R_SM))
                                                                         .bg(rgb(if pr_tree { p.accent_bg } else { p.bg_elevated }))
                                                                         .text_color(rgb(if pr_tree { p.accent } else { p.text_muted }))
-                                                                        .cursor_pointer()
+                                                                        .cursor_default()
                                                                         .on_click(cx.listener(|this, _, _, cx| { this.pr_files_tree_view = true; cx.notify(); }))
                                                                         .child("Tree"))
                                                                     .when(self.config.ai.is_enabled(), |d| {
                                                                         d.child(
                                                                             div().id("prf_ai_rev").px(px(6.0)).py(px(1.0)).rounded(px(R_SM))
                                                                                 .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
-                                                                                .text_color(rgb(p.accent)).cursor_pointer()
+                                                                                .text_color(rgb(p.accent)).cursor_default()
                                                                                 .flex().items_center().gap(px(3.0))
                                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                                     this.do_ai_review_pr(pr_num, cx);
@@ -19717,10 +19756,10 @@ impl OxideGitApp {
                                                                 };
                                                                 let vw_hov = this.pr_viewed_hover_ix == Some(orig_ix);
                                                                 div().id(("prfrow", orig_ix)).h(px(30.0)).w_full().pl(px(8.0 + (depth as f32) * 10.0)).pr(px(8.0))
-                                                                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                                                    .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                                                                     .hover(|s| if is_sel { s } else { s.bg(rgb(p.bg_hover)) })
                                                                     .border_b_1().border_color(rgb(p.border_subtle))
-                                                                    .flex().items_center().justify_between().gap(px(6.0)).cursor_pointer()
+                                                                    .flex().items_center().justify_between().gap(px(6.0)).cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.pr_inline_draft_line = None;
                                                                         this.pr_inline_draft_end = None;
@@ -19734,7 +19773,7 @@ impl OxideGitApp {
                                                                                     .child(
                                                                                         div().id(("pr_vw", orig_ix)).w(px(13.0)).h(px(13.0)).flex_shrink_0().rounded(px(3.0))
                                                                                             .border_1().border_color(rgb(if viewed { p.add_fg } else { p.border }))
-                                                                                            .bg(if viewed { rgb(p.add_fg) } else { rgba(0x00000000) })
+                                                                                            .bg(if viewed { rgb(p.add_fg) } else { rgba(TRANSPARENT) })
                                                                                             .flex().items_center().justify_center()
                                                                                             .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
                                                                                                 if *hov {
@@ -19751,7 +19790,7 @@ impl OxideGitApp {
                                                                                                 }
                                                                                                 cx.notify();
                                                                                             }))
-                                                                                            .when(viewed, |d| d.child(icon("icons/check.svg", 9.0, 0xffffff))),
+                                                                                            .when(viewed, |d| d.child(icon("icons/check.svg", 9.0, p.text_on_accent))),
                                                                                     )
                                                                                     .when(vw_hov, |d| {
                                                                                         d.child(
@@ -19954,13 +19993,13 @@ impl OxideGitApp {
                                                                                     }
                                                                                 }
                                                                             }))
-                                                                            .when(is_hovered && line_no_opt.is_some(), |d| {
+                                                                            .when(line_no_opt.is_some(), |d| {
                                                                                 d.child(
                                                                                     div().id(("pr_gplus_b", ix)).w(px(16.0)).h(px(16.0)).rounded(px(R_SM))
-                                                                                        .bg(rgb(p.accent)).hover(|s| s.opacity(0.9))
+                                                                                        .bg(rgb(p.accent)).opacity(if is_hovered { 1.0 } else { 0.25 }).hover(|s| s.opacity(1.0))
                                                                                         .flex().items_center().justify_center()
-                                                                                        .text_size(px(11.0)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff))
-                                                                                        .cursor_pointer()
+                                                                                        .text_size(px(11.0)).font_weight(FontWeight::BOLD).text_color(rgb(p.text_on_accent))
+                                                                                        .cursor_default()
                                                                                         .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
                                                                                             if *hov {
                                                                                                 this.pr_hover_row = Some(ix);
@@ -20023,7 +20062,7 @@ impl OxideGitApp {
                                                                                                         let tid = format!("PRRT_{cid}");
                                                                                                         this.run_write_action_optimistic(
                                                                                                             WriteAction::ResolvePrThread,
-                                                                                                            "Updating thread...",
+                                                                                                            "Updating thread…",
                                                                                                             Some(OptimisticPrRollback::RestoreThreadResolved { comment_id: cid, was_resolved }),
                                                                                                             move || {
                                                                                                                 github::resolve_pr_review_thread(&gh, &tok, &tid, next)?;
@@ -20084,7 +20123,7 @@ impl OxideGitApp {
                                                                                                     this.pr_inline_draft_input.update(cx, |i, cx| i.clear(cx));
                                                                                                     this.pr_inline_draft_line = None;
                                                                                                     this.pr_inline_draft_end = None;
-                                                                                                    this.run_write_action(WriteAction::PostPrInlineComment, "Posting review comment...", move || {
+                                                                                                    this.run_write_action(WriteAction::PostPrInlineComment, "Posting review comment…", move || {
                                                                                                         if let Some(e) = draft_end {
                                                                                                             github::post_pr_multiline_comment(&gh, &tok, pr_num, &sha_c, &path_c, ln_val, e, &txt)?;
                                                                                                         } else {
@@ -20161,7 +20200,7 @@ impl OxideGitApp {
                                                 .when_some(reply_to, |d, cid| {
                                                     d.child(div().flex().items_center().justify_between().text_size(px(10.0))
                                                         .child(pill_badge(format!("Replying to inline #{cid}"), p.accent, p.accent_bg))
-                                                        .child(div().id("pr_cancel_rep").text_color(rgb(p.text_muted)).cursor_pointer()
+                                                        .child(div().id("pr_cancel_rep").text_color(rgb(p.text_muted)).cursor_default()
                                                             .on_click(cx.listener(|this, _, _, cx| { this.pr_inline_reply_to = None; cx.notify(); }))
                                                             .child("Cancel")))
                                                 })
@@ -20174,7 +20213,7 @@ impl OxideGitApp {
                                                                     if let (Some(gh), (_, tok)) = (this.github_remote.clone(), this.active_auth()) {
                                                                         let req_gen = this.pr_files_req_gen.load(Ordering::Relaxed);
                                                                         let tx = this.tx.clone();
-                                                                        this.run_write_action(WriteAction::OptimizeSpeed, "Loading inline review comments...", move || {
+                                                                        this.run_write_action(WriteAction::OptimizeSpeed, "Loading inline review comments…", move || {
                                                                             let list = github::list_pr_review_comments(&gh, tok.as_deref(), pr_num)?;
                                                                             let n = list.len();
                                                                             let _ = tx.send(WorkerEvent::PrInlineCommentsLoaded(req_gen, Ok(list)));
@@ -20203,7 +20242,7 @@ impl OxideGitApp {
                                                                 }.into_iter().take(4).enumerate().map(|(mi, sug)| {
                                                                     let s_ins = sug.clone();
                                                                     div().id(("pr_ment", mi)).px(px(5.0)).py(px(2.0)).rounded(px(R_SM)).bg(rgb(p.accent_bg))
-                                                                        .text_size(px(10.0)).text_color(rgb(p.accent)).cursor_pointer()
+                                                                        .text_size(px(10.0)).text_color(rgb(p.accent)).cursor_default()
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             let prev = this.pr_comment_input.read(cx).value();
                                                                             let next = format!("{prev} {s_ins}");
@@ -20214,7 +20253,7 @@ impl OxideGitApp {
                                                                 }))
                                                                 .child(secondary_btn("pr_lbl_rev", "+ needs-review", &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                                     if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
-                                                                        this.run_write_action(WriteAction::AddPrLabels, "Adding label...", move || {
+                                                                        this.run_write_action(WriteAction::AddPrLabels, "Adding label…", move || {
                                                                             github::add_pr_labels(&gh, &tok, pr_num, &["needs-review".to_string()])?;
                                                                             Ok(format!("Added 'needs-review' label to PR #{pr_num}"))
                                                                         }, false);
@@ -20233,7 +20272,7 @@ impl OxideGitApp {
                                                                         let tx = this.tx.clone();
                                                                         this.pr_inline_reply_to = None;
                                                                         this.pr_comment_input.update(cx, |i, cx| i.clear(cx));
-                                                                        this.run_write_action(WriteAction::ReplyPrComment, "Posting reply...", move || {
+                                                                        this.run_write_action(WriteAction::ReplyPrComment, "Posting reply…", move || {
                                                                             github::reply_to_pr_review_comment(&gh, &tok, pr_num, cid, &body)?;
                                                                             if let Ok(list) = github::list_pr_review_comments(&gh, Some(&tok), pr_num) {
                                                                                 let _ = tx.send(WorkerEvent::PrInlineCommentsLoaded(req_gen, Ok(list)));
@@ -20271,7 +20310,7 @@ impl OxideGitApp {
                                                                         .child(secondary_btn(("pr_ic_res", ix), "Resolve", &p).h(px(20.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                                             if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
                                                                                 let tid = format!("PRRT_{cid}");
-                                                                                this.run_write_action(WriteAction::ResolvePrThread, "Resolving thread...", move || {
+                                                                                this.run_write_action(WriteAction::ResolvePrThread, "Resolving thread…", move || {
                                                                                     github::resolve_pr_review_thread(&gh, &tok, &tid, true)?;
                                                                                     Ok(format!("Resolved review thread {tid}"))
                                                                                 }, false);
@@ -20284,7 +20323,7 @@ impl OxideGitApp {
                                                                                 this.pr_comment_input.update(cx, |i, cx| i.set_value(body_edit.clone(), cx));
                                                                                 this.set_toast("Edit text loaded into comment box — click Edit again to save", false);
                                                                             } else if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
-                                                                                this.run_write_action(WriteAction::EditPrComment, "Editing comment...", move || {
+                                                                                this.run_write_action(WriteAction::EditPrComment, "Editing comment…", move || {
                                                                                     github::edit_pr_comment(&gh, &tok, cid, &new_body)?;
                                                                                     Ok(format!("Updated comment #{cid}"))
                                                                                 }, false);
@@ -20299,7 +20338,7 @@ impl OxideGitApp {
                                                                                 });
                                                                                 this.run_write_action_optimistic(
                                                                                     WriteAction::DeletePrComment,
-                                                                                    "Deleting comment...",
+                                                                                    "Deleting comment…",
                                                                                     rollback,
                                                                                     move || {
                                                                                         github::delete_pr_comment(&gh, &tok, cid)?;
@@ -20407,47 +20446,47 @@ impl OxideGitApp {
                                 }
                             }),
                         )
-                        // Floating "..." PR overflow menu (rendered LAST so it always stays above tabs & diff)
+                        // Floating "…" PR overflow menu (rendered LAST so it always stays above tabs & diff)
                         .when(menu_open, |d| {
                             d.child(
                                 div().id("pr_overflow_menu").absolute().top(px(42.0)).right(px(14.0)).w(px(220.0)).py(px(4.0))
                                     .rounded(px(R_LG)).bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border)).shadow_lg()
                                     .flex().flex_col().text_size(px(FONT_XS)).text_color(rgb(p.text_pri))
-                                    .child(div().id("prm_open").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_open").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; if let Err(e) = git_ops::open_url(&url_menu) { this.show_error(e); } cx.notify(); }))
                                         .child("Open on GitHub"))
-                                    .child(div().id("prm_co").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_co").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; this.do_checkout_pr(pr_num); cx.notify(); }))
                                         .child("Checkout PR locally"))
-                                    .child(div().id("prm_edit").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_edit").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; this.open_edit_pr_modal(&pr_ed, cx); }))
                                         .child("Edit title & description…"))
-                                    .when(pr_open, |dm| dm.child(div().id("prm_draft").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .when(pr_open, |dm| dm.child(div().id("prm_draft").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; this.do_set_pr_draft(pr_node_id.clone(), !pr_is_draft); cx.notify(); }))
                                         .child(if pr_is_draft { "Mark Ready for Review" } else { "Convert to Draft" })))
                                     .child(div().h(px(1.0)).my(px(4.0)).bg(rgb(p.border_subtle)))
-                                    .child(div().id("prm_cp_link").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_cp_link").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; cx.write_to_clipboard(gpui::ClipboardItem::new_string(url_copy_m.clone())); this.set_toast("Copied PR link", false); cx.notify(); }))
                                         .child("Copy link"))
-                                    .child(div().id("prm_cp_title").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_cp_title").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; cx.write_to_clipboard(gpui::ClipboardItem::new_string(title_copy_m.clone())); this.set_toast("Copied PR title", false); cx.notify(); }))
                                         .child("Copy title"))
-                                    .child(div().id("prm_cp_num").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_cp_num").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("#{pr_num}"))); this.set_toast(format!("Copied #{pr_num}"), false); cx.notify(); }))
                                         .child(format!("Copy #{pr_num}")))
-                                    .child(div().id("prm_cp_br").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_cp_br").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; cx.write_to_clipboard(gpui::ClipboardItem::new_string(br_copy_m.clone())); this.set_toast("Copied PR branches", false); cx.notify(); }))
                                         .child("Copy branches"))
-                                    .child(div().id("prm_cp_gh").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer()
+                                    .child(div().id("prm_cp_gh").px(px(12.0)).py(px(6.0)).hover(|s| s.bg(rgb(p.bg_hover))).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; cx.write_to_clipboard(gpui::ClipboardItem::new_string(format!("gh pr checkout {pr_num}"))); this.set_toast(format!("Copied: gh pr checkout {pr_num}"), false); cx.notify(); }))
                                         .child("Copy gh pr checkout cmd"))
                                     .child(div().h(px(1.0)).my(px(4.0)).bg(rgb(p.border_subtle)))
                                     .child(if pr_open {
-                                        div().id("prm_close").px(px(12.0)).py(px(6.0)).text_color(rgb(p.del_fg)).hover(|s| s.bg(rgb(p.del_bg))).cursor_pointer()
+                                        div().id("prm_close").px(px(12.0)).py(px(6.0)).text_color(rgb(p.del_fg)).hover(|s| s.bg(rgb(p.del_bg))).cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; this.modal = Some(Modal::ConfirmClosePr { pr_number: pr_num, title: pr_title_close.clone() }); cx.notify(); }))
                                             .child("Close PR…")
                                     } else {
-                                        div().id("prm_reopen").px(px(12.0)).py(px(6.0)).text_color(rgb(p.add_fg)).hover(|s| s.bg(rgb(p.add_bg))).cursor_pointer()
+                                        div().id("prm_reopen").px(px(12.0)).py(px(6.0)).text_color(rgb(p.add_fg)).hover(|s| s.bg(rgb(p.add_bg))).cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| { this.pr_menu_open = false; this.do_set_pr_state(pr_num, "open"); cx.notify(); }))
                                             .child("Reopen PR")
                                     }),
@@ -20595,7 +20634,7 @@ impl OxideGitApp {
                                     .h(px(24.0)).px(px(8.0)).rounded(px(R_SM))
                                     .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
                                     .flex().items_center().gap(px(4.0))
-                                    .text_size(px(10.5)).text_color(rgb(p.accent)).cursor_pointer()
+                                    .text_size(px(10.5)).text_color(rgb(p.accent)).cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.do_ai_find_palette_action(cx);
                                     }))
@@ -20635,13 +20674,13 @@ impl OxideGitApp {
                                             .w_full()
                                             .px(px(10.0))
                                             .rounded(px(R_MD))
-                                            .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                            .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                                             .hover(|s| s.bg(rgb(p.bg_hover)))
                                             .flex()
                                             .items_center()
                                             .justify_between()
                                             .gap(px(8.0))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.record_recent_palette(&rec_lbl);
                                                 this.modal = None;
@@ -20671,9 +20710,11 @@ impl OxideGitApp {
                 .into_any_element();
             return palette_scrim(
                 "palette_scrim",
+                &p,
                 move |_, cx| {
                     let _ = ent_pal.update(cx, |this, cx| {
                         this.modal = None;
+                        this.pending_root_focus = true;
                         cx.notify();
                     });
                 },
@@ -20716,7 +20757,7 @@ impl OxideGitApp {
                                     .bg(if active { rgb(p.accent_bg) } else { rgb(p.bg_panel) })
                                     .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                     .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.new_repo_gitignore = val;
                                         cx.notify();
@@ -20725,7 +20766,7 @@ impl OxideGitApp {
                             })),
                         )
                         .into_any_element(),
-                    div().id("nr_readme").flex().items_center().gap(px(8.0)).cursor_pointer()
+                    div().id("nr_readme").flex().items_center().gap(px(8.0)).cursor_default()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.new_repo_readme = !this.new_repo_readme;
                             cx.notify();
@@ -20735,12 +20776,12 @@ impl OxideGitApp {
                                 .bg(rgb(if self.new_repo_readme { p.accent } else { p.bg_input }))
                                 .border_1().border_color(rgb(if self.new_repo_readme { p.accent } else { p.border }))
                                 .flex().items_center().justify_center()
-                                .when(self.new_repo_readme, |d| d.child(icon("icons/check.svg", 11.0, 0xffffff))),
+                                .when(self.new_repo_readme, |d| d.child(icon("icons/check.svg", 11.0, p.text_on_accent))),
                         )
                         .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Create README.md"))
                         .into_any_element(),
                 ];
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Form,
@@ -20760,8 +20801,10 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_init_repo(cx)); },
                     None,
                 );
@@ -20771,7 +20814,7 @@ impl OxideGitApp {
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
                 let base_name = self.status.branch.clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Form,
@@ -20791,8 +20834,10 @@ impl OxideGitApp {
                     },
                     vec![self.new_branch_input.clone().into_any_element()],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_create_branch(cx)); },
                     None,
                 );
@@ -20806,7 +20851,7 @@ impl OxideGitApp {
                     .h(px(30.0))
                     .on_click(cx.listener(|this, _, _, cx| { this.modal = Some(Modal::Accounts); cx.notify(); }))
                     .into_any_element();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Confirm,
@@ -20833,6 +20878,8 @@ impl OxideGitApp {
                             .into_any_element(),
                     ],
                     &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
                     move |_, cx| {
@@ -20856,7 +20903,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -20876,12 +20923,15 @@ impl OxideGitApp {
                     },
                     vec![dialog_affected_items_box(&[entry.path], &p)],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let e = e_ok.clone();
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_discard_confirmed(e);
                             cx.notify();
                         });
@@ -20899,7 +20949,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Confirm,
@@ -20919,12 +20969,15 @@ impl OxideGitApp {
                     },
                     vec![dialog_affected_items_box(&item_labels, &p)],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let e = e_ok.clone();
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_bulk_discard_confirmed(e);
                             cx.notify();
                         });
@@ -20942,7 +20995,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -20962,11 +21015,14 @@ impl OxideGitApp {
                     },
                     Vec::new(),
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_push(true);
                             cx.notify();
                         });
@@ -21000,103 +21056,113 @@ impl OxideGitApp {
                 };
                 let can_submit = eff_local || eff_remote;
                 let force_local = unmerged_commits > 0;
-                dialog_card(size_for_width(480.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/trash.svg", 16.0, p.del_fg))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Delete branch '{name}'?"))))
-                            .child(icon_btn("dbo_close", false, &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })).child(icon("icons/x.svg", 14.0, p.text_muted))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Choose where to delete this branch. Deleted local branches can be restored from the toast."))
-                    .when(eff_local && unmerged_commits > 0, |d| {
-                        let cw = if unmerged_commits == 1 { "commit" } else { "commits" };
-                        d.child(
-                            div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
-                                .text_size(px(FONT_XS)).text_color(rgb(p.mod_fg))
-                                .child(format!("Warning: {unmerged_commits} local {cw} not found on any other branch. Deleting will force-remove the pointer (Undo available in toast).")),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("dbo_local_row")
-                            .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
-                            .bg(rgb(if eff_local { p.bg_elevated } else { p.bg_panel }))
-                            .border_1().border_color(rgb(if eff_local { p.accent } else { p.border_subtle }))
-                            .when(local_allowed, |d| d.cursor_pointer())
-                            .when(!local_allowed, |d| d.opacity(0.55))
-                            .flex().items_center().justify_between().gap(px(8.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if local_allowed {
-                                    if let Some(Modal::DeleteBranchOptions { del_local: dl, .. }) = this.modal.as_mut() {
-                                        *dl = !*dl;
-                                    }
-                                    cx.notify();
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let mut body: Vec<gpui::AnyElement> = Vec::new();
+                if eff_local && unmerged_commits > 0 {
+                    let cw = if unmerged_commits == 1 { "commit" } else { "commits" };
+                    body.push(
+                        div().px(px(10.0)).py(px(7.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.mod_fg))
+                            .text_size(px(FONT_XS)).text_color(rgb(p.mod_fg))
+                            .child(format!("Warning: {unmerged_commits} local {cw} not found on any other branch. Deleting will force-remove the pointer (Undo available in toast)."))
+                            .into_any_element(),
+                    );
+                }
+                body.push(
+                    div()
+                        .id("dbo_local_row")
+                        .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
+                        .bg(rgb(if eff_local { p.bg_elevated } else { p.bg_panel }))
+                        .border_1().border_color(rgb(if eff_local { p.accent } else { p.border_subtle }))
+                        .when(local_allowed, |d| d.cursor_default())
+                        .when(!local_allowed, |d| d.opacity(0.55))
+                        .flex().items_center().justify_between().gap(px(8.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if local_allowed {
+                                if let Some(Modal::DeleteBranchOptions { del_local: dl, .. }) = this.modal.as_mut() {
+                                    *dl = !*dl;
                                 }
-                            }))
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(div().w(px(15.0)).h(px(15.0)).rounded(px(3.0))
-                                    .bg(rgb(if eff_local { p.accent } else { p.bg_input }))
-                                    .border_1().border_color(rgb(if eff_local { p.accent } else { p.border }))
-                                    .flex().items_center().justify_center()
-                                    .when(eff_local, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
-                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(format!("Delete local branch ({n_local})"))))
-                            .when(!local_allowed, |d| {
-                                let why = if is_default { "default branch" } else if is_current { "currently checked out" } else { "not found locally" };
-                                d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(why))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("dbo_remote_row")
-                            .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
-                            .bg(rgb(if eff_remote { p.bg_elevated } else { p.bg_panel }))
-                            .border_1().border_color(rgb(if eff_remote { p.accent } else { p.border_subtle }))
-                            .when(remote_allowed, |d| d.cursor_pointer())
-                            .when(!remote_allowed, |d| d.opacity(0.55))
-                            .flex().items_center().justify_between().gap(px(8.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if remote_allowed {
-                                    if let Some(Modal::DeleteBranchOptions { del_remote: dr, .. }) = this.modal.as_mut() {
-                                        *dr = !*dr;
-                                    }
-                                    cx.notify();
+                                cx.notify();
+                            }
+                        }))
+                        .child(div().flex().items_center().gap(px(8.0))
+                            .child(div().w(px(15.0)).h(px(15.0)).rounded(px(3.0))
+                                .bg(rgb(if eff_local { p.accent } else { p.bg_input }))
+                                .border_1().border_color(rgb(if eff_local { p.accent } else { p.border }))
+                                .flex().items_center().justify_center()
+                                .when(eff_local, |d| d.child(icon("icons/check.svg", 10.0, p.text_on_accent))))
+                            .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(format!("Delete local branch ({n_local})"))))
+                        .when(!local_allowed, |d| {
+                            let why = if is_default { "default branch" } else if is_current { "currently checked out" } else { "not found locally" };
+                            d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(why))
+                        })
+                        .into_any_element(),
+                );
+                body.push(
+                    div()
+                        .id("dbo_remote_row")
+                        .px(px(10.0)).py(px(8.0)).rounded(px(R_MD))
+                        .bg(rgb(if eff_remote { p.bg_elevated } else { p.bg_panel }))
+                        .border_1().border_color(rgb(if eff_remote { p.accent } else { p.border_subtle }))
+                        .when(remote_allowed, |d| d.cursor_default())
+                        .when(!remote_allowed, |d| d.opacity(0.55))
+                        .flex().items_center().justify_between().gap(px(8.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if remote_allowed {
+                                if let Some(Modal::DeleteBranchOptions { del_remote: dr, .. }) = this.modal.as_mut() {
+                                    *dr = !*dr;
                                 }
-                            }))
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(div().w(px(15.0)).h(px(15.0)).rounded(px(3.0))
-                                    .bg(rgb(if eff_remote { p.accent } else { p.bg_input }))
-                                    .border_1().border_color(rgb(if eff_remote { p.accent } else { p.border }))
-                                    .flex().items_center().justify_center()
-                                    .when(eff_remote, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
-                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(format!("Delete remote branch (origin/{n_rem})"))))
-                            .when(!remote_allowed, |d| {
-                                let why = if is_default { "default branch" } else if is_protected { "protected branch" } else { "no remote branch" };
-                                d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(why))
-                            }),
-                    )
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("dbo_cancel", "Keep branch", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(if can_submit {
-                                danger_btn("dbo_ok", action_lbl, &p)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.do_delete_branch_with_options(n_ok.clone(), eff_local, eff_remote, force_local);
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                secondary_btn("dbo_ok_dis", action_lbl, &p).opacity(0.45).into_any_element()
-                            }),
-                    )
-                    .into_any_element()
+                                cx.notify();
+                            }
+                        }))
+                        .child(div().flex().items_center().gap(px(8.0))
+                            .child(div().w(px(15.0)).h(px(15.0)).rounded(px(3.0))
+                                .bg(rgb(if eff_remote { p.accent } else { p.bg_input }))
+                                .border_1().border_color(rgb(if eff_remote { p.accent } else { p.border }))
+                                .flex().items_center().justify_center()
+                                .when(eff_remote, |d| d.child(icon("icons/check.svg", 10.0, p.text_on_accent))))
+                            .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(format!("Delete remote branch (origin/{n_rem})"))))
+                        .when(!remote_allowed, |d| {
+                            let why = if is_default { "default branch" } else if is_protected { "protected branch" } else { "no remote branch" };
+                            d.child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(why))
+                        })
+                        .into_any_element(),
+                );
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Delete branch '{name}'?").into(),
+                        description: Some("Choose where to delete this branch. Deleted local branches can be restored from the toast.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Keep branch".into(),
+                        primary_label: Some(action_lbl.into()),
+                        primary_enabled: can_submit,
+                        extra_footer_left: None,
+                    },
+                    body,
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_delete_branch_with_options(n_ok.clone(), eff_local, eff_remote, force_local); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::RenameBranch { current } => {
                 let cur_ok = current.clone();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Form,
@@ -21116,8 +21182,10 @@ impl OxideGitApp {
                     },
                     vec![self.rename_branch_input.clone().into_any_element()],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let cur = cur_ok.clone();
                         let _ = ent_ok.update(cx, |this, cx| this.do_rename_branch(cur, cx));
@@ -21136,7 +21204,7 @@ impl OxideGitApp {
                                 .bg(rgb(if no_ff { p.accent_bg } else { p.bg_elevated }))
                                 .border_1().border_color(rgb(if no_ff { p.accent } else { p.border_subtle }))
                                 .text_size(px(FONT_XS)).text_color(rgb(if no_ff { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.modal = Some(Modal::MergeBranch { no_ff: !no_ff, squash: false });
                                     cx.notify();
@@ -21148,7 +21216,7 @@ impl OxideGitApp {
                                 .bg(rgb(if squash { p.accent_bg } else { p.bg_elevated }))
                                 .border_1().border_color(rgb(if squash { p.accent } else { p.border_subtle }))
                                 .text_size(px(FONT_XS)).text_color(rgb(if squash { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.modal = Some(Modal::MergeBranch { no_ff: false, squash: !squash });
                                     cx.notify();
@@ -21163,7 +21231,7 @@ impl OxideGitApp {
                             div().flex().flex_col().children(targets.into_iter().enumerate().map(|(ix, b)| {
                                 let bn = b.name.clone();
                                 div().id(("mrgr", ix)).h(px(34.0)).px(px(12.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_pointer()
+                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.do_merge_branch(bn.clone(), no_ff, squash);
                                         cx.notify();
@@ -21178,7 +21246,7 @@ impl OxideGitApp {
                         },
                     ).into_any_element(),
                 ];
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Picker,
@@ -21198,8 +21266,10 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     |_, _| {},
                     None,
                 );
@@ -21215,7 +21285,7 @@ impl OxideGitApp {
                         div().flex().flex_col().children(targets.into_iter().enumerate().map(|(ix, b)| {
                             let bn = b.name.clone();
                             div().id(("rbsr", ix)).h(px(34.0)).px(px(12.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_pointer()
+                                .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.do_rebase_branch(bn.clone());
                                     cx.notify();
@@ -21229,7 +21299,7 @@ impl OxideGitApp {
                         })).into_any_element()
                     },
                 ).into_any_element();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Picker,
@@ -21249,68 +21319,139 @@ impl OxideGitApp {
                     },
                     vec![list_el],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     |_, _| {},
                     None,
                 );
             }
-            Modal::ConfirmRemoveAccount { id, label } => dialog_card(size_for_width(420.0), max_h, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove Account"))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Remove '{label}' and delete its stored credential?")))
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("ra_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(danger_btn("ra_ok", "Remove", &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.modal = None;
-                            this.do_remove_account(&id);
-                            cx.notify();
-                        }))),
-                )
-                .into_any_element(),
-            Modal::ConfirmUndoCommit => dialog_card(size_for_width(420.0), max_h, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child("Undo Last Commit"))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Soft-reset HEAD~1? All changes remain safely staged."))
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("uc_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("uc_ok", "Undo Commit", true, &p).on_click(cx.listener(|this, _, _, cx| {
-                            this.modal = None;
-                            this.do_undo_last_commit();
-                            cx.notify();
-                        }))),
-                )
-                .into_any_element(),
+            Modal::ConfirmRemoveAccount { id, label } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let id_ok = id.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Remove account '{label}'?").into(),
+                        description: Some("Its stored credential will be deleted from this machine.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Remove account".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_remove_account(&id_ok); cx.notify(); }); },
+                    None,
+                );
+            }
+            Modal::ConfirmUndoCommit => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/undo.svg",
+                        icon_color: p.mod_fg,
+                        title: "Undo last commit?".into(),
+                        description: Some("Soft-reset HEAD~1. All changes remain safely staged.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Undo commit".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_undo_last_commit(); cx.notify(); }); },
+                    None,
+                );
+            }
             Modal::ConfirmSwitchDirty { target_branch } => {
                 let b_stash = target_branch.clone();
                 let b_bring = target_branch.clone();
-                dialog_card(size_for_width(460.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Uncommitted Changes"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("You have {} uncommitted change(s) on '{}'.", self.status.total_changes(), self.status.branch)))
-                    .child(primary_btn("sw_stash", format!("Stash changes & switch to '{target_branch}'"), true, &p).w_full().on_click(cx.listener(move |this, _, _, cx| {
-                        this.modal = None;
-                        if let Some(repo) = this.repo_path.clone() {
-                            let target = b_stash.clone();
-                            this.run_write_action(WriteAction::CheckoutBranch, "Stashing & switching...", move || git_ops::stash_all_and_switch(&repo, &target).map(|_| format!("Stashed & switched to '{target}'")), false);
-                        }
-                        cx.notify();
-                    })))
-                    .child(secondary_btn("sw_bring", format!("Bring my changes to '{target_branch}'"), &p).w_full().on_click(cx.listener(move |this, _, _, cx| {
-                        this.modal = None;
-                        if let Some(repo) = this.repo_path.clone() {
-                            let target = b_bring.clone();
-                            this.run_write_action(WriteAction::CheckoutBranch, "Switching...", move || git_ops::checkout_branch(&repo, &target).map(|_| format!("Switched to '{target}'")), false);
-                        }
-                        cx.notify();
-                    })))
-                    .child(div().flex().justify_end().child(secondary_btn("sw_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))))
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.mod_fg,
+                        title: "Uncommitted changes".into(),
+                        description: Some(format!("You have {} uncommitted change(s) on '{}'.", self.status.total_changes(), self.status.branch).into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Stash & switch to '{target_branch}'").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![secondary_btn("sw_bring", format!("Bring my changes to '{target_branch}'"), &p)
+                        .w_full()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            if let Some(repo) = this.repo_path.clone() {
+                                let target = b_bring.clone();
+                                this.run_write_action(WriteAction::CheckoutBranch, "Switching…", move || git_ops::checkout_branch(&repo, &target).map(|_| format!("Switched to '{target}'")), false);
+                            }
+                            cx.notify();
+                        }))
+                        .into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            if let Some(repo) = this.repo_path.clone() {
+                                let target = b_stash.clone();
+                                this.run_write_action(WriteAction::CheckoutBranch, "Stashing & switching…", move || git_ops::stash_all_and_switch(&repo, &target).map(|_| format!("Stashed & switched to '{target}'")), false);
+                            }
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::CreateTag { target_short, .. } => {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Form,
@@ -21330,8 +21471,10 @@ impl OxideGitApp {
                     },
                     vec![self.tag_name_input.clone().into_any_element()],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_create_tag(cx)); },
                     None,
                 );
@@ -21340,7 +21483,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Form,
@@ -21360,65 +21503,115 @@ impl OxideGitApp {
                     },
                     vec![self.branch_at_input.clone().into_any_element()],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_create_branch_at(cx)); },
                     None,
                 );
             }
             Modal::ConfirmCheckoutCommit { hash, short_hash, subject } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let h = hash.clone();
                 let s = short_hash.clone();
-                dialog_card(size_for_width(440.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child("Checkout Commit (Detached HEAD)"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Checking out {short_hash} will detach HEAD from '{}'.", self.status.branch)))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("cc_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("cc_ok", "Checkout", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_checkout_commit(h.clone(), s.clone());
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/commit.svg",
+                        icon_color: p.mod_fg,
+                        title: format!("Checkout commit {short_hash}?").into(),
+                        description: Some(format!("Checking out {short_hash} will detach HEAD from '{}'.", self.status.branch).into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Checkout commit".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[format!("{short_hash}  ·  {subject}")], &p)],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_checkout_commit(h.clone(), s.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmCherryPick { hash, short_hash, subject } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let h = hash.clone();
                 let s = short_hash.clone();
-                dialog_card(size_for_width(440.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Cherry-pick Commit"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Apply commit {short_hash} onto '{}':", self.status.branch)))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("cp_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("cp_ok", "Cherry-pick", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_cherry_pick(h.clone(), s.clone());
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/cherry.svg",
+                        icon_color: p.accent,
+                        title: format!("Cherry-pick commit {short_hash}?").into(),
+                        description: Some(format!("Apply commit {short_hash} onto '{}'.", self.status.branch).into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Cherry-pick commit".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[format!("{short_hash}  ·  {subject}")], &p)],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_cherry_pick(h.clone(), s.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmRevert { hash, short_hash, subject } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let h = hash.clone();
                 let s = short_hash.clone();
-                dialog_card(size_for_width(440.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.mod_fg)).child("Revert Commit"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Create a new commit that reverses {short_hash} on '{}':", self.status.branch)))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(format!("{short_hash}  ·  {subject}")))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("rv_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("rv_ok", "Revert", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                this.do_revert_commit(h.clone(), s.clone());
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/rotate-ccw.svg",
+                        icon_color: p.mod_fg,
+                        title: format!("Revert commit {short_hash}?").into(),
+                        description: Some(format!("Create a new commit that reverses {short_hash} on '{}'.", self.status.branch).into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Revert commit".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[format!("{short_hash}  ·  {subject}")], &p)],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_revert_commit(h.clone(), s.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmReset { hash, short_hash, subject, hard } => {
                 let h = hash.clone();
@@ -21459,7 +21652,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: if hard { DialogSize::Medium } else { DialogSize::Small },
                         kind: DialogKind::Confirm,
@@ -21479,8 +21672,10 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let hh = h.clone();
                         let ss = s.clone();
@@ -21496,15 +21691,28 @@ impl OxideGitApp {
             Modal::Blame { path, lines, loading, error } => {
                 let lang = Lang::from_path(&path);
                 let line_count = lines.len();
-                dialog_card_w(920.0, max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/code.svg", 15.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Blame: {path}"))))
-                            .child(secondary_btn("blm_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_w(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/code.svg",
+                        icon_color: p.accent,
+                        title: format!("Blame: {path}").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    920.0,
+                    vec![
                         div().h(px(460.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading blame…", "Running git blame --line-porcelain", p.accent, &p)
@@ -21554,7 +21762,7 @@ impl OxideGitApp {
                                                         .flex_shrink_0()
                                                         .font_family("Cascadia Mono")
                                                         .text_color(rgb(p.accent))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.jump_to_commit(&h_jump, cx);
                                                         }))
@@ -21571,21 +21779,39 @@ impl OxideGitApp {
                                 .size_full()
                                 .into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::FileHistory { path, commits, loading, error } => {
                 let c_count = commits.len();
-                dialog_card(size_for_width(720.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/history.svg", 15.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("File History: {path}"))))
-                            .child(secondary_btn("fh_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/history.svg",
+                        icon_color: p.accent,
+                        title: format!("File history: {path}").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().h(px(400.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading file history…", "Reading commits touching this file", p.accent, &p)
@@ -21616,14 +21842,14 @@ impl OxideGitApp {
                                                 .flex_col()
                                                 .justify_center()
                                                 .gap(px(2.0))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.jump_to_commit(&h_jump, cx);
                                                 }))
                                                 .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(c.subject.clone()))
                                                 .child(
                                                     div().flex().items_center().gap(px(6.0)).text_size(px(FONT_XS))
-                                                        .child(div().w(px(14.0)).h(px(14.0)).rounded(px(999.0)).bg(rgb(av_bg)).flex().items_center().justify_center().text_size(px(8.0)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)).child(av_init))
+                                                        .child(div().w(px(14.0)).h(px(14.0)).rounded(px(999.0)).bg(rgb(av_bg)).flex().items_center().justify_center().text_size(px(8.0)).font_weight(FontWeight::BOLD).text_color(rgb(p.text_on_accent)).child(av_init))
                                                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(p.text_sec)).child(c.author.clone()))
                                                         .child(div().w(px(56.0)).flex_shrink_0().flex().justify_end().text_color(rgb(p.text_muted)).child(c.relative_time.clone()))
                                                         .child(div().w(px(56.0)).flex_shrink_0().flex().justify_end().font_family("Cascadia Mono").text_color(rgb(p.accent)).child(c.short_hash.clone())),
@@ -21635,16 +21861,22 @@ impl OxideGitApp {
                                 .size_full()
                                 .into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::ConfirmStashDrop { reference, message } => {
                 let r_ok = reference.clone();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -21664,12 +21896,15 @@ impl OxideGitApp {
                     },
                     vec![dialog_affected_items_box(&[message], &p)],
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let r = r_ok.clone();
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_stash_drop(r);
                             cx.notify();
                         });
@@ -21682,7 +21917,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -21702,11 +21937,14 @@ impl OxideGitApp {
                     },
                     Vec::new(),
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_stash_clear();
                             cx.notify();
                         });
@@ -21714,26 +21952,70 @@ impl OxideGitApp {
                     None,
                 );
             }
-            Modal::StashRename { reference } => dialog_card(size_for_width(420.0), max_h, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Rename {reference}")))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Updates the stash message without changing any files."))
-                .child(self.stash_rename_input.clone())
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("sr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("sr_ok", "Rename", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_stash_rename(cx)))),
-                )
-                .into_any_element(),
-            Modal::StashBranch { reference, message } => dialog_card(size_for_width(440.0), max_h, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Create Branch from {reference}")))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Creates a new branch at the commit where '{message}' was saved and applies it.")))
-                .child(self.stash_branch_input.clone())
-                .child(
-                    div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("sb_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("sb_ok", "Create Branch", true, &p).on_click(cx.listener(|this, _, _, cx| this.do_stash_branch(cx)))),
-                )
-                .into_any_element(),
+            Modal::StashRename { reference } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/archive.svg",
+                        icon_color: p.accent,
+                        title: format!("Rename {reference}").into(),
+                        description: Some("Updates the stash message without changing any files.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Rename stash".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![self.stash_rename_input.clone().into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_stash_rename(cx)); },
+                    None,
+                );
+            }
+            Modal::StashBranch { reference, message } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: format!("Create branch from {reference}").into(),
+                        description: Some(format!("Creates a new branch at the commit where '{message}' was saved and applies it.").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Create branch".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![self.stash_branch_input.clone().into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_stash_branch(cx)); },
+                    None,
+                );
+            }
             Modal::Tags { tags, loading, error } => {
                 let q = self.tags_filter_input.read(cx).value();
                 let filtered: Vec<TagInfo> = {
@@ -21746,54 +22028,71 @@ impl OxideGitApp {
                 let count = filtered.len();
                 let has_remote = !self.remotes.is_empty();
                 let sel_tag_cnt = self.selected_tag_names.len();
-                dialog_card(size_for_width(760.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(SPACE_2))
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/tag.svg", 16.0, p.mod_fg))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Tags ({count})")))
-                                .when(sel_tag_cnt > 0, |d| {
-                                    let joined = self.selected_tag_names.iter().cloned().collect::<Vec<_>>().join("\n");
-                                    d.child(pill_badge(format!("{sel_tag_cnt} sel"), p.accent, p.accent_bg))
-                                        .child(secondary_btn("tg_sel_copy", "Copy", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(joined.clone()));
-                                            this.set_toast(format!("Copied {sel_tag_cnt} tag name(s)"), false);
-                                            cx.notify();
-                                        })))
-                                        .child({
-                                            let del_list: Vec<String> = self.selected_tag_names.iter().cloned().collect();
-                                            danger_btn("tg_sel_del", "Del", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(repo) = this.repo_path.clone() {
-                                                    let dl = del_list.clone();
-                                                    this.selected_tag_names.clear();
-                                                    this.run_write_action(WriteAction::DeleteTag, "Deleting selected tags...", move || {
-                                                        let n = git_ops::delete_tags_batch(&repo, &dl)?;
-                                                        Ok(format!("Deleted {n} tag(s)"))
-                                                    }, false);
-                                                    this.open_tags_modal();
-                                                }
-                                                cx.notify();
-                                            }))
-                                        })
-                                        .child(secondary_btn("tg_sel_clr", "Clear", &p).h(px(22.0)).on_click(cx.listener(|this, _, _, cx| {
-                                            this.selected_tag_names.clear();
-                                            cx.notify();
-                                        })))
-                                }))
-                            .child(div().flex().gap(px(8.0))
-                                .when(has_remote && count > 0, |d| d.child(secondary_btn("tg_push_all", "Push all tags", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.do_push_tag(None); cx.notify(); }))))
-                                .child(secondary_btn("tg_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let sel_toolbar = if sel_tag_cnt > 0 {
+                    let joined = self.selected_tag_names.iter().cloned().collect::<Vec<_>>().join("\n");
+                    let del_list: Vec<String> = self.selected_tag_names.iter().cloned().collect();
+                    Some(
+                        div().flex().items_center().gap(px(6.0))
+                            .child(pill_badge(format!("{sel_tag_cnt} sel"), p.accent, p.accent_bg))
+                            .child(secondary_btn("tg_sel_copy", "Copy", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(joined.clone()));
+                                this.set_toast(format!("Copied {sel_tag_cnt} tag name(s)"), false);
+                                cx.notify();
+                            })))
+                            .child(danger_btn("tg_sel_del", "Delete selected", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(repo) = this.repo_path.clone() {
+                                    let dl = del_list.clone();
+                                    this.selected_tag_names.clear();
+                                    this.run_write_action(WriteAction::DeleteTag, "Deleting selected tags…", move || {
+                                        let n = git_ops::delete_tags_batch(&repo, &dl)?;
+                                        Ok(format!("Deleted {n} tag(s)"))
+                                    }, false);
+                                    this.open_tags_modal();
+                                }
+                                cx.notify();
+                            })))
+                            .child(secondary_btn("tg_sel_clr", "Clear", &p).h(px(22.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.selected_tag_names.clear();
+                                cx.notify();
+                            })))
+                            .into_any_element(),
                     )
-                    .child(
-                        div().flex().flex_col().gap(px(6.0))
-                            .child(div().flex().gap(px(8.0))
-                                .child(div().flex_1().child(self.new_tag_head_input.clone()))
-                                .child(primary_btn("tg_create_head", "Create at HEAD", !self.busy, &p).on_click(cx.listener(|this, _, _, cx| this.do_create_tag_at_head(cx))))
-                                .child(div().w(px(200.0)).child(self.tags_filter_input.clone())))
-                            .child(self.new_tag_msg_input.clone()),
-                    )
-                    .child(
-                        div().h(px(360.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().child(
+                } else {
+                    None
+                };
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/tag.svg",
+                        icon_color: p.mod_fg,
+                        title: format!("Tags ({count})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: (has_remote && count > 0).then(|| "Push all tags".into()),
+                        primary_enabled: has_remote && count > 0,
+                        extra_footer_left: sel_toolbar,
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
+                            .child(
+                                div().flex().flex_col().gap(px(6.0))
+                                    .child(div().flex().gap(px(8.0))
+                                        .child(div().flex_1().child(self.new_tag_head_input.clone()))
+                                        .child(primary_btn("tg_create_head", "Create at HEAD", !self.busy, &p).on_click(cx.listener(|this, _, _, cx| this.do_create_tag_at_head(cx))))
+                                        .child(div().w(px(200.0)).child(self.tags_filter_input.clone())))
+                                    .child(self.new_tag_msg_input.clone()),
+                            )
+                            .child(
+                                div().h(px(360.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading tags…", "", p.accent, &p)
                             } else if let Some(err) = error {
@@ -21819,7 +22118,7 @@ impl OxideGitApp {
                                                 .bg(rgb(if tag_checked { p.bg_selected } else { p.bg_canvas }))
                                                 .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().gap(px(10.0))
                                                 .child(
-                                                    div().id(("tgchk", ix)).w(px(13.0)).h(px(13.0)).rounded(px(3.0)).flex_shrink_0().cursor_pointer()
+                                                    div().id(("tgchk", ix)).w(px(13.0)).h(px(13.0)).rounded(px(3.0)).flex_shrink_0().cursor_default()
                                                         .bg(rgb(if tag_checked { p.accent } else { p.bg_input }))
                                                         .border_1().border_color(rgb(if tag_checked { p.accent } else { p.border }))
                                                         .flex().items_center().justify_center()
@@ -21829,14 +22128,14 @@ impl OxideGitApp {
                                                             }
                                                             cx.notify();
                                                         }))
-                                                        .when(tag_checked, |d| d.child(icon("icons/check.svg", 8.0, 0xffffff))),
+                                                        .when(tag_checked, |d| d.child(icon("icons/check.svg", 8.0, p.text_on_accent))),
                                                 )
                                                 .child(
                                                     div().flex_1().min_w_0().flex().flex_col().gap(px(2.0))
                                                         .child(div().flex().items_center().gap(px(6.0))
                                                             .child(pill_badge(t.name.clone(), p.mod_fg, p.mod_bg))
                                                             .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(if t.is_annotated { "annotated" } else { "lightweight" }))
-                                                            .child(div().id(("tgj", ix)).font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).cursor_pointer()
+                                                            .child(div().id(("tgj", ix)).font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).cursor_default()
                                                                 .on_click(cx.listener(move |this, _, _, cx| this.jump_to_commit(&oid_jump, cx)))
                                                                 .child(t.short_oid.clone()))
                                                             .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(t.date.clone())))
@@ -21853,23 +22152,29 @@ impl OxideGitApp {
                                 .size_full()
                                 .into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        )).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_push_tag(None); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmDeleteTag { name } => {
                 let n_ok = name.clone();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
                         icon_path: "icons/tag.svg",
                         icon_color: p.del_fg,
-                        title: "Delete tag?".into(),
-                        description: Some(format!("Delete local tag '{name}'? Remote tags are not affected.").into()),
+                        title: format!("Delete tag '{name}'?").into(),
+                        description: Some("Remote tags are not affected.".into()),
                         primary_tone: DialogTone::Destructive,
                         motion_t: 1.0,
                         max_height_px: max_h,
@@ -21882,6 +22187,8 @@ impl OxideGitApp {
                     },
                     Vec::new(),
                     &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.open_tags_modal(); cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.open_tags_modal(); cx.notify(); }); },
                     move |_, cx| {
@@ -21893,15 +22200,27 @@ impl OxideGitApp {
             }
             Modal::Worktrees { list, loading, error } => {
                 let count = list.len();
-                dialog_card(size_for_width(760.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/folder.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Worktrees ({count})"))))
-                            .child(secondary_btn("wt_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/folder.svg",
+                        icon_color: p.accent,
+                        title: format!("Worktrees ({count})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().gap(px(8.0))
                             .child(div().flex().gap(px(8.0))
                                 .child(div().flex_1().child(self.wt_path_input.clone()))
@@ -21913,13 +22232,12 @@ impl OxideGitApp {
                                         .bg(rgb(if self.wt_new_branch { p.accent_bg } else { p.bg_elevated }))
                                         .border_1().border_color(rgb(if self.wt_new_branch { p.accent } else { p.border }))
                                         .flex().items_center().text_size(px(FONT_XS)).text_color(rgb(if self.wt_new_branch { p.accent } else { p.text_sec }))
-                                        .cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.wt_new_branch = !this.wt_new_branch; cx.notify(); }))
+                                        .cursor_default().on_click(cx.listener(|this, _, _, cx| { this.wt_new_branch = !this.wt_new_branch; cx.notify(); }))
                                         .child("New branch (-b)"),
                                 )
-                                .child(primary_btn("wt_add", "Add worktree", !self.busy, &p).on_click(cx.listener(|this, _, _, cx| this.do_add_worktree(cx))))),
-                    )
-                    .child(
-                        div().max_h(px(280.0)).overflow_hidden().flex().flex_col().gap(px(6.0)).child(
+                                .child(primary_btn("wt_add", "Add worktree", !self.busy, &p).on_click(cx.listener(|this, _, _, cx| this.do_add_worktree(cx)))))
+                            .into_any_element(),
+                        div().id("wt_list_scroll").max_h(px(280.0)).overflow_y_scroll().flex().flex_col().gap(px(6.0)).child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading worktrees…", "", p.accent, &p)
                             } else if let Some(err) = error {
@@ -21961,33 +22279,72 @@ impl OxideGitApp {
                                             })))))
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::ConfirmRemoveWorktree { path, branch } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let p_ok = path.clone();
-                dialog_card(size_for_width(440.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove Worktree"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Remove worktree for branch '{branch}'?")))
-                    .child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).text_size(px(FONT_XS)).font_family("Cascadia Mono").text_color(rgb(p.text_pri)).child(path))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("rw_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.open_worktrees_modal(); cx.notify(); })))
-                        .child(danger_btn("rw_ok", "Remove", &p).on_click(cx.listener(move |this, _, _, cx| { this.do_remove_worktree(p_ok.clone()); cx.notify(); }))))
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Remove worktree '{branch}'?").into(),
+                        description: Some("This unlinks the worktree directory from the repository.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Remove worktree".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[path], &p)],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.open_worktrees_modal(); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.open_worktrees_modal(); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_remove_worktree(p_ok.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::Reflog { entries, loading, error } => {
                 let count = entries.len();
-                dialog_card(size_for_width(840.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/history.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Reflog Recovery ({count})")))
-                                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Recover resets, detached commits, or deleted branches")))
-                            .child(secondary_btn("rl_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/history.svg",
+                        icon_color: p.accent,
+                        title: format!("Reflog recovery ({count})").into(),
+                        description: Some("Recover resets, detached commits, or deleted branches.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().h(px(420.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading reflog…", "", p.accent, &p)
@@ -22016,7 +22373,7 @@ impl OxideGitApp {
                                                 .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_between().gap(px(10.0))
                                                 .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.0))
                                                     .child(pill_badge(r.selector.clone(), p.text_sec, p.bg_elevated))
-                                                    .child(div().id(("rlj", ix)).font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).cursor_pointer()
+                                                    .child(div().id(("rlj", ix)).font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| this.jump_to_commit(&h_jump, cx)))
                                                         .child(r.short_hash.clone()))
                                                     .child(div().flex_1().min_w_0().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(r.subject.clone()))
@@ -22044,16 +22401,22 @@ impl OxideGitApp {
                                 .size_full()
                                 .into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::ConfirmAbortOp(op) => {
                 let op_label = op.label();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -22073,11 +22436,14 @@ impl OxideGitApp {
                     },
                     Vec::new(),
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_abort_op(op);
                             cx.notify();
                         });
@@ -22086,52 +22452,101 @@ impl OxideGitApp {
                 );
             }
             Modal::ConfirmAcceptAllConflicts { path, mode, count } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let p_ok = path.clone();
-                let side_lbl = if mode == "ours" { "Yours" } else { "Incoming" };
+                let side_lbl = if mode == "ours" { "yours" } else { "incoming" };
                 let conflict_word = if count == 1 { "conflict" } else { "conflicts" };
-                dialog_card(size_for_width(460.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.mod_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Accept All {side_lbl}?"))))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Overwrite all {count} {conflict_word} in '{path}' with {side_lbl} and stage it?")))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("aa_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(danger_btn("aa_ok", format!("Accept All {side_lbl}"), &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.modal = None;
-                            this.do_resolve_conflict_file(p_ok.clone(), mode);
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.mod_fg,
+                        title: format!("Accept all {side_lbl}?").into(),
+                        description: Some(format!("Overwrite all {count} {conflict_word} in '{path}' with {side_lbl} and stage it.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Accept all {side_lbl}").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_resolve_conflict_file(p_ok.clone(), mode); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmContinueOp { op, files } => {
-                let preview: Vec<String> = files.iter().take(12).cloned().collect();
-                let extra = files.len().saturating_sub(preview.len());
-                dialog_card(size_for_width(480.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/check-circle.svg", 16.0, p.add_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Continue {}?", op.label()))))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("All conflicts are resolved. Proceed with the following {} staged file(s):", files.len())))
-                    .when(!preview.is_empty(), |d| {
-                        d.child(
-                            div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().gap(px(3.0))
-                                .children(preview.into_iter().map(|f| {
-                                    div().flex().items_center().gap(px(6.0)).text_size(px(FONT_XS)).font_family("Cascadia Mono").text_color(rgb(p.text_pri))
-                                        .child(icon("icons/check.svg", 11.0, p.add_fg))
-                                        .child(f)
-                                }))
-                                .when(extra > 0, |dd| dd.child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!("…and {extra} more")))),
-                        )
-                    })
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("co_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("co_ok", "Continue", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.modal = None;
-                            this.do_continue_op();
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let op_lower = op.label().to_ascii_lowercase();
+                let body = if files.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![dialog_affected_items_box(&files, &p)]
+                };
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/check-circle.svg",
+                        icon_color: p.add_fg,
+                        title: format!("Continue {op_lower}?").into(),
+                        description: Some(format!("All conflicts are resolved. Proceed with {} staged file(s).", files.len()).into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Continue {op_lower}").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    body,
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; this.do_continue_op(); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::SquashLastN { n } => {
-                dialog_card(size_for_width(460.0), max_h, &p)
-                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Squash Last N Commits"))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.mod_fg)).child("Combines the latest N commits on the current branch into a single commit via soft reset."))
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/commit.svg",
+                        icon_color: p.mod_fg,
+                        title: "Squash last N commits".into(),
+                        description: Some("Combines the latest N commits on the current branch into a single commit via soft reset.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Squash {n} commits").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().flex().items_center().gap(px(6.0))
                             .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Commits:"))
                             .children([2usize, 3, 4, 5, 8, 10].into_iter().map(|k| {
@@ -22140,36 +22555,51 @@ impl OxideGitApp {
                                     .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
                                     .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                     .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.modal = Some(Modal::SquashLastN { n: k });
                                         cx.notify();
                                     }))
                                     .child(format!("{k}"))
-                            })),
-                    )
-                    .child(self.squash_msg_input.clone())
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("sq_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("sq_ok", &format!("Squash {n}"), &p).on_click(cx.listener(move |this, _, _, cx| this.do_squash_last_n(n, cx)))),
-                    )
-                    .into_any_element()
+                            }))
+                            .into_any_element(),
+                        self.squash_msg_input.clone().into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_squash_last_n(n, cx)); },
+                    None,
+                );
             }
             Modal::CompareBranches { base, compare, commits, files, loading, error } => {
                 let cc = commits.len();
                 let fc = files.len();
                 let branch_names: Vec<String> = self.branches.iter().filter(|b| !b.is_remote).map(|b| b.name.clone()).collect();
                 let cmp_for_base = compare.clone();
-                dialog_card(size_for_width(780.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/branch.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Compare: {base}..{compare}"))))
-                            .child(secondary_btn("cmp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: format!("Compare: {base}..{compare}").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().flex().items_center().gap(px(6.0)).flex_wrap()
                             .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Base:"))
                             .children(branch_names.into_iter().take(6).enumerate().map(|(ix, bn)| {
@@ -22180,15 +22610,14 @@ impl OxideGitApp {
                                     .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
                                     .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                     .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.open_compare_branches(bn.clone(), cmp_c.clone());
                                         cx.notify();
                                     }))
                                     .child(bn_lbl)
-                            })),
-                    )
-                    .child(
+                            }))
+                            .into_any_element(),
                         div().h(px(360.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Comparing branches…", "", p.accent, &p)
@@ -22202,7 +22631,7 @@ impl OxideGitApp {
                                             .children(commits.into_iter().take(12).enumerate().map(|(ix, c)| {
                                                 let hj = c.hash.clone();
                                                 div().id(("cmpc", ix)).px(px(10.0)).py(px(5.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().gap(px(6.0)).cursor_pointer()
+                                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().gap(px(6.0)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| this.jump_to_commit(&hj, cx)))
                                                     .child(div().font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.accent)).child(c.short_hash))
                                                     .child(div().flex_1().min_w_0().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(c.subject))
@@ -22222,53 +22651,79 @@ impl OxideGitApp {
                                     )
                                     .into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::FixMistake => {
                 let can_redo = !self.redo_commit_stack.is_empty();
                 let op = self.status.active_op;
-                dialog_card(size_for_width(520.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/undo.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Fix a Mistake")))
-                            .child(secondary_btn("fm_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Choose a safe recovery action. Uncommitted files are kept whenever possible."))
-                    .child(
-                        div().flex().flex_col().gap(px(6.0))
-                            .child(secondary_btn("fm_undo", "Undo last commit (keep changes staged)", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = Some(Modal::ConfirmUndoCommit);
-                                cx.notify();
-                            })))
-                            .when(can_redo, |d| {
-                                d.child(secondary_btn("fm_redo", "Redo last undone commit", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
-                                    this.modal = None;
-                                    this.do_redo_last_commit();
-                                    cx.notify();
-                                })))
-                            })
-                            .child(secondary_btn("fm_reflog", "Open Reflog Recovery (deleted branches / hard resets)…", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
-                                this.open_reflog_modal();
-                                cx.notify();
-                            })))
-                            .child(secondary_btn("fm_stash", "Inspect saved Stashes…", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/undo.svg",
+                        icon_color: p.accent,
+                        title: "Fix a mistake".into(),
+                        description: Some("Choose a safe recovery action. Uncommitted files are kept whenever possible.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![div().flex().flex_col().gap(px(6.0))
+                        .child(secondary_btn("fm_undo", "Undo last commit (keep changes staged)", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
+                            this.modal = Some(Modal::ConfirmUndoCommit);
+                            cx.notify();
+                        })))
+                        .when(can_redo, |d| {
+                            d.child(secondary_btn("fm_redo", "Redo last undone commit", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
                                 this.modal = None;
-                                this.active_tab = ActiveTab::Stashes;
-                                this.branches_subtab = BranchesSubTab::Stashes;
+                                this.pending_root_focus = true;
+                                this.do_redo_last_commit();
                                 cx.notify();
                             })))
-                            .when(op != ActiveGitOp::None, |d| {
-                                d.child(danger_btn("fm_abort", &format!("Abort active {}…", op.label()), &p).w_full().on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal = Some(Modal::ConfirmAbortOp(op));
-                                    cx.notify();
-                                })))
-                            }),
-                    )
-                    .into_any_element()
+                        })
+                        .child(secondary_btn("fm_reflog", "Open Reflog recovery (deleted branches / hard resets)…", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
+                            this.open_reflog_modal();
+                            cx.notify();
+                        })))
+                        .child(secondary_btn("fm_stash", "Inspect saved stashes…", &p).w_full().on_click(cx.listener(|this, _, _, cx| {
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            this.active_tab = ActiveTab::Stashes;
+                            this.branches_subtab = BranchesSubTab::Stashes;
+                            cx.notify();
+                        })))
+                        .when(op != ActiveGitOp::None, |d| {
+                            d.child(danger_btn("fm_abort", &format!("Abort active {}…", op.label()), &p).w_full().on_click(cx.listener(move |this, _, _, cx| {
+                                this.modal = Some(Modal::ConfirmAbortOp(op));
+                                cx.notify();
+                            })))
+                        })
+                        .into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::ShortcutCheatSheet => {
                 let rows = [
@@ -22338,7 +22793,7 @@ impl OxideGitApp {
                 })).into_any_element();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Picker,
@@ -22358,6 +22813,8 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     |_, _| {},
@@ -22385,45 +22842,73 @@ impl OxideGitApp {
                 );
                 let diag = oxide_core::service::redact_secrets(&raw_diag);
                 let diag_cp = diag.clone();
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/alert.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Report a Problem")))
-                            .child(secondary_btn("rp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("All tokens, credentials, and local repository paths are excluded from this snapshot."))
-                    .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_pri)).child(diag))
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(primary_btn("rp_copy", "Copy Diagnostics", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(diag_cp.clone()));
-                                this.set_toast("Copied redacted diagnostics to clipboard", false);
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.accent,
+                        title: "Report a problem".into(),
+                        description: Some("All tokens, credentials, and local repository paths are excluded from this snapshot.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Copy diagnostics".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_pri)).child(diag).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(diag_cp.clone()));
+                            this.set_toast("Copied redacted diagnostics to clipboard", false);
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::Workspaces => {
                 let workspaces = self.config.workspaces.clone();
-                dialog_card(size_for_width(680.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/folder.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Workspaces ({})", workspaces.len())))
-                                .child(pill_badge(
-                                    {
-                                        let n = self.config.open_repo_tabs.len();
-                                        if n == 1 { "1 open tab".to_string() } else { format!("{n} open tabs") }
-                                    },
-                                    p.accent,
-                                    p.accent_bg,
-                                )))
-                            .child(secondary_btn("ws_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let open_tabs_n = self.config.open_repo_tabs.len();
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/folder.svg",
+                        icon_color: p.accent,
+                        title: format!("Workspaces ({})", workspaces.len()).into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            pill_badge(
+                                if open_tabs_n == 1 { "1 open tab".to_string() } else { format!("{open_tabs_n} open tabs") },
+                                p.accent,
+                                p.accent_bg,
+                            ).into_any_element(),
+                        ),
+                    },
+                    vec![
                         div().flex().items_center().gap(px(8.0))
                             .child(div().flex_1().child(self.workspace_name_input.clone()))
                             .when_some(self.repo_path.clone(), |d, cur_rp| {
@@ -22445,10 +22930,8 @@ impl OxideGitApp {
                             })
                             .child(primary_btn("ws_scan", "Scan Folder…", true, &p).h(px(30.0)).on_click(cx.listener(|this, _, _, cx| {
                                 this.pick_folder_for("scan_ws", cx);
-                            }))),
-                    )
-                    .child(
-                        div().max_h(px(340.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().child(
+                            }))).into_any_element(),
+                        div().id("ws_list_scroll").max_h(px(340.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col().child(
                             if workspaces.is_empty() {
                                 render_diff_empty_state("icons/folder.svg", "No workspaces yet", "Enter a name and click 'Scan Folder…' to auto-discover Git repositories.", p.text_muted, &p)
                             } else {
@@ -22460,7 +22943,7 @@ impl OxideGitApp {
                                                 .child(div().flex().items_center().gap(px(8.0))
                                                     .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(ws.name))
                                                     .child(pill_badge(format!("{} repos", ws.repos.len()), p.text_sec, p.bg_elevated)))
-                                                .child(div().id(("wsdel", wi)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).cursor_pointer()
+                                                .child(div().id(("wsdel", wi)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.config.workspaces.retain(|w| w.id != wid);
                                                         this.config.save();
@@ -22474,7 +22957,7 @@ impl OxideGitApp {
                                                 div().id(("wsr", wi * 100 + ri)).px(px(7.0)).py(px(2.0)).rounded(px(R_SM))
                                                     .bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
                                                     .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                    .text_size(px(FONT_XS)).text_color(rgb(p.accent)).cursor_pointer()
+                                                    .text_size(px(FONT_XS)).text_color(rgb(p.accent)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.modal = None;
                                                         this.open_repo(PathBuf::from(&rp), cx);
@@ -22484,30 +22967,80 @@ impl OxideGitApp {
                                         )
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
-            Modal::ConfirmRemoveIndexLock { age_secs } => dialog_card(size_for_width(440.0), max_h, &p)
-                .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove .git/index.lock?")))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Lock file age: {age_secs}s. Only remove this if no other Git command is currently running.")))
-                .child(div().flex().justify_end().gap(px(8.0))
-                    .child(secondary_btn("il_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                    .child(danger_btn("il_ok", "Remove Lock", &p).on_click(cx.listener(|this, _, _, cx| { this.do_remove_index_lock(); cx.notify(); }))))
-                .into_any_element(),
+            Modal::ConfirmRemoveIndexLock { age_secs } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: "Remove .git/index.lock?".into(),
+                        description: Some(format!("Lock file age: {age_secs}s. Only remove this if no other Git command is currently running.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Remove lock".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_remove_index_lock(); cx.notify(); }); },
+                    None,
+                );
+            }
             Modal::ConfirmRemoveRemote { name } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let n_ok = name.clone();
-                dialog_card(size_for_width(440.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Remove Remote")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Remove remote '{name}' from this repository? Local commits and branches are not deleted.")))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("rr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = Some(Modal::Settings); cx.notify(); })))
-                        .child(danger_btn("rr_ok", "Remove Remote", &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.modal = Some(Modal::Settings);
-                            this.do_remove_remote(n_ok.clone());
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Remove remote '{name}'?").into(),
+                        description: Some("Local commits and branches are not deleted.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Remove remote".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = Some(Modal::Settings); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = Some(Modal::Settings); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = Some(Modal::Settings); this.do_remove_remote(n_ok.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::BranchCleanup { items, selected, loading, error } => {
                 let sel_count = selected.len();
@@ -22515,21 +23048,35 @@ impl OxideGitApp {
                 let sel_vec: Vec<String> = selected.iter().cloned().collect();
                 let list_clone = items.clone();
                 let sel_clone = selected.clone();
-                dialog_card(size_for_width(620.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/branch.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Branch Cleanup ({})", items.len()))))
-                            .child(secondary_btn("bc_sel_m", "Select Merged", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: format!("Branch cleanup ({})", items.len()).into(),
+                        description: Some("Merged, [gone] upstream, or 30+ day old local branches. Current and protected branches are never shown. Deletion uses safe git branch -d.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: (sel_count > 0).then(|| format!("Delete selected ({sel_count})…").into()),
+                        primary_enabled: sel_count > 0,
+                        extra_footer_left: Some(
+                            secondary_btn("bc_sel_m", "Select merged", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(Modal::BranchCleanup { selected, .. }) = this.modal.as_mut() {
                                     *selected = merged_names.iter().cloned().collect();
                                 }
                                 cx.notify();
-                            }))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Merged, [gone] upstream, or 30+ day old local branches. Current and protected branches are never shown. Deletion uses safe git branch -d."))
-                    .child(if loading {
+                            })).into_any_element(),
+                        ),
+                    },
+                    vec![if loading {
                         div().py(px(24.0)).text_size(px(FONT_SM)).text_color(rgb(p.text_muted)).child("Scanning branches…").into_any_element()
                     } else if let Some(err) = error {
                         div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err).into_any_element()
@@ -22543,7 +23090,7 @@ impl OxideGitApp {
                                 div().id(("bcr", ix)).px(px(10.0)).py(px(7.0)).rounded(px(R_MD))
                                     .bg(rgb(if checked { p.bg_selected } else { p.bg_panel }))
                                     .border_1().border_color(rgb(if checked { p.accent } else { p.border_subtle }))
-                                    .flex().items_center().justify_between().gap(px(8.0)).cursor_pointer()
+                                    .flex().items_center().justify_between().gap(px(8.0)).cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(Modal::BranchCleanup { selected, .. }) = this.modal.as_mut() {
                                             if !selected.remove(&bname) {
@@ -22558,7 +23105,7 @@ impl OxideGitApp {
                                                 .bg(rgb(if checked { p.accent } else { p.bg_input }))
                                                 .border_1().border_color(rgb(if checked { p.accent } else { p.border }))
                                                 .flex().items_center().justify_center()
-                                                .when(checked, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
+                                                .when(checked, |d| d.child(icon("icons/check.svg", 10.0, p.text_on_accent))))
                                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(b.name)),
                                     )
                                     .child(
@@ -22570,126 +23117,192 @@ impl OxideGitApp {
                                     )
                             }))
                             .into_any_element()
-                    })
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("bc_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .when(sel_count > 0, |d| d.child(danger_btn("bc_del", format!("Delete Selected ({sel_count})…"), &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = Some(Modal::ConfirmBranchCleanup { branches: sel_vec.clone() });
-                                cx.notify();
-                            })))),
-                    )
-                    .into_any_element()
+                    }],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.modal = Some(Modal::ConfirmBranchCleanup { branches: sel_vec.clone() }); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmBranchCleanup { branches } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let b_ok = branches.clone();
-                let list_preview = branches.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
-                dialog_card(size_for_width(460.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child(format!("Safely delete {} branch(es)?", branches.len()))))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Branches: {list_preview}{}", if branches.len() > 8 { " …" } else { "" })))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Uses git branch -d, so unmerged commits will never be discarded."))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("bcc_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.open_branch_cleanup_modal(); cx.notify(); })))
-                        .child(danger_btn("bcc_ok", "Delete Safely", &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.do_delete_cleanup_branches(b_ok.clone());
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                let count = branches.len();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Delete {count} merged branch(es)?").into(),
+                        description: Some("Uses git branch -d, so unmerged commits will never be discarded.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Delete {count} branch(es)").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&branches, &p)],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.open_branch_cleanup_modal(); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.open_branch_cleanup_modal(); cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_delete_cleanup_branches(b_ok.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::CleanFiles { include_ignored, files, loading, error } => {
                 let count = files.len();
                 let preview_list = files.clone();
-                dialog_card(size_for_width(580.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/trash.svg", 16.0, p.del_fg))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Clean Untracked Files ({count})"))))
-                            .child(
-                                div().id("cf_inc_ign").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
-                                    .bg(rgb(if include_ignored { p.del_bg } else { p.bg_elevated }))
-                                    .border_1().border_color(rgb(if include_ignored { p.del_fg } else { p.border_subtle }))
-                                    .text_size(px(11.0)).text_color(rgb(if include_ignored { p.del_fg } else { p.text_sec }))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_clean_files_modal(!include_ignored);
-                                        cx.notify();
-                                    }))
-                                    .child(if include_ignored { "✓ Include ignored (-x)" } else { "Include ignored (-x)" }),
-                            ),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Preview from git clean -nd. Removed files are permanently deleted and cannot be recovered."))
-                    .child(if loading {
-                        div().py(px(20.0)).text_size(px(FONT_SM)).text_color(rgb(p.text_muted)).child("Scanning working tree…").into_any_element()
-                    } else if let Some(err) = error {
-                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err).into_any_element()
-                    } else if preview_list.is_empty() {
-                        div().py(px(20.0)).text_size(px(FONT_SM)).text_color(rgb(p.add_fg)).child("Nothing to clean — working tree has no matching untracked files.").into_any_element()
-                    } else {
-                        div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                            .flex().flex_col().gap(px(3.0))
-                            .children(preview_list.into_iter().take(16).map(|fp| {
-                                div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).truncate().child(fp)
-                            }))
-                            .when(count > 16, |d| {
-                                d.child(div().pt(px(2.0)).text_size(px(10.5)).text_color(rgb(p.text_muted)).child(format!("… and {} more", count - 16)))
-                            })
-                            .into_any_element()
-                    })
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("cf_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .when(count > 0 && !loading, |d| {
-                                d.child(danger_btn("cf_confirm", format!("Clean {count} item(s)"), &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.do_clean_files(include_ignored);
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let body_el = if loading {
+                    div().py(px(20.0)).text_size(px(FONT_SM)).text_color(rgb(p.text_muted)).child("Scanning working tree…").into_any_element()
+                } else if let Some(err) = error {
+                    div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err).into_any_element()
+                } else if preview_list.is_empty() {
+                    div().py(px(20.0)).text_size(px(FONT_SM)).text_color(rgb(p.add_fg)).child("Nothing to clean — working tree has no matching untracked files.").into_any_element()
+                } else {
+                    dialog_affected_items_box(&preview_list, &p)
+                };
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Clean untracked files ({count})").into(),
+                        description: Some("Preview from git clean -nd. Removed files are permanently deleted and cannot be recovered.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: (count > 0 && !loading).then(|| format!("Clean {count} item(s)").into()),
+                        primary_enabled: count > 0 && !loading,
+                        extra_footer_left: Some(
+                            div().id("cf_inc_ign").px(px(8.0)).py(px(3.0)).rounded(px(R_SM))
+                                .bg(rgb(if include_ignored { p.del_bg } else { p.bg_elevated }))
+                                .border_1().border_color(rgb(if include_ignored { p.del_fg } else { p.border_subtle }))
+                                .text_size(px(11.0)).text_color(rgb(if include_ignored { p.del_fg } else { p.text_sec }))
+                                .cursor_default()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_clean_files_modal(!include_ignored);
                                     cx.notify();
-                                })))
-                            }),
-                    )
-                    .into_any_element()
+                                }))
+                                .child(if include_ignored { "✓ Include ignored (-x)" } else { "Include ignored (-x)" })
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![body_el],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_clean_files(include_ignored); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::ConfirmRestoreFile { hash, path } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let short: String = hash.chars().take(7).collect();
                 let h_ok = hash.clone();
                 let p_ok = path.clone();
-                dialog_card(size_for_width(460.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/undo.svg", 16.0, p.accent)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Restore file from commit?")))
-                    .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("{path}  ←  {short}")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Runs git checkout <hash> -- <path>. Any uncommitted changes to this file will be overwritten."))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("rf_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("rf_ok", "Restore File", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.do_restore_file_from_commit(h_ok.clone(), p_ok.clone());
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/undo.svg",
+                        icon_color: p.accent,
+                        title: "Restore file from commit?".into(),
+                        description: Some("Runs git checkout <hash> -- <path>. Any uncommitted changes to this file will be overwritten.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Restore file".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![dialog_affected_items_box(&[format!("{path}  ←  {short}")], &p)],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_restore_file_from_commit(h_ok.clone(), p_ok.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::CommitHookFailed { summary, desc, amend, push_after, output } => {
                 let out_copy = output.clone();
                 let s_nv = summary.clone();
                 let d_nv = desc.clone();
-                dialog_card(size_for_width(620.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Commit failed (hook or check error)")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Fix the issue reported below, or explicitly bypass Git hooks with --no-verify."))
-                    .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.del_bg))
-                        .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_pri))
-                        .child(output.chars().take(1200).collect::<String>()))
-                    .child(div().flex().items_center().justify_between().gap(px(8.0))
-                        .child(secondary_btn("hf_copy", "Copy Output", &p).on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(out_copy.clone()));
-                            this.set_toast("Copied hook output", false);
-                            cx.notify();
-                        })))
-                        .child(div().flex().gap(px(8.0))
-                            .child(secondary_btn("hf_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("hf_noverify", "Commit without hooks", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(repo) = this.repo_path.clone() {
-                                    this.modal = None;
-                                    this.do_commit_exec(repo, s_nv.clone(), d_nv.clone(), amend, push_after, true);
-                                }
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: "Commit failed (hook or check error)".into(),
+                        description: Some("Fix the issue reported below, or explicitly bypass Git hooks with --no-verify.".into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Commit without hooks".into()),
+                        primary_enabled: true,
+                        extra_footer_left: Some(
+                            secondary_btn("hf_copy", "Copy output", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(out_copy.clone()));
+                                this.set_toast("Copied hook output", false);
                                 cx.notify();
-                            })))))
-                    .into_any_element()
+                            })).into_any_element(),
+                        ),
+                    },
+                    vec![div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.del_bg))
+                        .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_pri))
+                        .child(output.chars().take(1200).collect::<String>())
+                        .into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            if let Some(repo) = this.repo_path.clone() {
+                                this.modal = None;
+                                this.pending_root_focus = true;
+                                this.do_commit_exec(repo, s_nv.clone(), d_nv.clone(), amend, push_after, true);
+                            }
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::Insights { data, loading, error } => {
                 let mut body: Vec<gpui::AnyElement> = Vec::new();
@@ -22803,7 +23416,7 @@ impl OxideGitApp {
                     .into_any_element();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Large,
                         kind: DialogKind::Picker,
@@ -22823,6 +23436,8 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     |_, _| {},
@@ -22832,107 +23447,142 @@ impl OxideGitApp {
             Modal::Bisect { status, good_ref, last_output } => {
                 let good_start = good_ref.clone();
                 let choices = ["HEAD~2", "HEAD~5", "HEAD~10", "HEAD~25"];
-                dialog_card(size_for_width(580.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0))
-                        .child(icon("icons/search.svg", 16.0, p.accent))
-                        .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(if status.active { "Git Bisect (Active)" } else { "Git Bisect" })))
-                    .child(if !status.active {
-                        div().flex().flex_col().gap(px(10.0))
-                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Binary-search commits between a known good commit and HEAD (bad). Choose a good starting ref below:"))
-                            .child(div().flex().items_center().gap(px(6.0))
-                                .children(choices.into_iter().enumerate().map(|(ix, rf)| {
-                                    let active = good_ref == rf;
-                                    let rf_s = rf.to_string();
-                                    div().id(("bgood", ix)).px(px(9.0)).py(px(4.0)).rounded(px(R_SM))
-                                        .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
-                                        .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
-                                        .font_family("Cascadia Mono").text_size(px(11.0))
-                                        .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(Modal::Bisect { good_ref, .. }) = this.modal.as_mut() {
-                                                *good_ref = rf_s.clone();
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(rf)
-                                }))
-                                .when(!good_ref.is_empty() && !choices.contains(&good_ref.as_str()), |d| {
-                                    d.child(pill_badge(good_ref.clone(), p.accent, p.accent_bg))
-                                }))
-                            .child(div().flex().justify_end().gap(px(8.0))
-                                .child(secondary_btn("bs_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                                .child(primary_btn("bs_start", format!("Start Bisect (good={good_start})"), true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.do_bisect_op("start", good_start.clone());
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let is_active = status.active;
+                let gs_btn = good_start.clone();
+                let body_el = if !is_active {
+                    div().flex().flex_col().gap(px(10.0))
+                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Binary-search commits between a known good commit and HEAD (bad). Choose a good starting ref below:"))
+                        .child(div().flex().items_center().gap(px(6.0))
+                            .children(choices.into_iter().enumerate().map(|(ix, rf)| {
+                                let active = good_ref == rf;
+                                let rf_s = rf.to_string();
+                                div().id(("bgood", ix)).px(px(9.0)).py(px(4.0)).rounded(px(R_SM))
+                                    .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                    .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                    .font_family("Cascadia Mono").text_size(px(11.0))
+                                    .text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                    .cursor_default()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Modal::Bisect { good_ref, .. }) = this.modal.as_mut() {
+                                            *good_ref = rf_s.clone();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(rf)
+                            }))
+                            .when(!good_ref.is_empty() && !choices.contains(&good_ref.as_str()), |d| {
+                                d.child(pill_badge(good_ref.clone(), p.accent, p.accent_bg))
+                            }))
+                        .into_any_element()
+                } else {
+                    div().flex().flex_col().gap(px(10.0))
+                        .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .flex().flex_col().gap(px(4.0))
+                            .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child("Current commit to test"))
+                            .child(div().flex().items_center().gap(px(8.0))
+                                .child(pill_badge(status.current_sha, p.accent, p.accent_bg))
+                                .child(div().text_size(px(FONT_SM)).text_color(rgb(p.text_pri)).truncate().child(status.current_subject))))
+                        .when_some(last_output, |d, txt| {
+                            d.child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
+                                .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec))
+                                .child(txt.chars().take(420).collect::<String>()))
+                        })
+                        .child(div().flex().items_center().justify_between().gap(px(8.0))
+                            .child(div().flex().gap(px(6.0))
+                                .child(primary_btn("bs_good", "Good", true, &p).on_click(cx.listener(|this, _, _, cx| {
+                                    this.do_bisect_op("good", String::new());
+                                    cx.notify();
+                                })))
+                                .child(danger_btn("bs_bad", "Bad", &p).on_click(cx.listener(|this, _, _, cx| {
+                                    this.do_bisect_op("bad", String::new());
+                                    cx.notify();
+                                })))
+                                .child(secondary_btn("bs_skip", "Skip", &p).on_click(cx.listener(|this, _, _, cx| {
+                                    this.do_bisect_op("skip", String::new());
                                     cx.notify();
                                 }))))
-                            .into_any_element()
-                    } else {
-                        div().flex().flex_col().gap(px(10.0))
-                            .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                .flex().flex_col().gap(px(4.0))
-                                .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child("CURRENT COMMIT TO TEST"))
-                                .child(div().flex().items_center().gap(px(8.0))
-                                    .child(pill_badge(status.current_sha, p.accent, p.accent_bg))
-                                    .child(div().text_size(px(FONT_SM)).text_color(rgb(p.text_pri)).truncate().child(status.current_subject))))
-                            .when_some(last_output, |d, txt| {
-                                d.child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
-                                    .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec))
-                                    .child(txt.chars().take(420).collect::<String>()))
-                            })
-                            .child(div().flex().items_center().justify_between().gap(px(8.0))
-                                .child(div().flex().gap(px(6.0))
-                                    .child(primary_btn("bs_good", "Good", true, &p).on_click(cx.listener(|this, _, _, cx| {
-                                        this.do_bisect_op("good", String::new());
-                                        cx.notify();
-                                    })))
-                                    .child(danger_btn("bs_bad", "Bad", &p).on_click(cx.listener(|this, _, _, cx| {
-                                        this.do_bisect_op("bad", String::new());
-                                        cx.notify();
-                                    })))
-                                    .child(secondary_btn("bs_skip", "Skip", &p).on_click(cx.listener(|this, _, _, cx| {
-                                        this.do_bisect_op("skip", String::new());
-                                        cx.notify();
-                                    }))))
-                                .child(secondary_btn("bs_reset", "Reset / Exit", &p).on_click(cx.listener(|this, _, _, cx| {
-                                    this.do_bisect_op("reset", String::new());
-                                    cx.notify();
-                                }))))
-                            .into_any_element()
-                    })
-                    .into_any_element()
+                            .child(secondary_btn("bs_reset", "Reset / Exit", &p).on_click(cx.listener(|this, _, _, cx| {
+                                this.do_bisect_op("reset", String::new());
+                                cx.notify();
+                            }))))
+                        .into_any_element()
+                };
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/search.svg",
+                        icon_color: p.accent,
+                        title: if is_active { "Git bisect (active)".into() } else { "Git bisect".into() },
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: (!is_active).then(|| format!("Start bisect (good={gs_btn})").into()),
+                        primary_enabled: !is_active,
+                        extra_footer_left: None,
+                    },
+                    vec![body_el],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_bisect_op("start", good_start.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::InteractiveRebase { base_ref, entries, count, loading, error } => {
                 let n_total = entries.len();
                 let list_clone = entries.clone();
                 let br_ok = base_ref.clone();
                 let ent_ok = entries.clone();
-                dialog_card(size_for_width(700.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/history.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Interactive Rebase ({n_total})"))))
-                            .child(
-                                div().flex().items_center().gap(px(4.0))
-                                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Last:"))
-                                    .children([5usize, 10, 20].into_iter().map(|k| {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_start = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/history.svg",
+                        icon_color: p.accent,
+                        title: format!("Interactive rebase ({n_total})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: (!loading && n_total >= 2).then(|| "Start rebase…".into()),
+                        primary_enabled: !loading && n_total >= 2,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(4.0))
+                                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Last:"))
+                                .children([5usize, 10, 20].into_iter().map(|k| {
                                         let active = count == k;
                                         div().id(("irn", k)).px(px(7.0)).py(px(2.0)).rounded(px(R_SM))
                                             .bg(if active { rgb(p.accent_bg) } else { rgb(p.bg_elevated) })
                                             .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                             .text_size(px(11.0)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                            .cursor_pointer()
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.open_interactive_rebase_modal(k);
                                                 cx.notify();
                                             }))
                                             .child(format!("{k}"))
-                                    })),
-                            ),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Oldest commit (applied first) at top. Reorder with ↑/↓ or click an action pill. Uncommitted changes must be clean first."))
-                    .child(if loading {
+                                    })).into_any_element(),
+                        ),
+                    },
+                    vec![
+                        div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Oldest commit (applied first) at top. Reorder with ↑/↓ or click an action pill. Uncommitted changes must be clean first.").into_any_element(),
+                        if loading {
                         div().py(px(24.0)).text_size(px(FONT_SM)).text_color(rgb(p.text_muted)).child("Loading commits…").into_any_element()
                     } else if let Some(err) = error {
                         div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err).into_any_element()
@@ -22955,7 +23605,7 @@ impl OxideGitApp {
                                                 div().id(("irup", ix)).w(px(20.0)).h(px(20.0)).rounded(px(R_SM)).bg(rgb(p.bg_elevated))
                                                     .flex().items_center().justify_center().text_size(px(11.0))
                                                     .text_color(rgb(if ix > 0 { p.text_sec } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if ix > 0 {
                                                             if let Some(Modal::InteractiveRebase { entries, .. }) = this.modal.as_mut() {
@@ -22970,7 +23620,7 @@ impl OxideGitApp {
                                                 div().id(("irdn", ix)).w(px(20.0)).h(px(20.0)).rounded(px(R_SM)).bg(rgb(p.bg_elevated))
                                                     .flex().items_center().justify_center().text_size(px(11.0))
                                                     .text_color(rgb(if ix + 1 < n_total { p.text_sec } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if let Some(Modal::InteractiveRebase { entries, .. }) = this.modal.as_mut() {
                                                             if ix + 1 < entries.len() {
@@ -22986,7 +23636,7 @@ impl OxideGitApp {
                                                     .bg(rgb(abg)).border_1().border_color(rgb(p.border_subtle))
                                                     .flex().items_center().justify_center().text_size(px(10.0))
                                                     .font_weight(FontWeight::SEMIBOLD).text_color(rgb(afg))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         if let Some(Modal::InteractiveRebase { entries, .. }) = this.modal.as_mut() {
                                                             if let Some(item) = entries.get_mut(ix) {
@@ -23010,38 +23660,61 @@ impl OxideGitApp {
                                     )
                             }))
                             .into_any_element()
-                    })
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("ir_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .when(!loading && n_total >= 2, |d| d.child(danger_btn("ir_start", "Start Rebase…", &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = Some(Modal::ConfirmInteractiveRebase {
-                                    base_ref: br_ok.clone(),
-                                    entries: ent_ok.clone(),
-                                });
-                                cx.notify();
-                            })))),
-                    )
-                    .into_any_element()
+                    }],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_start.update(cx, |this, cx| {
+                            this.modal = Some(Modal::ConfirmInteractiveRebase {
+                                base_ref: br_ok.clone(),
+                                entries: ent_ok.clone(),
+                            });
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::ConfirmInteractiveRebase { base_ref, entries } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let picks = entries.iter().filter(|e| e.action == git_ops::RebaseAction::Pick).count();
                 let fixups = entries.iter().filter(|e| e.action == git_ops::RebaseAction::Fixup).count();
                 let squashes = entries.iter().filter(|e| e.action == git_ops::RebaseAction::Squash).count();
                 let drops = entries.iter().filter(|e| e.action == git_ops::RebaseAction::Drop).count();
                 let br_ok = base_ref.clone();
-                let ent_ok = entries.clone();
-                dialog_card(size_for_width(460.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child("Run Interactive Rebase?")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Plan: {picks} pick, {fixups} fixup, {squashes} squash, {drops} drop.")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("This rewrites local branch history. If any conflict occurs, the 3-way conflict editor opens automatically with Continue and Abort."))
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("irc_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(danger_btn("irc_ok", "Rewrite History", &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.do_run_interactive_rebase(br_ok.clone(), ent_ok.clone());
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                let ent_items = entries.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: "Run interactive rebase?".into(),
+                        description: Some(format!("Plan: {picks} pick, {fixups} fixup, {squashes} squash, {drops} drop. This rewrites local branch history.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Rewrite history".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_run_interactive_rebase(br_ok.clone(), ent_items.clone()); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::MergePr { pr_number, title, head_ref, base_ref, method, merge_state } => {
                 let mut allowed = Vec::new();
@@ -23115,7 +23788,7 @@ impl OxideGitApp {
                                 .flex().flex_col().gap(px(4.0))
                                 .child(div().text_size(px(11.0)).text_color(rgb(p.del_fg)).child("Warning: required checks or branch protections are blocking this merge. Proceeding requires admin bypass privileges."))
                                 .child(
-                                    div().id("mp_admin_bypass").flex().items_center().gap(px(6.0)).cursor_pointer()
+                                    div().id("mp_admin_bypass").flex().items_center().gap(px(6.0)).cursor_default()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.merge_admin_bypass = !this.merge_admin_bypass;
                                             cx.notify();
@@ -23124,7 +23797,7 @@ impl OxideGitApp {
                                             .bg(rgb(if self.merge_admin_bypass { p.del_fg } else { p.bg_input }))
                                             .border_1().border_color(rgb(p.del_fg))
                                             .flex().items_center().justify_center()
-                                            .when(self.merge_admin_bypass, |cb| cb.child(icon("icons/check.svg", 9.0, 0xffffff))))
+                                            .when(self.merge_admin_bypass, |cb| cb.child(icon("icons/check.svg", 9.0, p.text_on_accent))))
                                         .child(div().text_size(px(10.5)).text_color(rgb(p.del_fg)).child("Confirm admin bypass (only if repository permits)")),
                                 )
                                 .into_any_element(),
@@ -23139,7 +23812,7 @@ impl OxideGitApp {
                                 .bg(rgb(if active { p.accent_bg } else { p.bg_panel }))
                                 .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                 .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(Modal::MergePr { method: mm, .. }) = this.modal.as_mut() {
                                         *mm = m;
@@ -23175,7 +23848,7 @@ impl OxideGitApp {
                                     let gh2 = gh.clone();
                                     let nid = node_id.clone();
                                     this.modal = None;
-                                    this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge...", move || {
+                                    this.run_write_action(WriteAction::EnablePrAutoMerge, "Enabling auto-merge…", move || {
                                         github::enable_pr_auto_merge(&gh2, &tok, &nid, method)?;
                                         Ok(format!("Enabled auto-merge ({})", method.label()))
                                     }, false);
@@ -23189,7 +23862,7 @@ impl OxideGitApp {
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Medium,
                         kind: DialogKind::Form,
@@ -23209,8 +23882,10 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.merge_admin_bypass = false; this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.merge_admin_bypass = false; this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.merge_admin_bypass = false; this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.merge_admin_bypass = false; this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         if !can_confirm {
                             return;
@@ -23259,7 +23934,7 @@ impl OxideGitApp {
                         .bg(rgb(p.bg_panel))
                         .border_1()
                         .border_color(rgb(if checked && enabled { p.accent } else { p.border_subtle }))
-                        .when(enabled, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_pointer())
+                        .when(enabled, |d| d.hover(|s| s.bg(rgb(p.bg_hover))).cursor_default())
                         .when(!enabled, |d| d.opacity(0.6))
                         .flex()
                         .items_start()
@@ -23277,7 +23952,7 @@ impl OxideGitApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .when(checked && enabled, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))),
+                                .when(checked && enabled, |d| d.child(icon("icons/check.svg", 10.0, p.text_on_accent))),
                         )
                         .child(
                             div()
@@ -23357,7 +24032,7 @@ impl OxideGitApp {
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
                 let ent_rem = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -23381,7 +24056,9 @@ impl OxideGitApp {
                     },
                     body,
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let _ = ent_s.update(cx, |this, cx| {
                             if !is_default && remember {
@@ -23418,36 +24095,45 @@ impl OxideGitApp {
             Modal::CreatePr { head_ref, draft } => {
                 let h_ok = head_ref.clone();
                 let h_ai = head_ref.clone();
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(8.0))
-                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Create Pull Request"))
-                            .child(
-                                div().id("cpr_ai_draft")
-                                    .h(px(24.0)).px(px(8.0)).rounded(px(R_SM))
-                                    .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
-                                    .flex().items_center().gap(px(4.0)).cursor_pointer()
-                                    .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let base = this.pr_create_base_input.read(cx).value();
-                                        this.do_ai_draft_pr(h_ai.clone(), base.to_string(), cx);
-                                    }))
-                                    .child(icon("icons/sparkles.svg", 10.5, p.accent))
-                                    .child(if self.ai_busy { "Drafting…" } else { "Draft with AI" }),
-                            ),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!("From branch: {head_ref}")))
-                    .child(div().flex().flex_col().gap(px(4.0))
-                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Base branch"))
-                        .child(self.pr_create_base_input.clone()))
-                    .child(div().flex().flex_col().gap(px(4.0))
-                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Title"))
-                        .child(self.pr_create_title_input.clone()))
-                    .child(div().flex().flex_col().gap(px(4.0))
-                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Description"))
-                        .child(self.pr_create_body_input.clone()))
-                    .child(
-                        div().id("cpr_draft").flex().items_center().gap(px(8.0)).cursor_pointer()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "Create pull request".into(),
+                        description: Some(format!("From branch: {head_ref}").into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(if draft { "Create draft PR".into() } else { "Create PR".into() }),
+                        primary_enabled: true,
+                        extra_footer_left: Some(
+                            div().id("cpr_ai_draft")
+                                .h(px(24.0)).px(px(8.0)).rounded(px(R_SM))
+                                .bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
+                                .flex().items_center().gap(px(4.0)).cursor_default()
+                                .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let base = this.pr_create_base_input.read(cx).value();
+                                    this.do_ai_draft_pr(h_ai.clone(), base.to_string(), cx);
+                                }))
+                                .child(icon("icons/sparkles.svg", 10.5, p.accent))
+                                .child(if self.ai_busy { "Drafting…" } else { "Draft with AI" })
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![
+                        crate::dialog::dialog_field_row("Base branch", self.pr_create_base_input.clone().into_any_element(), None, &p),
+                        crate::dialog::dialog_field_row("Title", self.pr_create_title_input.clone().into_any_element(), None, &p),
+                        crate::dialog::dialog_field_row("Description", self.pr_create_body_input.clone().into_any_element(), None, &p),
+                        div().id("cpr_draft").flex().items_center().gap(px(8.0)).cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(Modal::CreatePr { draft: d, .. }) = this.modal.as_mut() { *d = !*d; }
                                 cx.notify();
@@ -23456,26 +24142,51 @@ impl OxideGitApp {
                                 .bg(rgb(if draft { p.accent } else { p.bg_input }))
                                 .border_1().border_color(rgb(if draft { p.accent } else { p.border }))
                                 .flex().items_center().justify_center()
-                                .when(draft, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
-                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Open as Draft PR")),
-                    )
-                    .child(div().flex().justify_end().gap(px(8.0))
-                        .child(secondary_btn("cpr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                        .child(primary_btn("cpr_ok", if draft { "Create Draft PR" } else { "Create PR" }, true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                            this.do_create_pr(h_ok.clone(), draft, cx);
-                        }))))
-                    .into_any_element()
+                                .when(draft, |d| d.child(icon("icons/check.svg", 10.0, p.text_on_accent))))
+                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Open as draft PR"))
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_create_pr(h_ok.clone(), draft, cx); }); },
+                    None,
+                );
             }
-            Modal::ConfirmClosePr { pr_number, title } => dialog_card(size_for_width(440.0), max_h, &p)
-                .child(div().flex().items_center().gap(px(8.0)).child(icon("icons/alert.svg", 16.0, p.del_fg)).child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.del_fg)).child(format!("Close PR #{pr_number}?"))))
-                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(format!("Close '{title}' without merging? You can reopen it later.")))
-                .child(div().flex().justify_end().gap(px(8.0))
-                    .child(secondary_btn("clpr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                    .child(danger_btn("clpr_ok", "Close PR", &p).on_click(cx.listener(move |this, _, _, cx| {
-                        this.do_set_pr_state(pr_number, "closed");
-                        cx.notify();
-                    }))))
-                .into_any_element(),
+            Modal::ConfirmClosePr { pr_number, title } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Close PR #{pr_number}?").into(),
+                        description: Some(format!("Close '{title}' without merging? You can reopen it later.").into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Close PR #{pr_number}").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_set_pr_state(pr_number, "closed"); cx.notify(); }); },
+                    None,
+                );
+            }
             Modal::ReviewPr { pr_number } => {
                 let pending_n = self.pr_pending_review.len();
                 let own_pr = self.is_own_pr(pr_number);
@@ -23484,88 +24195,126 @@ impl OxideGitApp {
                 } else {
                     self.pr_review_event
                 };
-                dialog_card(size_for_width(520.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Review changes — PR #{pr_number}")))
-                            .when(pending_n > 0, |d| d.child(pill_badge(format!("{pending_n} pending"), p.accent, p.accent_bg))),
-                    )
-                    .when(own_pr, |d| {
-                        d.child(
-                            div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.border_subtle))
-                                .text_size(px(10.5)).text_color(rgb(p.mod_fg))
-                                .child("You authored this PR — GitHub only allows Comment reviews on your own pull request."),
-                        )
-                    })
-                    .when(pending_n > 0, |d| {
-                        d.child(
-                            div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                .flex().flex_col().gap(px(3.0)).text_size(px(10.5)).text_color(rgb(p.text_sec))
-                                .children(self.pr_pending_review.iter().take(4).map(|(fp, ln, end_o, b)| {
-                                    let rng = match end_o { Some(e) => format!("L{ln}-{e}"), None => format!("L{ln}") };
-                                    div().flex().items_center().gap(px(6.0)).min_w_0()
-                                        .child(div().font_family("Cascadia Mono").text_color(rgb(p.accent)).child(format!("{fp}:{rng}")))
-                                        .child(div().flex_1().min_w_0().truncate().child(b.clone()))
-                                })),
-                        )
-                    })
-                    .child(self.pr_review_input.clone())
-                    .child(
-                        div().flex().items_center().gap(px(6.0))
-                            .children([
-                                ("COMMENT", "Comment"),
-                                ("APPROVE", "Approve"),
-                                ("REQUEST_CHANGES", "Request changes"),
-                            ].into_iter().enumerate().map(|(ix, (ev, lbl))| {
-                                let disabled = own_pr && ev != "COMMENT";
-                                let active = ev_sel == ev;
-                                let (fg, bg) = match ev {
-                                    "APPROVE" => (p.add_fg, p.add_bg),
-                                    "REQUEST_CHANGES" => (p.del_fg, p.del_bg),
-                                    _ => (p.accent, p.accent_bg),
-                                };
-                                div().id(("rev_ev", ix)).flex_1().h(px(28.0)).rounded(px(R_MD))
-                                    .bg(rgb(if active { bg } else { p.bg_elevated }))
-                                    .border_1().border_color(rgb(if active { fg } else { p.border_subtle }))
-                                    .flex().items_center().justify_center().text_size(px(FONT_XS))
-                                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                                    .text_color(rgb(if disabled { p.text_muted } else if active { fg } else { p.text_sec }))
-                                    .when(disabled, |d| d.opacity(0.45))
-                                    .when(!disabled, |d| {
-                                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
-                                            this.pr_review_event = ev;
-                                            cx.notify();
-                                        }))
-                                    })
-                                    .child(lbl)
-                            })),
-                    )
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("rev_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = None;
-                                cx.notify();
-                            })))
-                            .child(primary_btn("rev_submit", if pending_n > 0 { format!("Submit review ({pending_n})") } else { "Submit review".to_string() }, !self.busy, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.submit_pr_review(ev_sel, cx);
-                            }))),
-                    )
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let mut rev_body: Vec<gpui::AnyElement> = Vec::new();
+                if own_pr {
+                    rev_body.push(
+                        div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).border_1().border_color(rgb(p.border_subtle))
+                            .text_size(px(10.5)).text_color(rgb(p.mod_fg))
+                            .child("You authored this PR — GitHub only allows Comment reviews on your own pull request.")
+                            .into_any_element(),
+                    );
+                }
+                if pending_n > 0 {
+                    rev_body.push(
+                        div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .flex().flex_col().gap(px(3.0)).text_size(px(10.5)).text_color(rgb(p.text_sec))
+                            .children(self.pr_pending_review.iter().take(4).map(|(fp, ln, end_o, b)| {
+                                let rng = match end_o { Some(e) => format!("L{ln}-{e}"), None => format!("L{ln}") };
+                                div().flex().items_center().gap(px(6.0)).min_w_0()
+                                    .child(div().font_family("Cascadia Mono").text_color(rgb(p.accent)).child(format!("{fp}:{rng}")))
+                                    .child(div().flex_1().min_w_0().truncate().child(b.clone()))
+                            }))
+                            .into_any_element(),
+                    );
+                }
+                rev_body.push(self.pr_review_input.clone().into_any_element());
+                rev_body.push(
+                    div().flex().items_center().gap(px(6.0))
+                        .children([
+                            ("COMMENT", "Comment"),
+                            ("APPROVE", "Approve"),
+                            ("REQUEST_CHANGES", "Request changes"),
+                        ].into_iter().enumerate().map(|(ix, (ev, lbl))| {
+                            let disabled = own_pr && ev != "COMMENT";
+                            let active = ev_sel == ev;
+                            let (fg, bg) = match ev {
+                                "APPROVE" => (p.add_fg, p.add_bg),
+                                "REQUEST_CHANGES" => (p.del_fg, p.del_bg),
+                                _ => (p.accent, p.accent_bg),
+                            };
+                            div().id(("rev_ev", ix)).flex_1().h(px(28.0)).rounded(px(R_MD))
+                                .bg(rgb(if active { bg } else { p.bg_elevated }))
+                                .border_1().border_color(rgb(if active { fg } else { p.border_subtle }))
+                                .flex().items_center().justify_center().text_size(px(FONT_XS))
+                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .text_color(rgb(if disabled { p.text_muted } else if active { fg } else { p.text_sec }))
+                                .when(disabled, |d| d.opacity(0.45))
+                                .when(!disabled, |d| {
+                                    d.cursor_default().on_click(cx.listener(move |this, _, _, cx| {
+                                        this.pr_review_event = ev;
+                                        cx.notify();
+                                    }))
+                                })
+                                .child(lbl)
+                        }))
+                        .into_any_element(),
+                );
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/check-circle.svg",
+                        icon_color: p.accent,
+                        title: format!("Review changes — PR #{pr_number}").into(),
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(if pending_n > 0 { format!("Submit review ({pending_n})").into() } else { "Submit review".into() }),
+                        primary_enabled: !self.busy,
+                        extra_footer_left: (pending_n > 0).then(|| pill_badge(format!("{pending_n} pending"), p.accent, p.accent_bg).into_any_element()),
+                    },
+                    rev_body,
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.submit_pr_review(ev_sel, cx); }); },
+                    None,
+                );
             }
-            Modal::EditPr { pr_number } => dialog_card(size_for_width(540.0), max_h, &p)
-                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Edit PR #{pr_number}")))
-                .child(div().flex().flex_col().gap(px(4.0))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Title"))
-                    .child(self.pr_edit_title_input.clone()))
-                .child(div().flex().flex_col().gap(px(4.0))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Description"))
-                    .child(self.pr_edit_body_input.clone()))
-                .child(div().flex().justify_end().gap(px(8.0))
-                    .child(secondary_btn("epr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                    .child(primary_btn("epr_save", "Save Changes", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                        this.do_save_pr_edit(pr_number, cx);
-                    }))))
-                .into_any_element(),
+            Modal::EditPr { pr_number } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/edit.svg",
+                        icon_color: p.accent,
+                        title: format!("Edit PR #{pr_number}").into(),
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Save changes".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![
+                        crate::dialog::dialog_field_row("Title", self.pr_edit_title_input.clone().into_any_element(), None, &p),
+                        crate::dialog::dialog_field_row("Description", self.pr_edit_body_input.clone().into_any_element(), None, &p),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.do_save_pr_edit(pr_number, cx)); },
+                    None,
+                );
+            }
             Modal::CherryPickSideBySide => {
                 let data_opt = self.cp_compare_data.clone();
                 let local_branches: Vec<String> = self
@@ -23668,34 +24417,47 @@ impl OxideGitApp {
                     .collect();
                 cp_remote_all.sort_by_key(|b| branch_sort_key(&b.name));
 
-                dialog_card_w(1020.0, max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(12.0))
-                            .child(
-                                div().flex().items_center().gap(px(8.0))
-                                    .child(icon("icons/cherry.svg", 16.0, p.accent))
-                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Side-by-Side Cherry-Pick"))
-                                    .child(pill_badge(format!("+{ahead} / -{behind}"), p.accent, p.accent_bg))
-                                    .when(git_ops::count_cherry_pick_history() > 0, |d| {
-                                        d.child(pill_badge(format!("History: {}", git_ops::count_cherry_pick_history()), p.text_sec, p.bg_elevated))
-                                    })
-                                    .when(elapsed_ms > 0.0, |d| d.child(div().font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("{elapsed_ms:.0}ms")))),
-                            )
-                            .child(
-                                div().flex().items_center().gap(px(6.0))
-                                    .child(secondary_btn("cp_layout", if self.cp_stacked { "Side-by-side" } else { "Stacked" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                        this.cp_stacked = !this.cp_stacked;
-                                        cx.notify();
-                                    })))
-                                    .child(secondary_btn("cp_swap", "⇄ Swap", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cp_selected.clear();
-                                        this.load_cherry_pick_compare(tgt_swap.clone(), src_swap.clone(), HashSet::new());
-                                        cx.notify();
-                                    })))
-                                    .child(icon_btn("cp_close", false, &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })).child(icon("icons/x.svg", 14.0, p.text_muted))),
-                            ),
-                    )
-                    .child(if self.cp_loading {
+                let cp_hist_n = git_ops::count_cherry_pick_history();
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_w(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/cherry.svg",
+                        icon_color: p.accent,
+                        title: "Side-by-side cherry-pick".into(),
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some(format!("Cherry-pick → ({sel_count})").into()),
+                        primary_enabled: sel_count > 0 && !self.busy,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(6.0))
+                                .child(pill_badge(format!("+{ahead} / -{behind}"), p.accent, p.accent_bg))
+                                .when(cp_hist_n > 0, |d| d.child(pill_badge(format!("History: {cp_hist_n}"), p.text_sec, p.bg_elevated)))
+                                .when(elapsed_ms > 0.0, |d| d.child(div().font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.text_muted)).child(format!("{elapsed_ms:.0}ms"))))
+                                .child(secondary_btn("cp_layout", if self.cp_stacked { "Side-by-side" } else { "Stacked" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.cp_stacked = !this.cp_stacked;
+                                    cx.notify();
+                                })))
+                                .child(secondary_btn("cp_swap", "⇄ Swap", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.cp_selected.clear();
+                                    this.load_cherry_pick_compare(tgt_swap.clone(), src_swap.clone(), HashSet::new());
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                        ),
+                    },
+                    1020.0,
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
+                            .child(if self.cp_loading {
                         div().h(px(380.0)).flex().items_center().justify_center().text_size(px(FONT_SM)).text_color(rgb(p.text_muted)).child("Comparing branches & computing patch IDs…").into_any_element()
                     } else if let Some(ref err) = self.cp_error {
                         div().p(px(12.0)).rounded(px(R_MD)).bg(rgb(p.del_bg)).text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(err.clone()).into_any_element()
@@ -23715,7 +24477,7 @@ impl OxideGitApp {
                                                             .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("SOURCE"))
                                                             .child(
                                                                 div().id("cp_src_cycle").px(px(7.0)).py(px(2.0)).rounded(px(R_SM)).bg(rgb(p.accent_bg)).border_1().border_color(rgb(p.accent))
-                                                                    .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.accent)).cursor_pointer()
+                                                                    .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.accent)).cursor_default()
                                                                     .flex().items_center().gap(px(4.0))
                                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                                         this.cp_branch_picker_side = if this.cp_branch_picker_side == Some(false) { None } else { Some(false) };
@@ -23736,13 +24498,13 @@ impl OxideGitApp {
                                                                 div().id("cp_miss_tog").px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
                                                                     .bg(rgb(if missing_only { p.accent_bg } else { p.bg_elevated }))
                                                                     .border_1().border_color(rgb(if missing_only { p.accent } else { p.border_subtle }))
-                                                                    .text_size(px(10.0)).text_color(rgb(if missing_only { p.accent } else { p.text_sec })).cursor_pointer()
+                                                                    .text_size(px(10.0)).text_color(rgb(if missing_only { p.accent } else { p.text_sec })).cursor_default()
                                                                     .on_click(cx.listener(|this, _, _, cx| { this.cp_missing_only = !this.cp_missing_only; cx.notify(); }))
                                                                     .child("Missing only"),
                                                             )
                                                             .child(
                                                                 div().id("cp_sel_miss").px(px(6.0)).py(px(2.0)).rounded(px(R_SM)).bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
-                                                                    .text_size(px(10.0)).text_color(rgb(p.text_sec)).cursor_pointer()
+                                                                    .text_size(px(10.0)).text_color(rgb(p.text_sec)).cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         this.cp_selected = missing_hashes.iter().cloned().collect();
                                                                         cx.notify();
@@ -23752,7 +24514,7 @@ impl OxideGitApp {
                                                             .child({
                                                                 let range_list: Vec<String> = src_filtered.iter().map(|c| c.hash.clone()).collect();
                                                                 div().id("cp_sel_rng").px(px(6.0)).py(px(2.0)).rounded(px(R_SM)).bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
-                                                                    .text_size(px(10.0)).text_color(rgb(p.text_sec)).cursor_pointer()
+                                                                    .text_size(px(10.0)).text_color(rgb(p.text_sec)).cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         let idxs: Vec<usize> = range_list.iter().enumerate().filter(|(_, h)| this.cp_selected.contains(*h)).map(|(i, _)| i).collect();
                                                                         if let (Some(&lo), Some(&hi)) = (idxs.first(), idxs.last()) {
@@ -23789,7 +24551,7 @@ impl OxideGitApp {
                                                     div().id(("cpsrc", ix)).h(px(36.0)).w_full().px(px(10.0)).border_b_1().border_color(rgb(p.border_subtle))
                                                         .bg(rgb(if checked { p.bg_selected } else { p.bg_canvas }))
                                                         .hover(|s| s.bg(rgb(if checked { p.bg_selected } else { p.bg_hover })))
-                                                        .flex().items_center().justify_between().gap(px(8.0)).cursor_pointer()
+                                                        .flex().items_center().justify_between().gap(px(8.0)).cursor_default()
                                                         .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                                                             if ev.modifiers().shift {
                                                                 if let Some(prev) = this.cp_last_clicked_ix {
@@ -23809,7 +24571,7 @@ impl OxideGitApp {
                                                                     .bg(rgb(if checked { p.accent } else { p.bg_input }))
                                                                     .border_1().border_color(rgb(if checked { p.accent } else { p.border }))
                                                                     .flex().items_center().justify_center()
-                                                                    .when(checked, |d| d.child(icon("icons/check.svg", 10.0, 0xffffff))))
+                                                                    .when(checked, |d| d.child(icon("icons/check.svg", 10.0, p.text_on_accent))))
                                                                 .child(div().font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(if c.already_applied { p.text_muted } else { p.accent })).child(c.short_hash.clone()))
                                                                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(FONT_XS)).text_color(rgb(if c.already_applied { p.text_muted } else { p.text_pri })).child(c.subject.clone())),
                                                         )
@@ -23819,7 +24581,7 @@ impl OxideGitApp {
                                                                     let sha_pv = c.hash.clone();
                                                                     let short_pv = c.short_hash.clone();
                                                                     div().id(("cppv", ix)).px(px(5.0)).py(px(1.0)).rounded(px(R_SM)).bg(rgb(p.bg_elevated))
-                                                                        .text_size(px(9.5)).text_color(rgb(p.text_sec)).cursor_pointer()
+                                                                        .text_size(px(9.5)).text_color(rgb(p.text_sec)).cursor_default()
                                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                                             cx.stop_propagation();
                                                                             if let Some(ref repo) = this.repo_path {
@@ -23861,7 +24623,7 @@ impl OxideGitApp {
                                                             .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("TARGET"))
                                                             .child(
                                                                 div().id("cp_tgt_cycle").px(px(7.0)).py(px(2.0)).rounded(px(R_SM)).bg(rgb(p.add_bg)).border_1().border_color(rgb(p.add_fg))
-                                                                    .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.add_fg)).cursor_pointer()
+                                                                    .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.add_fg)).cursor_default()
                                                                     .flex().items_center().gap(px(4.0))
                                                                     .on_click(cx.listener(|this, _, window, cx| {
                                                                         this.cp_branch_picker_side = if this.cp_branch_picker_side == Some(true) { None } else { Some(true) };
@@ -23895,7 +24657,7 @@ impl OxideGitApp {
                                                                         let o = format!("origin/{t}");
                                                                         let s = src_upd.clone();
                                                                         let (h, tok) = this.active_auth();
-                                                                        this.run_write_action(WriteAction::Fetch, "Updating target branch...", move || {
+                                                                        this.run_write_action(WriteAction::Fetch, "Updating target branch…", move || {
                                                                             let _ = git_ops::fetch_remote(&repo, h.as_deref(), tok.as_deref(), false);
                                                                             git_ops::run_git(&repo, &["branch", "-f", &t, &o])?;
                                                                             Ok(format!("Updated '{t}' to match '{o}'"))
@@ -23973,7 +24735,7 @@ impl OxideGitApp {
                                                 cx.notify();
                                             })))
                                         })
-                                        .child(div().id("cp_bp_x").text_size(px(11.0)).text_color(rgb(p.text_muted)).cursor_pointer()
+                                        .child(div().id("cp_bp_x").text_size(px(11.0)).text_color(rgb(p.text_muted)).cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| { this.cp_branch_picker_side = None; cx.notify(); }))
                                             .child("Close")),
                                 )
@@ -23995,9 +24757,9 @@ impl OxideGitApp {
                                                             let t_arg = if is_target { bname.clone() } else { cur_tgt.clone() };
                                                             let is_r = *is_rem;
                                                             div().id(("cpbp", ix)).h(px(row_h)).w_full().px(px(8.0)).rounded(px(R_SM))
-                                                                .bg(if is_sel { rgb(p.bg_selected) } else { rgba(0x00000000) })
+                                                                .bg(if is_sel { rgb(p.bg_selected) } else { rgba(TRANSPARENT) })
                                                                 .hover(|s| s.bg(rgb(p.bg_hover)))
-                                                                .flex().items_center().gap(px(6.0)).cursor_pointer()
+                                                                .flex().items_center().gap(px(6.0)).cursor_default()
                                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                                     this.cp_branch_picker_side = None;
                                                                     this.load_cherry_pick_compare(s_arg.clone(), t_arg.clone(), HashSet::new());
@@ -24027,7 +24789,7 @@ impl OxideGitApp {
                                 .flex().flex_col().gap(px(3.0))
                                 .child(div().flex().items_center().justify_between().text_size(px(10.0))
                                     .child(pill_badge(format!("Diff preview: {sh}"), p.accent, p.accent_bg))
-                                    .child(div().id("cp_pv_x").text_color(rgb(p.text_muted)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.cp_diff_preview = None; cx.notify(); })).child("×")))
+                                    .child(div().id("cp_pv_x").text_color(rgb(p.text_muted)).cursor_default().on_click(cx.listener(|this, _, _, cx| { this.cp_diff_preview = None; cx.notify(); })).child("×")))
                                 .child(div().font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.text_sec)).child(body.lines().take(6).collect::<Vec<_>>().join("\n"))),
                         )
                     })
@@ -24056,7 +24818,7 @@ impl OxideGitApp {
                                             let base = this.cp_compare_data.as_ref().map(|d| d.target_branch.clone()).unwrap_or_else(|| src_base.clone());
                                             let src_re = src_base.clone();
                                             this.cp_new_branch_input.update(cx, |i, cx| i.clear(cx));
-                                            this.run_write_action(WriteAction::CreateBranch, "Creating target branch...", move || {
+                                            this.run_write_action(WriteAction::CreateBranch, "Creating target branch…", move || {
                                                 git_ops::run_git(&r2, &["branch", &nb2, &base])?;
                                                 Ok(format!("Created target branch '{nb2}' from '{base}'"))
                                             }, false);
@@ -24075,7 +24837,7 @@ impl OxideGitApp {
                                         div().id("cp_opt_x").px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
                                             .bg(rgb(if add_x { p.accent_bg } else { p.bg_panel }))
                                             .border_1().border_color(rgb(if add_x { p.accent } else { p.border_subtle }))
-                                            .text_size(px(10.5)).text_color(rgb(if add_x { p.accent } else { p.text_sec })).cursor_pointer()
+                                            .text_size(px(10.5)).text_color(rgb(if add_x { p.accent } else { p.text_sec })).cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| { this.cp_add_x = !this.cp_add_x; cx.notify(); }))
                                             .child("Add -x"),
                                     )
@@ -24083,7 +24845,7 @@ impl OxideGitApp {
                                         div().id("cp_opt_emp").px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
                                             .bg(rgb(if skip_empty { p.accent_bg } else { p.bg_panel }))
                                             .border_1().border_color(rgb(if skip_empty { p.accent } else { p.border_subtle }))
-                                            .text_size(px(10.5)).text_color(rgb(if skip_empty { p.accent } else { p.text_sec })).cursor_pointer()
+                                            .text_size(px(10.5)).text_color(rgb(if skip_empty { p.accent } else { p.text_sec })).cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| { this.cp_skip_empty = !this.cp_skip_empty; cx.notify(); }))
                                             .child("Skip empty"),
                                     )
@@ -24091,7 +24853,7 @@ impl OxideGitApp {
                                         div().id("cp_opt_sign").px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
                                             .bg(rgb(if self.cp_sign_commits { p.accent_bg } else { p.bg_panel }))
                                             .border_1().border_color(rgb(if self.cp_sign_commits { p.accent } else { p.border_subtle }))
-                                            .text_size(px(10.5)).text_color(rgb(if self.cp_sign_commits { p.accent } else { p.text_sec })).cursor_pointer()
+                                            .text_size(px(10.5)).text_color(rgb(if self.cp_sign_commits { p.accent } else { p.text_sec })).cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| { this.cp_sign_commits = !this.cp_sign_commits; cx.notify(); }))
                                             .child("-S Sign"),
                                     )
@@ -24099,7 +24861,7 @@ impl OxideGitApp {
                                         div().id("cp_opt_nh").px(px(7.0)).py(px(3.0)).rounded(px(R_SM))
                                             .bg(rgb(if self.cp_no_verify { p.mod_bg } else { p.bg_panel }))
                                             .border_1().border_color(rgb(if self.cp_no_verify { p.mod_fg } else { p.border_subtle }))
-                                            .text_size(px(10.5)).text_color(rgb(if self.cp_no_verify { p.mod_fg } else { p.text_sec })).cursor_pointer()
+                                            .text_size(px(10.5)).text_color(rgb(if self.cp_no_verify { p.mod_fg } else { p.text_sec })).cursor_default()
                                             .on_click(cx.listener(|this, _, _, cx| { this.cp_no_verify = !this.cp_no_verify; cx.notify(); }))
                                             .child("Skip hooks"),
                                     )
@@ -24114,7 +24876,7 @@ impl OxideGitApp {
                             .child(
                                 div().flex().items_center().gap(px(6.0))
                                     .when(has_undo, |d| {
-                                        d.child(secondary_btn("cp_push_now", "Push Now", &p).on_click(cx.listener(|this, _, _, cx| {
+                                        d.child(secondary_btn("cp_push_now", "Push now", &p).on_click(cx.listener(|this, _, _, cx| {
                                             this.do_push(false);
                                             cx.notify();
                                         })))
@@ -24122,31 +24884,46 @@ impl OxideGitApp {
                                             this.modal = Some(Modal::Backport);
                                             cx.notify();
                                         })))
-                                        .child(secondary_btn("cp_undo", "Undo Last", &p).on_click(cx.listener(|this, _, _, cx| {
+                                        .child(secondary_btn("cp_undo", "Undo last", &p).on_click(cx.listener(|this, _, _, cx| {
                                             this.do_undo_last_cherry_pick();
                                             cx.notify();
                                         })))
-                                    })
-                                    .child(secondary_btn("cp_done", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                                    .child(primary_btn("cp_go", format!("Cherry-pick → ({sel_count})"), sel_count > 0 && !self.busy, &p).on_click(cx.listener(|this, _, _, cx| {
-                                        this.do_cherry_pick_basket();
-                                        cx.notify();
-                                    }))),
-                            ),
-                    )
-                    .into_any_element()
+                                    }),
+                            ))
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_cherry_pick_basket(); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::CodeSearch { query, hits, loading, error } => {
                 let count = hits.len();
-                dialog_card(size_for_width(720.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/search.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Search Code ({count})"))))
-                            .child(secondary_btn("cs_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/search.svg",
+                        icon_color: p.accent,
+                        title: format!("Search code ({count})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().flex().items_center().gap(px(8.0))
                             .child(div().flex_1().child(self.code_search_input.clone()))
                             .child(secondary_btn("cs_scope", if self.code_search_ref.is_empty() {
@@ -24169,9 +24946,7 @@ impl OxideGitApp {
                             .child(primary_btn("cs_go", "Search", true, &p).on_click(cx.listener(|this, _, _, cx| {
                                 this.run_code_search(cx);
                                 cx.notify();
-                            }))),
-                    )
-                    .child(
+                            }))).into_any_element(),
                         div().h(px(340.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Searching repository…", "", p.accent, &p)
@@ -24186,7 +24961,7 @@ impl OxideGitApp {
                                     let p_open = hit.path.clone();
                                     let ln = hit.line;
                                     div().id(("cshit", ix)).h(px(28.0)).w_full().px(px(10.0)).border_b_1().border_color(rgb(p.border_subtle))
-                                        .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().gap(px(8.0)).cursor_pointer()
+                                        .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().gap(px(8.0)).cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(ref repo) = this.repo_path {
                                                 let full = repo.join(&p_open);
@@ -24201,28 +24976,61 @@ impl OxideGitApp {
                                         .child(div().flex_1().min_w_0().font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_sec)).truncate().child(hit.snippet))
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::SshSigning { status } => {
                 let first_key = status.ssh_keys.first().cloned();
                 let signing_on = status.signing_enabled;
                 let key_for_sign = first_key.as_ref().map(|(n, _)| format!("~/.ssh/{n}")).unwrap_or_default();
-                dialog_card(size_for_width(620.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/code.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("SSH Keys & Commit Signing")))
-                            .child(pill_badge(
-                                if status.agent_detected { "ssh-agent running" } else { "ssh-agent not running" },
-                                if status.agent_detected { p.add_fg } else { p.mod_fg },
-                                if status.agent_detected { p.add_bg } else { p.mod_bg },
-                            )),
-                    )
-                    .child(
-                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/code.svg",
+                        icon_color: p.accent,
+                        title: "SSH keys & commit signing".into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(8.0))
+                                .child(pill_badge(
+                                    if status.agent_detected { "ssh-agent running" } else { "ssh-agent not running" },
+                                    if status.agent_detected { p.add_fg } else { p.mod_fg },
+                                    if status.agent_detected { p.add_bg } else { p.mod_bg },
+                                ))
+                                .child(secondary_btn("ssh_gen", "Generate ed25519 key", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    let email = if this.local_email.is_empty() { "oxidegit@local".to_string() } else { this.local_email.clone() };
+                                    this.run_write_action(WriteAction::AddSshKey, "Generating SSH key…", move || {
+                                        let p = git_ops::generate_ssh_ed25519(&email)?;
+                                        Ok(format!("SSH key ready: {}", p.display()))
+                                    }, false);
+                                    this.open_ssh_signing_modal();
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
+                            .child(
+                                div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                             .flex().flex_col().gap(px(6.0))
                             .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child(format!("DETECTED SSH KEYS ({})", status.ssh_keys.len())))
                             .child(if status.ssh_keys.is_empty() {
@@ -24246,7 +25054,7 @@ impl OxideGitApp {
                                                     let host = host_opt.unwrap_or_else(|| "github.com".to_string());
                                                     let t = title_gh.clone();
                                                     let pk = pk_gh.clone();
-                                                    this.run_write_action(WriteAction::AddSshKey, "Adding SSH key to GitHub...", move || {
+                                                    this.run_write_action(WriteAction::AddSshKey, "Adding SSH key to GitHub…", move || {
                                                         github::add_ssh_key(&host, &tok, &t, &pk)?;
                                                         Ok("Added SSH key to GitHub account".to_string())
                                                     }, false);
@@ -24270,44 +25078,52 @@ impl OxideGitApp {
                                 if let Some(repo) = this.repo_path.clone() {
                                     let k = key_for_sign.clone();
                                     let next = !signing_on;
-                                    this.run_write_action(WriteAction::SaveRepoIdentity, "Updating signing config...", move || {
+                                    this.run_write_action(WriteAction::SaveRepoIdentity, "Updating signing config…", move || {
                                         git_ops::set_commit_signing(&repo, next, "ssh", &k)?;
                                         Ok(if next { "Enabled SSH commit signing" } else { "Disabled commit signing" }.to_string())
                                     }, false);
                                     this.open_ssh_signing_modal();
                                 }
                                 cx.notify();
-                            }))),
-                    )
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(8.0))
-                            .child(secondary_btn("ssh_gen", "Generate ed25519 Key", &p).on_click(cx.listener(|this, _, _, cx| {
-                                let email = if this.local_email.is_empty() { "oxidegit@local".to_string() } else { this.local_email.clone() };
-                                this.run_write_action(WriteAction::AddSshKey, "Generating SSH key...", move || {
-                                    let p = git_ops::generate_ssh_ed25519(&email)?;
-                                    Ok(format!("SSH key ready: {}", p.display()))
-                                }, false);
-                                this.open_ssh_signing_modal();
-                                cx.notify();
-                            })))
-                            .child(secondary_btn("ssh_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .into_any_element()
+                            }))))
+                            .into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::GitConfig { entries, aliases } => {
                 let alias_count = aliases.len();
-                dialog_card(size_for_width(680.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/settings.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Git Config & Aliases")))
-                            .child(secondary_btn("gc_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
-                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                            .flex().flex_col().gap(px(8.0))
-                            .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child(format!("ALIASES ({alias_count})")))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/settings.svg",
+                        icon_color: p.accent,
+                        title: "Git config & aliases".into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
+                            .child(
+                                div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                    .flex().flex_col().gap(px(8.0))
+                                    .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child(format!("ALIASES ({alias_count})")))
                             .child(div().flex().items_center().gap(px(6.0))
                                 .child(div().w(px(140.0)).child(self.alias_name_input.clone()))
                                 .child(div().flex_1().child(self.alias_cmd_input.clone()))
@@ -24350,23 +25166,40 @@ impl OxideGitApp {
                                 div().flex().items_center().justify_between().gap(px(12.0))
                                     .child(div().font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_sec)).child(k))
                                     .child(div().font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_pri)).truncate().child(v))
-                            })),
-                    )
-                    .into_any_element()
+                            }))).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::Releases { items, loading, error } => {
                 let count = items.len();
-                dialog_card(size_for_width(700.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/tag.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("GitHub Releases ({count})"))))
-                            .child(div().flex().gap(px(6.0))
-                                .child(secondary_btn("rel_ref", "Refresh", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.open_releases_modal(); cx.notify(); })))
-                                .child(secondary_btn("rel_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/tag.svg",
+                        icon_color: p.accent,
+                        title: format!("GitHub releases ({count})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Refresh".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().h(px(340.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading releases…", "", p.accent, &p)
@@ -24396,9 +25229,15 @@ impl OxideGitApp {
                                         })))
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.open_releases_modal(); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::BranchDiff { base, head } => {
                 let local_brs: Vec<String> = self.branches.iter().filter(|b| !b.is_remote).map(|b| b.name.clone()).take(8).collect();
@@ -24421,13 +25260,28 @@ impl OxideGitApp {
                     report.push_str(&format!("\nChanged files ({}):\n", paths.len()));
                     for fp in paths.iter().take(30) { report.push_str(&format!("  {fp}\n")); }
                 }
-                dialog_card(size_for_width(660.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(8.0))
-                            .child(div().flex().items_center().gap(px(8.0)).min_w_0()
-                                .child(icon("icons/file-diff.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).truncate().child(title)))
-                            .child(div().flex().items_center().gap(px(4.0)).flex_shrink_0()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let commits_n = commits.len();
+                let paths_n = paths.len();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/file-diff.svg",
+                        icon_color: p.accent,
+                        title: title.into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(4.0))
                                 .child(secondary_btn("cmp_swap", "Swap", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                     this.modal = Some(Modal::BranchDiff { base: h_swap.clone(), head: b_swap.clone() });
                                     cx.notify();
@@ -24442,28 +25296,30 @@ impl OxideGitApp {
                                     this.load_cherry_pick_compare(h_cp.clone(), b_cp.clone(), HashSet::new());
                                     cx.notify();
                                 })))
-                                .child(secondary_btn("cmp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child(div().flex().items_center().gap(px(6.0)).flex_wrap()
-                        .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Base:"))
-                        .children(local_brs.iter().enumerate().map(|(ix, bn)| {
-                            let active = *bn == base;
-                            let nb = bn.clone();
-                            let hd = head.clone();
-                            div().id(("cmpb", ix)).px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
-                                .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
-                                .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
-                                .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal = Some(Modal::BranchDiff { base: nb.clone(), head: hd.clone() });
-                                    cx.notify();
-                                }))
-                                .child(bn.clone())
-                        })))
-                    .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Commits ({})", commits.len())))
-                    .child(
-                        div().max_h(px(150.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col()
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![
+                        div().flex().items_center().gap(px(6.0)).flex_wrap()
+                            .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Base:"))
+                            .children(local_brs.iter().enumerate().map(|(ix, bn)| {
+                                let active = *bn == base;
+                                let nb = bn.clone();
+                                let hd = head.clone();
+                                div().id(("cmpb", ix)).px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
+                                    .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                    .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
+                                    .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                    .cursor_default()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.modal = Some(Modal::BranchDiff { base: nb.clone(), head: hd.clone() });
+                                        cx.notify();
+                                    }))
+                                    .child(bn.clone())
+                            }))
+                            .into_any_element(),
+                        div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Commits ({commits_n})")).into_any_element(),
+                        div().id("bd_commits_scroll").max_h(px(150.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col()
                             .child(if commits.is_empty() {
                                 div().p(px(10.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("No unique commits in this range.").into_any_element()
                             } else {
@@ -24473,17 +25329,24 @@ impl OxideGitApp {
                                         .child(div().font_family("Cascadia Mono").text_color(rgb(p.accent)).child(sha))
                                         .child(div().text_color(rgb(p.text_pri)).truncate().child(subj))
                                 })).into_any_element()
-                            }),
-                    )
-                    .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Changed Files ({})", paths.len())))
-                    .child(
-                        div().max_h(px(140.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col()
+                            })
+                            .into_any_element(),
+                        div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Changed files ({paths_n})")).into_any_element(),
+                        div().id("bd_paths_scroll").max_h(px(140.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col()
                             .children(paths.into_iter().take(10).enumerate().map(|(i, fp)| {
                                 div().id(("cmpf", i)).px(px(10.0)).py(px(3.0)).border_b_1().border_color(rgb(p.border_subtle))
                                     .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec)).truncate().child(fp)
-                            })),
-                    )
-                    .into_any_element()
+                            }))
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::AiAsk { context_label, context_text, show_prompt_preview } => {
                 let lbl_ok = context_label.clone();
@@ -24496,108 +25359,159 @@ impl OxideGitApp {
                 } else {
                     None
                 };
-                dialog_card(size_for_width(580.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/sparkles.svg", 15.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Ask AI — {context_label}"))))
-                            .child(secondary_btn("aia_prev", if show_prompt_preview { "Hide prompt" } else { "Preview exact prompt" }, &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let mut ask_body: Vec<gpui::AnyElement> = vec![self.ai_ask_input.clone().into_any_element()];
+                if let Some(prev) = preview_text {
+                    ask_body.push(
+                        div().id("aia_prev_scroll").max_h(px(180.0)).overflow_y_scroll().p(px(8.0))
+                            .rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec)).whitespace_normal()
+                            .child(prev)
+                            .into_any_element(),
+                    );
+                }
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/sparkles.svg",
+                        icon_color: p.accent,
+                        title: format!("Ask AI — {context_label}").into(),
+                        description: Some(format!(
+                            "Ask about risks, edge cases, intent, or how to test this change.  ·  {}",
+                            oxide_core::ai::format_token_cost_badge(
+                                self.config.ai.provider,
+                                &self.config.ai.effective_model(false),
+                                &context_text,
+                            )
+                        ).into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Ask AI".into()),
+                        primary_enabled: !self.ai_busy,
+                        extra_footer_left: Some(
+                            secondary_btn("aia_prev", if show_prompt_preview { "Hide prompt" } else { "Preview exact prompt" }, &p).h(px(24.0)).on_click(cx.listener(move |this, _, _, cx| {
                                 this.modal = Some(Modal::AiAsk {
                                     context_label: lbl_tog.clone(),
                                     context_text: txt_tog.clone(),
                                     show_prompt_preview: !show_prompt_preview,
                                 });
                                 cx.notify();
-                            }))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!(
-                        "Ask about risks, edge cases, intent, or how to test this change.  ·  {}",
-                        oxide_core::ai::format_token_cost_badge(
-                            self.config.ai.provider,
-                            &self.config.ai.effective_model(false),
-                            &context_text,
-                        )
-                    )))
-                    .child(self.ai_ask_input.clone())
-                    .when_some(preview_text, |d, prev| {
-                        d.child(
-                            div().id("aia_prev_scroll").max_h(px(180.0)).overflow_y_scroll().p(px(8.0))
-                                .rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                .font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec)).whitespace_normal()
-                                .child(prev),
-                        )
-                    })
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("aia_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("aia_send", "Ask AI", !self.ai_busy, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                this.do_ai_ask_submit(lbl_ok.clone(), txt_ok.clone(), cx);
-                            }))),
-                    )
-                    .into_any_element()
+                            })).into_any_element(),
+                        ),
+                    },
+                    ask_body,
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_ai_ask_submit(lbl_ok.clone(), txt_ok.clone(), cx); }); },
+                    None,
+                );
             }
             Modal::AiConfirmPostPrComment { pr_number, body } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
                 let post_body = body.clone();
-                dialog_card(size_for_width(640.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/sparkles.svg", 16.0, p.accent))
-                                .child(pill_badge("AI", p.accent, p.accent_bg))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Confirm PR #{pr_number} Comment"))))
-                            .child(secondary_btn("aipr_cancel_top", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Review the exact comment text before posting to GitHub. Nothing has been posted yet."))
-                    .child(
-                        div().id("aipr_prev_scroll").max_h(px((max_h - 170.0).max(180.0))).overflow_y_scroll()
-                            .p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                            .font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).whitespace_normal()
-                            .child(body),
-                    )
-                    .child(
-                        div().flex().items_center().justify_end().gap(px(8.0))
-                            .child(secondary_btn("aipr_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("aipr_confirm", "Post Comment", true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
-                                    let b = post_body.clone();
-                                    this.run_write_action(
-                                        WriteAction::PostPrComment,
-                                        "Posting AI review comment…",
-                                        move || {
-                                            github::post_pr_comment(&gh, &tok, pr_number, &b)?;
-                                            Ok(format!("Posted AI review comment to PR #{pr_number}"))
-                                        },
-                                        false,
-                                    );
-                                    this.modal = None;
-                                }
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/sparkles.svg",
+                        icon_color: p.accent,
+                        title: format!("Post AI comment to PR #{pr_number}?").into(),
+                        description: Some("Review the exact comment text before posting to GitHub. Nothing has been posted yet.".into()),
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Post comment".into()),
+                        primary_enabled: true,
+                        extra_footer_left: Some(pill_badge("AI", p.accent, p.accent_bg).into_any_element()),
+                    },
+                    vec![div()
+                        .id("aipr_prev_scroll")
+                        .p(px(10.0))
+                        .rounded(px(R_MD))
+                        .bg(rgb(p.bg_panel))
+                        .border_1()
+                        .border_color(rgb(p.border_subtle))
+                        .font_family("Cascadia Mono")
+                        .text_size(px(FONT_XS))
+                        .text_color(rgb(p.text_pri))
+                        .whitespace_normal()
+                        .child(body)
+                        .into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            if let (Some(gh), (_, Some(tok))) = (this.github_remote.clone(), this.active_auth()) {
+                                let b = post_body.clone();
+                                this.run_write_action(
+                                    WriteAction::PostPrComment,
+                                    "Posting AI review comment…",
+                                    move || {
+                                        github::post_pr_comment(&gh, &tok, pr_number, &b)?;
+                                        Ok(format!("Posted AI review comment to PR #{pr_number}"))
+                                    },
+                                    false,
+                                );
+                                this.modal = None;
+                                this.pending_root_focus = true;
+                            }
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::AiSplitCommits { groups } => {
-                dialog_card(size_for_width(640.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/sparkles.svg", 16.0, p.accent))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let has_undo = self.last_split_prev_staged.is_some();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/sparkles.svg",
+                        icon_color: p.accent,
+                        title: "AI commit splitter".into(),
+                        description: Some("Preview each proposed group below. Clicking Stage & prefill only updates staging (1-step Undo available) and never commits.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(6.0))
                                 .child(pill_badge("AI", p.accent, p.accent_bg))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("AI Commit Splitter")))
-                            .child(
-                                div().flex().items_center().gap(px(6.0))
-                                    .when(self.last_split_prev_staged.is_some(), |d| {
-                                        d.child(secondary_btn("aisp_undo", "Undo last split", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                            this.undo_last_split_commit();
-                                            cx.notify();
-                                        })))
-                                    })
-                                    .child(secondary_btn("aisp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                            ),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Preview each proposed group below. Clicking Stage & prefill only updates staging (1-step Undo available) and never commits."))
-                    .child(
+                                .when(has_undo, |d| {
+                                    d.child(secondary_btn("aisp_undo", "Undo last split", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                        this.undo_last_split_commit();
+                                        cx.notify();
+                                    })))
+                                })
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![
                         div().id("aisp_scroll").max_h(px((max_h - 150.0).max(200.0))).overflow_y_scroll().flex().flex_col().gap(px(8.0))
                             .children(groups.into_iter().enumerate().map(|(ix, g)| {
                                 let msg_ok = g.message.clone();
@@ -24631,9 +25545,15 @@ impl OxideGitApp {
                                         div().flex().flex_col().gap(px(2.0)).font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_sec))
                                             .children(g.files.into_iter().map(|f| div().child(format!("• {f}")))),
                                     )
-                            })),
-                    )
-                    .into_any_element()
+                            })).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::RemoveFilesFromCommit {
                 commit_hash,
@@ -24660,32 +25580,38 @@ impl OxideGitApp {
                 let cs_k = commit_short.clone();
                 let p_k = paths.clone();
                 let sl_k = source_label.clone();
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between().gap(px(8.0))
-                            .child(
-                                div().flex().items_center().gap(px(8.0)).min_w_0()
-                                    .child(icon("icons/trash.svg", 16.0, p.del_fg))
-                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Remove {n} {word} from {source_label}"))),
-                            )
-                            .child(
-                                div().id("rmfc_close_x").w(px(26.0)).h(px(26.0)).flex_shrink_0().rounded(px(R_MD))
-                                    .hover(|s| s.bg(rgb(p.bg_hover))).flex().items_center().justify_center().cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))
-                                    .child(icon("icons/x.svg", 14.0, p.text_sec)),
-                            ),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).whitespace_normal().child(
-                        if amend_head {
-                            "Amends HEAD in place. If already pushed, you will need Force Push (--force-with-lease)."
-                        } else {
-                            "Creates a new commit that restores modified files from the parent commit and removes newly added ones — safe for pushed PRs with no force-push."
-                        },
-                    ))
-                    .child(
-                        div().flex().flex_wrap().gap(px(6.0))
-                            .child(
-                                secondary_btn("rmfc_mode_new", if !amend_head { "● New commit (PR-safe)" } else { "New commit (PR-safe)" }, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/trash.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Remove {n} {word} from {source_label}").into(),
+                        description: Some(
+                            if amend_head {
+                                "Amends HEAD in place. If already pushed, you will need Force Push (--force-with-lease)."
+                            } else {
+                                "Creates a new commit that restores modified files from the parent commit and removes newly added ones — safe for pushed PRs with no force-push."
+                            }.into(),
+                        ),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(format!("Remove {n} {word}").into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
+                            .child(div().flex().flex_wrap().gap(px(6.0))
+                                    .child(
+                                        secondary_btn("rmfc_mode_new", if !amend_head { "● New commit (PR-safe)" } else { "New commit (PR-safe)" }, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                     this.modal = Some(Modal::RemoveFilesFromCommit {
                                         commit_hash: ch_m1.clone(),
                                         commit_short: cs_m1.clone(),
@@ -24716,7 +25642,7 @@ impl OxideGitApp {
                             }),
                     )
                     .child(
-                        div().id("rmfc_keep").flex().items_center().gap(px(7.0)).cursor_pointer()
+                        div().id("rmfc_keep").flex().items_center().gap(px(7.0)).cursor_default()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.modal = Some(Modal::RemoveFilesFromCommit {
                                     commit_hash: ch_k.clone(),
@@ -24734,7 +25660,7 @@ impl OxideGitApp {
                                     .bg(rgb(if keep_in_worktree { p.accent } else { p.bg_input }))
                                     .border_1().border_color(rgb(if keep_in_worktree { p.accent } else { p.border }))
                                     .flex().items_center().justify_center()
-                                    .when(keep_in_worktree, |d| d.child(icon("icons/check.svg", 9.0, 0xffffff))),
+                                    .when(keep_in_worktree, |d| d.child(icon("icons/check.svg", 9.0, p.text_on_accent))),
                             )
                             .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child("Keep local file copies in working tree (recommended)")),
                     )
@@ -24744,25 +25670,31 @@ impl OxideGitApp {
                             .flex().flex_col().gap(px(3.0)).font_family("Cascadia Mono").text_size(px(10.5)).text_color(rgb(p.text_pri))
                             .children(paths.into_iter().map(|fp| div().child(format!("• {fp}")))),
                     )
-                    .child(
-                        div().flex().items_center().justify_end().gap(px(8.0))
-                            .child(secondary_btn("rmfc_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(danger_btn("rmfc_confirm", &format!("Remove {n} {word}"), &p).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(repo) = this.repo_path.clone() {
-                                    let h = ch_ok.clone();
-                                    let ps = paths_ok.clone();
-                                    this.modal = None;
-                                    this.run_write_action(
-                                        WriteAction::RemoveFilesFromCommit,
-                                        "Removing files from commit…",
-                                        move || git_ops::remove_files_from_commit(&repo, &h, &ps, amend_head, keep_in_worktree),
-                                        false,
-                                    );
-                                }
-                                cx.notify();
-                            }))),
-                    )
-                    .into_any_element()
+                    .into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            if let Some(repo) = this.repo_path.clone() {
+                                let h = ch_ok.clone();
+                                let ps = paths_ok.clone();
+                                this.modal = None;
+                                this.pending_root_focus = true;
+                                this.run_write_action(
+                                    WriteAction::RemoveFilesFromCommit,
+                                    "Removing files from commit…",
+                                    move || git_ops::remove_files_from_commit(&repo, &h, &ps, amend_head, keep_in_worktree),
+                                    false,
+                                );
+                            }
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::AiResult { title, subtitle, content, pr_number, error_actions, is_review } => {
                 let cp_txt = content.clone();
@@ -24772,48 +25704,32 @@ impl OxideGitApp {
                 } else {
                     Vec::new()
                 };
-                dialog_card(size_for_width(680.0), max_h, &p)
-                    .child(
-                        div().flex().items_start().justify_between().gap(px(10.0))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/sparkles.svg",
+                        icon_color: p.accent,
+                        title: title.into(),
+                        description: Some(subtitle.into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(pill_badge("AI", p.accent, p.accent_bg).into_any_element()),
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
                             .child(
-                                div().flex().items_center().gap(px(8.0)).flex_1().min_w_0()
-                                    .child(icon("icons/sparkles.svg", 16.0, p.accent))
-                                    .child(
-                                        div().flex().flex_col().gap(px(1.0)).flex_1().min_w_0()
-                                            .child(
-                                                div().flex().items_center().gap(px(6.0)).min_w_0()
-                                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).truncate().child(title))
-                                                    .child(pill_badge("AI", p.accent, p.accent_bg)),
-                                            )
-                                            .child(div().text_size(px(11.0)).text_color(rgb(p.text_muted)).whitespace_normal().child(subtitle)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("air_close_x")
-                                    .w(px(28.0))
-                                    .h(px(28.0))
-                                    .flex_shrink_0()
-                                    .rounded(px(R_MD))
-                                    .bg(rgb(p.bg_elevated))
-                                    .border_1()
-                                    .border_color(rgb(p.border_subtle))
-                                    .hover(|s| s.bg(rgb(p.bg_hover)))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.modal = None;
-                                        cx.notify();
-                                    }))
-                                    .child(icon("icons/x.svg", 14.0, p.text_pri)),
-                            ),
-                    )
-                    .child(
-                        div().flex().flex_wrap().items_center().justify_end().gap(px(6.0))
-                            .when(self.ai_busy, |d| {
-                                d.child(danger_btn("air_cancel", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                div().flex().flex_wrap().items_center().justify_end().gap(px(6.0))
+                                    .when(self.ai_busy, |d| {
+                                        d.child(danger_btn("air_cancel", "Cancel", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.cancel_ai_request(cx);
                                 })))
                             })
@@ -24851,8 +25767,7 @@ impl OxideGitApp {
                             .child(secondary_btn("air_close", "Dismiss", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
                                 this.modal = None;
                                 cx.notify();
-                            }))),
-                    )
+                            }))))
                     .when(self.ai_result_show_prompt && !self.ai_last_prompt_preview.is_empty(), |d| {
                         let prev = self.ai_last_prompt_preview.clone();
                         d.child(
@@ -24944,90 +25859,132 @@ impl OxideGitApp {
                             .whitespace_normal()
                             .child(content)
                             .into_any_element()
-                    })
-                    .into_any_element()
+                    }).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::FilePreview { rel_path, content } => {
                 let kind = oxide_core::service::detect_preview_kind(&rel_path);
                 let is_csv = matches!(kind, Some(oxide_core::service::PreviewKind::Csv));
                 let is_pdf = matches!(kind, Some(oxide_core::service::PreviewKind::Pdf));
                 let full_pdf_path = self.repo_path.as_ref().map(|r| r.join(&rel_path).to_string_lossy().into_owned()).unwrap_or_default();
-                dialog_card(size_for_width(660.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/code.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Preview: {rel_path}"))))
-                            .child(secondary_btn("fpv_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(if is_pdf {
-                        let size_lbl = self.repo_path.as_ref()
-                            .and_then(|r| std::fs::metadata(r.join(&rel_path)).ok())
-                            .map(|m| oxide_core::service::format_bytes_human(m.len()))
-                            .unwrap_or_else(|| "Unknown size".to_string());
-                        div().p(px(24.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
-                            .flex().flex_col().items_center().gap(px(10.0))
-                            .child(icon("icons/file-diff.svg", 32.0, p.accent))
-                            .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PDF Document · {size_lbl}")))
-                            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Binary PDF files open in your default Windows PDF viewer for crisp rendering."))
-                            .child(primary_btn("fpv_pdf_open", "Open Externally", !full_pdf_path.is_empty(), &p).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Err(e) = git_ops::open_url(&full_pdf_path) {
-                                    this.show_error(e);
-                                } else {
-                                    this.set_toast("Opened PDF in external viewer", false);
-                                }
-                                cx.notify();
-                            })))
-                            .into_any_element()
-                    } else if is_csv {
-                        let (rows, cols) = oxide_core::service::count_csv_columns_and_rows(&content);
-                        div().flex().flex_col().gap(px(8.0))
-                            .child(div().flex().items_center().gap(px(6.0)).flex_wrap()
-                                .child(pill_badge(format!("{rows} rows"), p.accent, p.accent_bg))
-                                .children(cols.into_iter().take(10).map(|c| pill_badge(c, p.text_sec, p.bg_elevated))))
-                            .child(div().max_h(px(280.0)).overflow_hidden().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
-                                .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_sec))
-                                .child(content.lines().take(14).collect::<Vec<_>>().join("\n")))
-                            .into_any_element()
-                    } else {
-                        let toc = oxide_core::service::extract_markdown_toc(&content);
-                        div().flex().flex_col().gap(px(8.0))
-                            .when(!toc.is_empty(), |d| {
-                                d.child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                    .flex().flex_col().gap(px(2.0))
-                                    .child(div().text_size(px(10.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_muted)).child("OUTLINE"))
-                                    .children(toc.into_iter().take(8).map(|(lvl, title)| {
-                                        div().pl(px(((lvl - 1) * 10) as f32)).text_size(px(11.0)).text_color(rgb(p.accent)).child(title)
-                                    })))
-                            })
-                            .child(div().max_h(px(260.0)).overflow_hidden().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
-                                .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_sec))
-                                .child(content.lines().take(16).collect::<Vec<_>>().join("\n")))
-                            .into_any_element()
-                    })
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let body_el = if is_pdf {
+                    let size_lbl = self.repo_path.as_ref()
+                        .and_then(|r| std::fs::metadata(r.join(&rel_path)).ok())
+                        .map(|m| oxide_core::service::format_bytes_human(m.len()))
+                        .unwrap_or_else(|| "Unknown size".to_string());
+                    div().p(px(24.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
+                        .flex().flex_col().items_center().gap(px(10.0))
+                        .child(icon("icons/file-diff.svg", 32.0, p.accent))
+                        .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PDF document · {size_lbl}")))
+                        .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Binary PDF files open in your default Windows PDF viewer for crisp rendering."))
+                        .child(primary_btn("fpv_pdf_open", "Open externally", !full_pdf_path.is_empty(), &p).on_click(cx.listener(move |this, _, _, cx| {
+                            if let Err(e) = git_ops::open_url(&full_pdf_path) {
+                                this.show_error(e);
+                            } else {
+                                this.set_toast("Opened PDF in external viewer", false);
+                            }
+                            cx.notify();
+                        })))
+                        .into_any_element()
+                } else if is_csv {
+                    let (rows, cols) = oxide_core::service::count_csv_columns_and_rows(&content);
+                    div().flex().flex_col().gap(px(8.0))
+                        .child(div().flex().items_center().gap(px(6.0)).flex_wrap()
+                            .child(pill_badge(format!("{rows} rows"), p.accent, p.accent_bg))
+                            .children(cols.into_iter().take(10).map(|c| pill_badge(c, p.text_sec, p.bg_elevated))))
+                        .child(div().id("fpv_csv_scroll").max_h(px(280.0)).overflow_y_scroll().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
+                            .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_sec))
+                            .child(content.lines().take(200).collect::<Vec<_>>().join("\n")))
+                        .into_any_element()
+                } else {
+                    let toc = oxide_core::service::extract_markdown_toc(&content);
+                    div().flex().flex_col().gap(px(8.0))
+                        .when(!toc.is_empty(), |d| {
+                            d.child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                .flex().flex_col().gap(px(2.0))
+                                .child(div().text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_muted)).child("Outline"))
+                                .children(toc.into_iter().take(8).map(|(lvl, title)| {
+                                    div().pl(px(((lvl - 1) * 10) as f32)).text_size(px(11.0)).text_color(rgb(p.accent)).child(title)
+                                })))
+                        })
+                        .child(div().id("fpv_txt_scroll").max_h(px(260.0)).overflow_y_scroll().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
+                            .font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(p.text_sec))
+                            .child(content.lines().take(200).collect::<Vec<_>>().join("\n")))
+                        .into_any_element()
+                };
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/code.svg",
+                        icon_color: p.accent,
+                        title: format!("Preview: {rel_path}").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![body_el],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::SecurityAlerts { items, loading, error } => {
                 let count = items.len();
-                dialog_card(size_for_width(700.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/alert.svg", 16.0, p.del_fg))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("Security Alerts ({count})"))))
-                            .child(div().flex().gap(px(6.0))
-                                .when(!items.is_empty(), |d| {
-                                    let txt = items.iter().map(|a| format!("[{}] {} — {}", a.severity, a.package, a.summary)).collect::<Vec<_>>().join("\n");
-                                    d.child(secondary_btn("sec_copy", "Copy Summary", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt.clone()));
-                                        this.set_toast("Copied security alerts summary", false);
-                                        cx.notify();
-                                    })))
-                                })
-                                .child(secondary_btn("sec_ref", "Refresh", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.open_security_alerts_modal(); cx.notify(); })))
-                                .child(secondary_btn("sec_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                let copy_btn = if !items.is_empty() {
+                    let txt = items.iter().map(|a| format!("[{}] {} — {}", a.severity, a.package, a.summary)).collect::<Vec<_>>().join("\n");
+                    Some(
+                        secondary_btn("sec_copy", "Copy summary", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(txt.clone()));
+                            this.set_toast("Copied security alerts summary", false);
+                            cx.notify();
+                        })).into_any_element(),
                     )
-                    .child(
+                } else {
+                    None
+                };
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: format!("Security alerts ({count})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Refresh".into()),
+                        primary_enabled: true,
+                        extra_footer_left: copy_btn,
+                    },
+                    vec![
                         div().h(px(340.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading Dependabot alerts…", "", p.accent, &p)
@@ -25054,23 +26011,40 @@ impl OxideGitApp {
                                         })))
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.open_security_alerts_modal(); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::Issues { items, loading, error } => {
                 let count = items.len();
-                dialog_card(size_for_width(700.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/alert.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("GitHub Issues ({count})"))))
-                            .child(div().flex().gap(px(6.0))
-                                .child(secondary_btn("iss_ref", "Refresh", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.open_issues_modal(); cx.notify(); })))
-                                .child(secondary_btn("iss_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.accent,
+                        title: format!("GitHub issues ({count})").into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Refresh".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().h(px(340.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading open issues…", "", p.accent, &p)
@@ -25096,9 +26070,15 @@ impl OxideGitApp {
                                         })))
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.open_issues_modal(); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::FinishFeature => {
                 let br = self.status.branch.clone();
@@ -25106,58 +26086,97 @@ impl OxideGitApp {
                 let ahead = self.status.ahead;
                 let has_rem = !self.remotes.is_empty();
                 let is_main = matches!(br.as_str(), "main" | "master");
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(div().flex().items_center().gap(px(8.0))
-                        .child(icon("icons/check-circle.svg", 16.0, p.add_fg))
-                        .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Finish a Feature")))
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(format!("Current branch: {br} · {dirty} uncommitted file(s) · {ahead} unpushed commit(s).")))
-                    .when(is_main, |d| {
-                        d.child(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).text_size(px(FONT_XS)).text_color(rgb(p.mod_fg)).child("You are on the default branch. Switch to a feature branch to open a PR or clean up."))
-                    })
-                    .child(
-                        div().flex().flex_col().gap(px(6.0))
-                            .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().items_center().justify_between()
-                                .child(div().flex().flex_col().gap(px(2.0))
-                                    .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("1. Push branch to remote"))
-                                    .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(if !has_rem { "No remote configured" } else if ahead == 0 { "Already up to date with remote" } else { "Upload your committed changes" })))
-                                .child(secondary_btn("ff_push", if ahead > 0 { "Push Now" } else { "Push" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                    this.modal = None;
-                                    this.do_push(false);
-                                    cx.notify();
-                                }))))
-                            .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().items_center().justify_between()
-                                .child(div().flex().flex_col().gap(px(2.0))
-                                    .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("2. Open Pull Request"))
-                                    .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Pre-fills PR title from your branch name")))
-                                .child(primary_btn("ff_pr", "Create PR…", !is_main, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_create_pr_modal(cx);
-                                    cx.notify();
-                                }))))
-                            .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().items_center().justify_between()
-                                .child(div().flex().flex_col().gap(px(2.0))
-                                    .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("3. Clean up merged branches"))
-                                    .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Safely removes merged local branches (-d)")))
-                                .child(secondary_btn("ff_cln", "Branch Cleanup…", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_branch_cleanup_modal();
-                                    cx.notify();
-                                })))),
-                    )
-                    .child(div().flex().justify_end().child(secondary_btn("ff_close", "Close", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))))
-                    .into_any_element()
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let mut ff_body: Vec<gpui::AnyElement> = Vec::new();
+                if is_main {
+                    ff_body.push(div().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.mod_bg)).text_size(px(FONT_XS)).text_color(rgb(p.mod_fg)).child("You are on the default branch. Switch to a feature branch to open a PR or clean up.").into_any_element());
+                }
+                ff_body.push(
+                    div().flex().flex_col().gap(px(6.0))
+                        .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().items_center().justify_between()
+                            .child(div().flex().flex_col().gap(px(2.0))
+                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("1. Push branch to remote"))
+                                .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child(if !has_rem { "No remote configured" } else if ahead == 0 { "Already up to date with remote" } else { "Upload your committed changes" })))
+                            .child(secondary_btn("ff_push", if ahead > 0 { "Push now" } else { "Push" }, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.modal = None;
+                                this.pending_root_focus = true;
+                                this.do_push(false);
+                                cx.notify();
+                            }))))
+                        .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().items_center().justify_between()
+                            .child(div().flex().flex_col().gap(px(2.0))
+                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("2. Open pull request"))
+                                .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Pre-fills PR title from your branch name")))
+                            .child(primary_btn("ff_pr", "Create PR…", !is_main, &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.open_create_pr_modal(cx);
+                                cx.notify();
+                            }))))
+                        .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle)).flex().items_center().justify_between()
+                            .child(div().flex().flex_col().gap(px(2.0))
+                                .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("3. Clean up merged branches"))
+                                .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Safely removes merged local branches (-d)")))
+                            .child(secondary_btn("ff_cln", "Branch cleanup…", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.open_branch_cleanup_modal();
+                                cx.notify();
+                            }))))
+                        .into_any_element(),
+                );
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/check-circle.svg",
+                        icon_color: p.add_fg,
+                        title: "Finish a feature".into(),
+                        description: Some(format!("Current branch: {br} · {dirty} uncommitted file(s) · {ahead} unpushed commit(s).").into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    ff_body,
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::Notifications => {
                 let count = self.notifications.len();
                 let list = self.notifications.clone();
                 let show_log = self.notifications_show_log;
                 let logs = if show_log { self.timing.recent(24) } else { Vec::new() };
-                dialog_card(size_for_width(660.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/bell.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(if show_log { "Activity & Timing Log".to_string() } else { format!("Notification Center ({count})") }))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/bell.svg",
+                        icon_color: p.accent,
+                        title: if show_log { "Activity & timing log".into() } else { format!("Notification center ({count})").into() },
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(6.0))
                                 .child(
-                                    div().id("nt_tab_nt").px(px(8.0)).py(px(3.0)).rounded(px(R_SM)).cursor_pointer()
+                                    div().id("nt_tab_nt").px(px(8.0)).py(px(3.0)).rounded(px(R_SM)).cursor_default()
                                         .bg(rgb(if !show_log { p.accent_bg } else { p.bg_elevated }))
                                         .border_1().border_color(rgb(if !show_log { p.accent } else { p.border_subtle }))
                                         .text_size(px(11.0)).font_weight(if !show_log { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
@@ -25166,18 +26185,17 @@ impl OxideGitApp {
                                         .child("Alerts"),
                                 )
                                 .child(
-                                    div().id("nt_tab_log").px(px(8.0)).py(px(3.0)).rounded(px(R_SM)).cursor_pointer()
+                                    div().id("nt_tab_log").px(px(8.0)).py(px(3.0)).rounded(px(R_SM)).cursor_default()
                                         .bg(rgb(if show_log { p.accent_bg } else { p.bg_elevated }))
                                         .border_1().border_color(rgb(if show_log { p.accent } else { p.border_subtle }))
                                         .text_size(px(11.0)).font_weight(if show_log { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                         .text_color(rgb(if show_log { p.accent } else { p.text_sec }))
                                         .on_click(cx.listener(|this, _, _, cx| { this.notifications_show_log = true; cx.notify(); }))
                                         .child("Log"),
-                                ))
-                            .child(div().flex().gap(px(6.0))
+                                )
                                 .when(show_log && !logs.is_empty(), |d| {
                                     let dump = logs.iter().map(|e| format!("{:.1}ms [{}] {} ({} items{})", e.duration_ms, e.backend, e.op, e.items, if e.cache_hit { ", cache" } else { "" })).collect::<Vec<_>>().join("\n");
-                                    d.child(secondary_btn("nt_log_copy", "Copy Log", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    d.child(secondary_btn("nt_log_copy", "Copy log", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(dump.clone()));
                                         this.set_toast("Copied timing log", false);
                                         cx.notify();
@@ -25188,7 +26206,7 @@ impl OxideGitApp {
                                         let (host, tok_opt) = this.active_auth();
                                         if let Some(tok) = tok_opt {
                                             let h = host.unwrap_or_else(|| "github.com".to_string());
-                                            this.run_write_action(WriteAction::OptimizeSpeed, "Checking GitHub notifications...", move || {
+                                            this.run_write_action(WriteAction::OptimizeSpeed, "Checking GitHub notifications…", move || {
                                                 let items = github::list_user_notifications(&h, &tok)?;
                                                 Ok(format!("{} unread GitHub notification(s)", items.len()))
                                             }, false);
@@ -25209,9 +26227,10 @@ impl OxideGitApp {
                                         cx.notify();
                                     })))
                                 })
-                                .child(secondary_btn("nt_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child(if show_log {
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![if show_log {
                         div().h(px(320.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if logs.is_empty() {
                                 render_diff_empty_state("icons/clock.svg", "No timing entries yet", "Git and UI background operations appear here automatically.", p.text_muted, &p)
@@ -25241,7 +26260,7 @@ impl OxideGitApp {
                                                 .child(div().text_color(rgb(p.accent)).child(format!("{:.1}ms", e.duration_ms))))
                                     })).into_any_element()
                             },
-                        )
+                        ).into_any_element()
                     } else {
                         div().h(px(320.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if list.is_empty() {
@@ -25284,7 +26303,7 @@ impl OxideGitApp {
                                                         let s2 = sha.clone();
                                                         this.run_write_action(
                                                             WriteAction::CreateBranchAt,
-                                                            "Restoring branch...",
+                                                            "Restoring branch…",
                                                             move || {
                                                                 git_ops::restore_branch_at_sha(&r2, &b2, &s2)?;
                                                                 Ok(format!("Restored branch '{b2}'"))
@@ -25329,22 +26348,52 @@ impl OxideGitApp {
                                         )
                                 })).into_any_element()
                             },
-                        )
-                    })
-                    .into_any_element()
+                        ).into_any_element()
+                    }],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::About => {
                 let cfg_path = AppConfig::config_path().to_string_lossy().replace('\\', "/");
                 let cfg_copy = cfg_path.clone();
-                dialog_card(size_for_width(520.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().gap(px(10.0))
-                            .child(div().w(px(36.0)).h(px(36.0)).rounded(px(R_MD)).bg(rgb(p.accent_bg)).flex().items_center().justify_center().child(icon("icons/branch.svg", 18.0, p.accent)))
-                            .child(div().flex().flex_col().gap(px(1.0))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("OxideGit"))
-                                .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.accent)).child("v1.0.0-beta.3 · Windows Native"))),
-                    )
-                    .child(div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "OxideGit".into(),
+                        description: Some("v1.0.0-beta.3 · Windows Native".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(6.0))
+                                .child(secondary_btn("ab_keys", "Keyboard shortcuts", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.modal = Some(Modal::ShortcutCheatSheet);
+                                    cx.notify();
+                                })))
+                                .child(secondary_btn("ab_whats_new", "What's new", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.modal = Some(Modal::WhatsNew);
+                                    cx.notify();
+                                })))
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                         .flex().flex_col().gap(px(4.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
                         .child("UI: GPUI 0.3.0 (120 FPS hardware-accelerated)")
                         .child("Core: oxide-core (pure Rust, zero UI / zero C deps)")
@@ -25367,7 +26416,7 @@ impl OxideGitApp {
                                     this.set_toast("Opened OxideGit logs folder", false);
                                     cx.notify();
                                 })))
-                                .child(secondary_btn("ab_chk_upd", "Check Updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
+                                .child(secondary_btn("ab_chk_upd", "Check updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.run_write_action(WriteAction::OptimizeSpeed, "Checking OxideGit releases…", move || {
                                         match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", "v1.0.0-beta.3", true)? {
                                             Some((tag, url, is_pre)) => {
@@ -25380,35 +26429,43 @@ impl OxideGitApp {
                                     }, false);
                                     cx.notify();
                                 }))),
-                        ))
-                    .child(div().flex().items_center().justify_between()
-                        .child(
-                            div().flex().items_center().gap(px(6.0))
-                                .child(secondary_btn("ab_keys", "Keyboard Shortcuts", &p).on_click(cx.listener(|this, _, _, cx| {
-                                    this.modal = Some(Modal::ShortcutCheatSheet);
-                                    cx.notify();
-                                })))
-                                .child(secondary_btn("ab_whats_new", "What's New", &p).on_click(cx.listener(|this, _, _, cx| {
-                                    this.modal = Some(Modal::WhatsNew);
-                                    cx.notify();
-                                }))),
-                        )
-                        .child(primary_btn("ab_close", "Close", true, &p).on_click(cx.listener(|this, _, _, cx| {
-                            this.modal = None;
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::WhatsNew => {
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/check-circle.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("What's New in OxideGit v1.0")))
-                            .child(pill_badge("v1.0.0", p.accent, p.accent_bg)),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/check-circle.svg",
+                        icon_color: p.accent,
+                        title: "What's new in OxideGit v1.0".into(),
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Got it".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(8.0))
+                                .child(pill_badge("v1.0.0", p.accent, p.accent_bg))
+                                .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Tip: press Ctrl+K anytime for commands, @ branches, # commits, / files."))
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![
                         div().flex().flex_col().gap(px(6.0)).p(px(12.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                             .text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
                             .child("• Multi-repo tab strip & remembered window position/size across launches.")
@@ -25416,15 +26473,17 @@ impl OxideGitApp {
                             .child("• Offline banner with queued push, retry fetch & automatic reconnect flush.")
                             .child("• Signed commit badges (Verified / Bad Sig / Signed) & History date/Mine filters.")
                             .child("• Unified right-click context menus for Files, Branches, Commits, Repos & PRs.")
-                            .child("• Side-by-side 50k cherry-pick, interactive rebase, bisect, insights & partial clones."),
-                    )
-                    .child(div().flex().items_center().justify_between()
-                        .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Tip: press Ctrl+K anytime for commands, @ branches, # commits, / files."))
-                        .child(primary_btn("wn_close", "Got it", true, &p).on_click(cx.listener(|this, _, _, cx| {
-                            this.modal = None;
-                            cx.notify();
-                        }))))
-                    .into_any_element()
+                            .child("• Side-by-side 50k cherry-pick, interactive rebase, bisect, insights & partial clones.")
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::FirstRunTour { step } => {
                 let steps: [(&str, &str); 4] = [
@@ -25436,71 +26495,120 @@ impl OxideGitApp {
                 let idx = (step as usize).min(steps.len() - 1);
                 let (title, body) = steps[idx];
                 let is_last = idx + 1 == steps.len();
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(title))
-                            .child(pill_badge(format!("Step {} of {}", idx + 1, steps.len()), p.accent, p.accent_bg)),
-                    )
-                    .child(
-                        div().p(px(14.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                            .text_size(px(FONT_SM)).line_height(px(20.0)).text_color(rgb(p.text_sec))
-                            .child(body),
-                    )
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(secondary_btn("ft_skip", "Skip tour", &p).on_click(cx.listener(|this, _, _, cx| {
-                                this.config.tour_completed = true;
-                                this.config.save();
-                                this.modal = None;
-                                cx.notify();
-                            })))
-                            .child(div().flex().items_center().gap(px(6.0))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/info.svg",
+                        icon_color: p.accent,
+                        title: title.into(),
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Skip tour".into(),
+                        primary_label: Some(if is_last { "Finish".into() } else { "Next".into() }),
+                        primary_enabled: true,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(6.0))
+                                .child(pill_badge(format!("Step {} of {}", idx + 1, steps.len()), p.accent, p.accent_bg))
                                 .when(idx > 0, |d| {
-                                    d.child(secondary_btn("ft_back", "Back", &p).on_click(cx.listener(move |this, _, _, cx| {
+                                    d.child(secondary_btn("ft_back", "Back", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                         this.modal = Some(Modal::FirstRunTour { step: (idx - 1) as u8 });
                                         cx.notify();
                                     })))
                                 })
                                 .when(is_last, |d| {
-                                    d.child(secondary_btn("ft_keys", "Shortcuts (Ctrl+/)", &p).on_click(cx.listener(|this, _, _, cx| {
+                                    d.child(secondary_btn("ft_keys", "Shortcuts (Ctrl+/)", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
                                         this.config.tour_completed = true;
                                         this.config.save();
                                         this.modal = Some(Modal::ShortcutCheatSheet);
                                         cx.notify();
                                     })))
                                 })
-                                .child(primary_btn("ft_next", if is_last { "Finish" } else { "Next" }, true, &p).on_click(cx.listener(move |this, _, _, cx| {
-                                    if is_last {
-                                        this.config.tour_completed = true;
-                                        this.config.save();
-                                        this.modal = None;
-                                    } else {
-                                        this.modal = Some(Modal::FirstRunTour { step: (idx + 1) as u8 });
-                                    }
-                                    cx.notify();
-                                })))),
-                    )
-                    .into_any_element()
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![
+                        div().p(px(14.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                            .text_size(px(FONT_SM)).line_height(px(20.0)).text_color(rgb(p.text_sec))
+                            .child(body)
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| {
+                        let _ = ent_c.update(cx, |this, cx| {
+                            this.config.tour_completed = true;
+                            this.config.save();
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = ent_s.update(cx, |this, cx| {
+                            this.config.tour_completed = true;
+                            this.config.save();
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            if is_last {
+                                this.config.tour_completed = true;
+                                this.config.save();
+                                this.modal = None;
+                                this.pending_root_focus = true;
+                            } else {
+                                this.modal = Some(Modal::FirstRunTour { step: (idx + 1) as u8 });
+                            }
+                            cx.notify();
+                        });
+                    },
+                    None,
+                );
             }
             Modal::UndoTimeline => {
                 let backups: Vec<_> = self.discard_backup_stack.iter().rev().take(8).cloned().collect();
                 let notes: Vec<_> = self.notifications.iter().take(10).cloned().collect();
-                dialog_card(size_for_width(620.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/undo.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Undo Timeline & Recovery")))
-                            .child(div().flex().items_center().gap(px(6.0))
-                                .child(secondary_btn("ut_reflog", "Open Reflog…", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_reflog_modal();
-                                    cx.notify();
-                                })))
-                                .child(secondary_btn("ut_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child({
-                        let lock_age = self.repo_path.as_ref().and_then(|r| git_ops::detect_index_lock(r)).map(|(_, age)| age);
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/undo.svg",
+                        icon_color: p.accent,
+                        title: "Undo timeline & recovery".into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: Some(
+                            secondary_btn("ut_reflog", "Open reflog…", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                this.open_reflog_modal();
+                                cx.notify();
+                            })).into_any_element(),
+                        ),
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
+                            .child({
+                                let lock_age = self.repo_path.as_ref().and_then(|r| git_ops::detect_index_lock(r)).map(|(_, age)| age);
                         div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(if lock_age.is_some() { p.mod_bg } else { p.bg_panel })).border_1().border_color(rgb(if lock_age.is_some() { p.mod_fg } else { p.border_subtle }))
                             .flex().items_center().justify_between().gap(px(8.0))
                             .child(div().text_size(px(11.0)).text_color(rgb(if lock_age.is_some() { p.mod_fg } else { p.text_muted })).child(match lock_age {
@@ -25552,7 +26660,7 @@ impl OxideGitApp {
                                             let b2 = br_c.clone();
                                             let s2 = sha.clone();
                                             this.deleted_branches_stack.retain(|(_, nb, _)| nb != &b2);
-                                            this.run_write_action(WriteAction::CreateBranchAt, "Restoring branch...", move || {
+                                            this.run_write_action(WriteAction::CreateBranchAt, "Restoring branch…", move || {
                                                 git_ops::restore_branch_at_sha(&r2, &b2, &s2)?;
                                                 Ok(format!("Restored branch '{b2}'"))
                                             }, false);
@@ -25562,7 +26670,7 @@ impl OxideGitApp {
                                 })))
                     })
                     .child(
-                        div().max_h(px(160.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                        div().id("ut_notes_scroll").max_h(px(160.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                             .flex().flex_col()
                             .children(notes.into_iter().enumerate().map(|(i, n)| {
                                 div().id(("utn", i)).px(px(10.0)).py(px(4.0)).border_b_1().border_color(rgb(p.border_subtle))
@@ -25570,9 +26678,17 @@ impl OxideGitApp {
                                     .text_color(rgb(if n.kind == ToastKind::Error { p.del_fg } else { p.text_sec }))
                                     .truncate()
                                     .child(n.message)
-                            })),
-                    )
-                    .into_any_element()
+                            })))
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::Backport => {
                 let release_branches: Vec<String> = self.branches.iter()
@@ -25580,41 +26696,72 @@ impl OxideGitApp {
                     .map(|b| b.name.clone())
                     .take(10)
                     .collect();
-                dialog_card(size_for_width(540.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/branch.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Backport to Release Branch")))
-                            .child(secondary_btn("bp_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child("Opens the safe side-by-side Cherry-pick view (temporary worktree) targeting your chosen release branch so uncommitted changes stay untouched."))
-                    .child(div().flex().items_center().gap(px(6.0)).flex_wrap()
-                        .children(release_branches.into_iter().enumerate().map(|(ix, br)| {
-                            let b2 = br.clone();
-                            secondary_btn(("bpbr", ix), br, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                this.modal = None;
-                                let src = this.status.branch.clone();
-                                this.load_cherry_pick_compare(src, b2.clone(), HashSet::new());
-                                cx.notify();
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Medium,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/branch.svg",
+                        icon_color: p.accent,
+                        title: "Backport to release branch".into(),
+                        description: Some("Opens the safe side-by-side cherry-pick view (temporary worktree) targeting your chosen release branch so uncommitted changes stay untouched.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
+                        div().flex().items_center().gap(px(6.0)).flex_wrap()
+                            .children(release_branches.into_iter().enumerate().map(|(ix, br)| {
+                                let b2 = br.clone();
+                                secondary_btn(("bpbr", ix), br, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    this.modal = None;
+                                    let src = this.status.branch.clone();
+                                    this.load_cherry_pick_compare(src, b2.clone(), HashSet::new());
+                                    cx.notify();
+                                }))
                             }))
-                        })))
-                    .into_any_element()
+                            .into_any_element(),
+                    ],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::Actions { runs, loading, error } => {
                 let count = runs.len();
-                dialog_card(size_for_width(760.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/play.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("GitHub Actions ({count})")))
-                                .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Recent workflow runs")))
-                            .child(div().flex().items_center().gap(px(6.0))
-                                .child(secondary_btn("act_refresh", "Refresh", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.open_actions_modal(); cx.notify(); })))
-                                .child(secondary_btn("act_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))),
-                    )
-                    .child(
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Picker,
+                        icon_path: "icons/play.svg",
+                        icon_color: p.accent,
+                        title: format!("GitHub Actions ({count})").into(),
+                        description: Some("Recent workflow runs.".into()),
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: Some("Refresh".into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    vec![
                         div().h(px(380.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).overflow_hidden().flex().flex_col().child(
                             if loading {
                                 render_diff_empty_state("icons/clock.svg", "Loading workflow runs…", "", p.accent, &p)
@@ -25678,27 +26825,47 @@ impl OxideGitApp {
                                         )
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        ).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.open_actions_modal(); cx.notify(); }); },
+                    None,
+                );
             }
             Modal::SubmodulesLfs { submodules, has_lfs, loading, error } => {
                 let sub_count = submodules.len();
-                dialog_card(size_for_width(640.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(8.0))
-                                .child(icon("icons/archive.svg", 16.0, p.accent))
-                                .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Submodules & Git LFS")))
-                            .child(secondary_btn("sub_close", "Close", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); }))),
-                    )
-                    .child(
-                        div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                            .flex().flex_col().gap(px(8.0))
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/archive.svg",
+                        icon_color: p.accent,
+                        title: "Submodules & Git LFS".into(),
+                        description: None,
+                        primary_tone: DialogTone::Neutral,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Close".into(),
+                        primary_label: None,
+                        primary_enabled: false,
+                        extra_footer_left: None,
+                    },
+                    vec![
+                        div().flex().flex_col().gap(px(SPACE_3))
                             .child(
-                                div().flex().items_center().justify_between()
-                                    .child(div().flex().items_center().gap(px(8.0))
-                                        .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Git LFS"))
+                                div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                    .flex().flex_col().gap(px(8.0))
+                                    .child(
+                                        div().flex().items_center().justify_between()
+                                            .child(div().flex().items_center().gap(px(8.0))
+                                                .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Git LFS"))
                                         .child(pill_badge(
                                             if has_lfs { "Detected" } else { "Not detected" },
                                             if has_lfs { p.add_fg } else { p.text_muted },
@@ -25717,7 +26884,7 @@ impl OxideGitApp {
                                         secondary_btn(("lfst", ix), pat, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(repo) = this.repo_path.clone() {
                                                 let pt = pat_s.clone();
-                                                this.run_write_action(WriteAction::LfsPull, "Tracking LFS pattern...", move || {
+                                                this.run_write_action(WriteAction::LfsPull, "Tracking LFS pattern…", move || {
                                                     git_ops::lfs_track(&repo, &pt)?;
                                                     Ok(format!("Tracking {pt} with Git LFS"))
                                                 }, false);
@@ -25731,7 +26898,7 @@ impl OxideGitApp {
                                         secondary_btn(("lfsu", ix), pat, &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(repo) = this.repo_path.clone() {
                                                 let pt = pat_s.clone();
-                                                this.run_write_action(WriteAction::LfsPull, "Untracking LFS pattern...", move || {
+                                                this.run_write_action(WriteAction::LfsPull, "Untracking LFS pattern…", move || {
                                                     git_ops::lfs_untrack(&repo, &pt)?;
                                                     Ok(format!("Untracked {pt} from Git LFS"))
                                                 }, false);
@@ -25749,7 +26916,7 @@ impl OxideGitApp {
                                 let url = this.sub_url_input.read(cx).value().trim().to_string();
                                 let path = this.sub_path_input.read(cx).value().trim().to_string();
                                 if let Some(repo) = this.repo_path.clone() {
-                                    this.run_write_action(WriteAction::UpdateSubmodules, "Adding submodule...", move || {
+                                    this.run_write_action(WriteAction::UpdateSubmodules, "Adding submodule…", move || {
                                         git_ops::submodule_add(&repo, &url, &path)?;
                                         Ok("Added submodule".to_string())
                                     }, false);
@@ -25777,7 +26944,7 @@ impl OxideGitApp {
                                     secondary_btn(("gap", ix), rule, &p).h(px(20.0)).on_click(cx.listener(move |this, _, _, cx| {
                                         if let Some(repo) = this.repo_path.clone() {
                                             let r2 = rs.clone();
-                                            this.run_write_action(WriteAction::UpdateGitignore, "Updating .gitattributes...", move || {
+                                            this.run_write_action(WriteAction::UpdateGitignore, "Updating .gitattributes…", move || {
                                                 git_ops::append_gitattributes_rule(&repo, &r2)?;
                                                 Ok(format!("Added '{r2}' to .gitattributes"))
                                             }, false);
@@ -25807,7 +26974,7 @@ impl OxideGitApp {
                                             .child(secondary_btn(("subrm", i), "Remove", &p).h(px(20.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                 if let Some(repo) = this.repo_path.clone() {
                                                     let sp = sub_path_rm.clone();
-                                                    this.run_write_action(WriteAction::UpdateSubmodules, "Removing submodule...", move || {
+                                                    this.run_write_action(WriteAction::UpdateSubmodules, "Removing submodule…", move || {
                                                         git_ops::submodule_remove(&repo, &sp)?;
                                                         Ok(format!("Removed submodule '{sp}'"))
                                                     }, false);
@@ -25816,44 +26983,62 @@ impl OxideGitApp {
                                             }))))
                                 })).into_any_element()
                             },
-                        ),
-                    )
-                    .into_any_element()
+                        )).into_any_element()],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    |_, _| {},
+                    None,
+                );
             }
             Modal::Settings => {
                 let af_on = self.config.auto_fetch_enabled;
                 let af_sec = self.config.auto_fetch_interval_secs;
                 let prot = self.config.protected_branches.join(", ");
                 let tab = self.settings_tab;
-                dialog_card(size_for_width(650.0), max_h, &p)
-                    .child(
-                        div().flex().items_center().justify_between()
-                            .child(div().flex().items_center().gap(px(12.0))
-                                .child(div().flex().items_center().gap(px(8.0))
-                                    .child(icon("icons/settings.svg", 16.0, p.accent))
-                                    .child(div().text_size(px(FONT_LG)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child("Settings")))
-                                .child(
-                                    div().flex().items_center().gap(px(4.0)).p(px(2.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
-                                        .children([
-                                            (SettingsTab::General, "General"),
-                                            (SettingsTab::Repo, "Repo & Remotes"),
-                                        ].into_iter().enumerate().map(|(ix, (t, lbl))| {
-                                            let active = tab == t;
-                                            div().id(("sttab", ix)).px(px(10.0)).py(px(3.0)).rounded(px(R_SM))
-                                                .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
-                                                .text_size(px(FONT_XS)).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                                                .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.settings_tab = t;
-                                                    cx.notify();
-                                                }))
-                                                .child(lbl)
-                                        })),
-                                ))
-                            .child(icon_btn("st_x", false, &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })).child(icon("icons/x.svg", 14.0, p.text_muted))),
-                    )
-                    .child(match tab {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Large,
+                        kind: DialogKind::Form,
+                        icon_path: "icons/settings.svg",
+                        icon_color: p.accent,
+                        title: "Settings".into(),
+                        description: None,
+                        primary_tone: DialogTone::Primary,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some("Save settings".into()),
+                        primary_enabled: true,
+                        extra_footer_left: Some(
+                            div().flex().items_center().gap(px(4.0)).p(px(2.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
+                                .children([
+                                    (SettingsTab::General, "General"),
+                                    (SettingsTab::Repo, "Repo & Remotes"),
+                                ].into_iter().enumerate().map(|(ix, (t, lbl))| {
+                                    let active = tab == t;
+                                    div().id(("sttab", ix)).px(px(10.0)).py(px(3.0)).rounded(px(R_SM))
+                                        .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
+                                        .text_size(px(FONT_XS)).font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                        .text_color(rgb(if active { p.accent } else { p.text_sec }))
+                                        .cursor_default()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.settings_tab = t;
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                }))
+                                .into_any_element(),
+                        ),
+                    },
+                    vec![match tab {
                         SettingsTab::General => div().flex().flex_col().gap(px(10.0))
                             .child(
                                 div().flex().gap(px(10.0))
@@ -25888,7 +27073,7 @@ impl OxideGitApp {
                                                     .border_1().border_color(rgb(if af_on { p.add_fg } else { p.border }))
                                                     .text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(if af_on { p.add_fg } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.config.auto_fetch_enabled = !this.config.auto_fetch_enabled;
                                                         this.last_auto_fetch = Instant::now();
@@ -25906,7 +27091,7 @@ impl OxideGitApp {
                                                     .bg(if active { rgb(p.accent_bg) } else { rgb(p.bg_elevated) })
                                                     .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                                     .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.config.auto_fetch_interval_secs = sec;
                                                         cx.notify();
@@ -25932,7 +27117,7 @@ impl OxideGitApp {
                                                         .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
                                                         .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                                         .text_size(px(FONT_XS)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                                        .cursor_pointer()
+                                                        .cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.config.ui_mode = m;
                                                             this.config.save();
@@ -25984,10 +27169,10 @@ impl OxideGitApp {
                                             ].into_iter().enumerate().map(|(ix, (tm, lbl))| {
                                                 let active = self.config.theme_mode == tm;
                                                 div().id(("thmode", ix)).px(px(7.0)).py(px(2.0)).rounded(px(3.0))
-                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(if active { p.accent } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| this.set_theme_mode(tm, cx)))
                                                     .child(lbl)
                                             })),
@@ -26014,10 +27199,10 @@ impl OxideGitApp {
                                             .children([(false, "Normal"), (true, "Compact")].into_iter().enumerate().map(|(ix, (cmp, lbl))| {
                                                 let active = self.config.compact_density == cmp;
                                                 div().id(("dens", ix)).px(px(7.0)).py(px(2.0)).rounded(px(3.0))
-                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(if active { p.accent } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.config.compact_density = cmp;
                                                         this.config.save();
@@ -26035,10 +27220,10 @@ impl OxideGitApp {
                                             ].into_iter().enumerate().map(|(ix, (tm, lbl))| {
                                                 let active = self.config.tooltip_mode == tm;
                                                 div().id(("ttm", ix)).px(px(6.0)).py(px(2.0)).rounded(px(3.0))
-                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(if active { p.accent } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.config.tooltip_mode = tm;
                                                         this.tooltip_active = None;
@@ -26061,10 +27246,10 @@ impl OxideGitApp {
                                             ].into_iter().enumerate().map(|(ix, (hs, lbl))| {
                                                 let active = self.config.diff_highlight_style == hs;
                                                 div().id(("dhs", ix)).px(px(6.0)).py(px(2.0)).rounded(px(3.0))
-                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                                                     .text_size(px(11.0))
                                                     .text_color(rgb(if active { p.accent } else { p.text_muted }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.config.diff_highlight_style = hs;
                                                         this.config.save();
@@ -26160,7 +27345,7 @@ impl OxideGitApp {
                                                     .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
                                                     .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                                     .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                                    .cursor_pointer()
+                                                    .cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.config.after_merge_choice = opt;
                                                         this.config.save();
@@ -26189,7 +27374,7 @@ impl OxideGitApp {
                                                 .child(div().flex().items_center().gap(px(6.0)).min_w_0().flex_1()
                                                     .child(div().font_family("Cascadia Mono").text_color(rgb(p.accent)).child(r.name))
                                                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(p.text_muted)).child(r.url)))
-                                                .child(div().id(("strem_rm", ix)).text_size(px(10.0)).text_color(rgb(p.del_fg)).cursor_pointer()
+                                                .child(div().id(("strem_rm", ix)).text_size(px(10.0)).text_color(rgb(p.del_fg)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.modal = Some(Modal::ConfirmRemoveRemote { name: rname.clone() });
                                                         cx.notify();
@@ -26241,7 +27426,7 @@ impl OxideGitApp {
                                                     div().px(px(8.0)).py(px(3.0)).rounded(px(R_SM)).bg(rgb(p.bg_elevated)).border_1().border_color(rgb(p.border_subtle))
                                                         .flex().items_center().gap(px(6.0)).text_size(px(11.0))
                                                         .child(div().text_color(rgb(p.text_sec)).child(format!("{} <{}>", ca.name, ca.email)))
-                                                        .child(div().id(("cadel", ix)).text_color(rgb(p.del_fg)).cursor_pointer()
+                                                        .child(div().id(("cadel", ix)).text_color(rgb(p.del_fg)).cursor_default()
                                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                                 if ix < this.config.saved_coauthors.len() {
                                                                     this.config.saved_coauthors.remove(ix);
@@ -26288,7 +27473,7 @@ impl OxideGitApp {
                                                 d2.child(secondary_btn("st_sync_fork", "Sync Fork (upstream)", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                     if let Some(repo) = this.repo_path.clone() {
                                                         let b = cur_b.clone();
-                                                        this.run_write_action(WriteAction::Pull, "Syncing fork from upstream...", move || {
+                                                        this.run_write_action(WriteAction::Pull, "Syncing fork from upstream…", move || {
                                                             git_ops::sync_fork_from_upstream(&repo, &b)?;
                                                             Ok(format!("Synced '{b}' from upstream/{b}"))
                                                         }, false);
@@ -26300,20 +27485,22 @@ impl OxideGitApp {
                                 })
                                 .into_any_element()
                         }
-                    })
-                    .child(
-                        div().flex().justify_end().gap(px(8.0))
-                            .child(secondary_btn("st_cancel", "Cancel", &p).on_click(cx.listener(|this, _, _, cx| { this.modal = None; cx.notify(); })))
-                            .child(primary_btn("st_save", "Save Settings", true, &p).on_click(cx.listener(|this, _, _, cx| this.save_settings(cx)))),
-                    )
-                    .into_any_element()
+                    }],
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_ok.update(cx, |this, cx| this.save_settings(cx)); },
+                    None,
+                );
             }
             Modal::ConfirmDiscardHunk { path, hunk_idx, patch } => {
                 let p_ok = patch.clone();
                 let ent_c = cx.entity().clone();
                 let ent_s = cx.entity().clone();
                 let ent_ok = cx.entity().clone();
-                return render_dialog_shell(
+                return render_dialog_shell_with_focus(
                     DialogShellProps {
                         size: DialogSize::Small,
                         kind: DialogKind::Confirm,
@@ -26333,12 +27520,15 @@ impl OxideGitApp {
                     },
                     Vec::new(),
                     &p,
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; cx.notify(); }); },
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| {
                         let pp = p_ok.clone();
                         let _ = ent_ok.update(cx, |this, cx| {
                             this.modal = None;
+                            this.pending_root_focus = true;
                             this.do_discard_hunk(pp);
                             cx.notify();
                         });
@@ -26353,9 +27543,11 @@ impl OxideGitApp {
             "modal_bd",
             dlg_kind,
             1.0,
+            &p,
             move |_, cx| {
                 let _ = ent_scrim.update(cx, |this, cx| {
                     this.modal = None;
+                    this.pending_root_focus = true;
                     cx.notify();
                 });
             },
@@ -26376,12 +27568,12 @@ impl OxideGitApp {
                     .children(tabs.into_iter().enumerate().map(|(ti, (tab, lbl))| {
                         let active = self.accounts_tab == tab;
                         div().id(("acctab", ti)).px(px(10.0)).py(px(7.0)).rounded(px(R_MD))
-                            .bg(if active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                            .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                             .hover(|s| s.bg(rgb(p.bg_hover)))
                             .text_size(px(FONT_SM))
                             .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
                             .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(move |this, _, _, cx| { this.accounts_tab = tab; cx.notify(); }))
                             .child(lbl)
                     })),
@@ -26396,7 +27588,7 @@ impl OxideGitApp {
             .into_any_element();
         let ent_c = cx.entity().clone();
         let ent_s = cx.entity().clone();
-        render_dialog_shell(
+        render_dialog_shell_with_focus(
             DialogShellProps {
                 size: DialogSize::Large,
                 kind: DialogKind::Form,
@@ -26416,6 +27608,8 @@ impl OxideGitApp {
             },
             vec![body],
             &p,
+            Some(&self.dlg_safe_focus),
+            Some(&self.dlg_primary_focus),
             move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
             move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
             |_, _| {},
@@ -26569,7 +27763,7 @@ impl OxideGitApp {
         body.push(
             div().flex().flex_col().gap(px(6.0))
                 .child(
-                    div().id("cl_adv_toggle").flex().items_center().gap(px(5.0)).cursor_pointer()
+                    div().id("cl_adv_toggle").flex().items_center().gap(px(5.0)).cursor_default()
                         .text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
                         .hover(|s| s.text_color(rgb(p.text_pri)))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -26588,7 +27782,7 @@ impl OxideGitApp {
                                     .border_1().border_color(rgb(if self.clone_shallow { p.accent } else { p.border_subtle }))
                                     .text_size(px(11.0))
                                     .text_color(rgb(if self.clone_shallow { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clone_shallow = !this.clone_shallow;
                                         cx.notify();
@@ -26601,7 +27795,7 @@ impl OxideGitApp {
                                     .border_1().border_color(rgb(if self.clone_partial { p.accent } else { p.border_subtle }))
                                     .text_size(px(11.0))
                                     .text_color(rgb(if self.clone_partial { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clone_partial = !this.clone_partial;
                                         cx.notify();
@@ -26614,7 +27808,7 @@ impl OxideGitApp {
                                     .border_1().border_color(rgb(if self.clone_sparse { p.accent } else { p.border_subtle }))
                                     .text_size(px(11.0))
                                     .text_color(rgb(if self.clone_sparse { p.accent } else { p.text_sec }))
-                                    .cursor_pointer()
+                                    .cursor_default()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clone_sparse = !this.clone_sparse;
                                         cx.notify();
@@ -26640,7 +27834,7 @@ impl OxideGitApp {
                     .flex().flex_col().gap(px(2.0)).children(
                         self.github_repos.iter().take(12).enumerate().map(|(i, r)| {
                             let url = r.clone_url.clone();
-                            div().id(("ghr", i)).px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).hover(|s| s.bg(rgb(p.bg_hover))).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).cursor_pointer()
+                            div().id(("ghr", i)).px(px(8.0)).py(px(5.0)).rounded(px(R_SM)).hover(|s| s.bg(rgb(p.bg_hover))).text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| this.clone_url_input.update(cx, |inp, cx| inp.set_value(url.clone(), cx))))
                                 .child(if r.private { format!("[Private] {}", r.full_name) } else { r.full_name.clone() })
                         }),
@@ -26651,7 +27845,7 @@ impl OxideGitApp {
         let ent_c = cx.entity().clone();
         let ent_s = cx.entity().clone();
         let ent_ok = cx.entity().clone();
-        render_dialog_shell(
+        render_dialog_shell_with_focus(
             DialogShellProps {
                 size: DialogSize::Medium,
                 kind: if is_busy { DialogKind::Progress } else { DialogKind::Form },
@@ -26671,6 +27865,8 @@ impl OxideGitApp {
             },
             body,
             &p,
+            Some(&self.dlg_safe_focus),
+            Some(&self.dlg_primary_focus),
             move |_, cx| {
                 let _ = ent_c.update(cx, |this, cx| {
                     if is_busy {
@@ -26781,7 +27977,7 @@ impl OxideGitApp {
                                 .child(
                                     div()
                                         .id(("tstd", ix))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.toast_stack.retain(|t| t.id != tid);
                                             cx.notify();
@@ -26791,7 +27987,7 @@ impl OxideGitApp {
                         )
                         .when(ttl_opt.is_some() && !is_hov, |d| {
                             d.child(
-                                div().h(px(2.0)).w_full().bg(rgba(0x00000000))
+                                div().h(px(2.0)).w_full().bg(rgba(TRANSPARENT))
                                     .child(div().h_full().w(gpui::relative(rem_ratio)).bg(rgba((accent << 8) | 0x99))),
                             )
                         })
@@ -26840,7 +28036,7 @@ impl OxideGitApp {
                                                         .when(toast.repeat_count > 1, |d| d.child(pill_badge(format!("×{}", toast.repeat_count), p.text_sec, p.bg_elevated))),
                                                 )
                                                 .child(
-                                                    div().id(("tstd", ix)).cursor_pointer()
+                                                    div().id(("tstd", ix)).cursor_default()
                                                         .on_click(cx.listener(move |this, _, _, cx| {
                                                             this.toast_stack.retain(|t| t.id != tid);
                                                             cx.notify();
@@ -26868,7 +28064,7 @@ impl OxideGitApp {
                                                             let s2 = sha.clone();
                                                             this.run_write_action(
                                                                 WriteAction::CreateBranchAt,
-                                                                "Restoring branch...",
+                                                                "Restoring branch…",
                                                                 move || {
                                                                     git_ops::restore_branch_at_sha(&r2, &b2, &s2)?;
                                                                     Ok(format!("Restored branch '{b2}'"))
@@ -26916,7 +28112,7 @@ impl OxideGitApp {
                         )
                         .when(ttl_opt.is_some() && !is_hov, |d| {
                             d.child(
-                                div().h(px(2.0)).w_full().bg(rgba(0x00000000))
+                                div().h(px(2.0)).w_full().bg(rgba(TRANSPARENT))
                                     .child(div().h_full().w(gpui::relative(rem_ratio)).bg(rgba((accent << 8) | 0x99))),
                             )
                         })
@@ -26932,9 +28128,14 @@ include!("superpowers_impl.rs");
 
 impl Render for OxideGitApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        window.set_rem_size(px(16.0 * self.config.ui_zoom.clamp(0.75, 1.50)));
         if self.pending_root_focus && self.modal.is_none() && self.popover == ActivePopover::None {
             self.pending_root_focus = false;
-            self.root_focus.focus(window, cx);
+            if let Some(prev) = self.restore_focus.take() {
+                prev.focus(window, cx);
+            } else {
+                self.root_focus.focus(window, cx);
+            }
         }
         let bnds = window.bounds();
         let vw: f32 = bnds.size.width.into();
@@ -26971,6 +28172,33 @@ impl Render for OxideGitApp {
         let modal_open = self.modal.is_some();
         if modal_open && !self.last_modal_open {
             self.motion.on_modal_open(reduced);
+            if let Some(ref m) = self.modal {
+                let is_destructive_confirm = matches!(
+                    m,
+                    Modal::ConfirmDiscard(_)
+                        | Modal::ConfirmDiscardBulk { .. }
+                        | Modal::ConfirmForcePush
+                        | Modal::ConfirmRemoveAccount { .. }
+                        | Modal::ConfirmReset { hard: true, .. }
+                        | Modal::ConfirmStashDrop { .. }
+                        | Modal::ConfirmStashClearAll
+                        | Modal::ConfirmDeleteTag { .. }
+                        | Modal::ConfirmRemoveWorktree { .. }
+                        | Modal::ConfirmAbortOp(_)
+                        | Modal::ConfirmAcceptAllConflicts { .. }
+                        | Modal::ConfirmRemoveIndexLock { .. }
+                        | Modal::ConfirmRemoveRemote { .. }
+                        | Modal::ConfirmBranchCleanup { .. }
+                        | Modal::ConfirmInteractiveRebase { .. }
+                        | Modal::ConfirmClosePr { .. }
+                        | Modal::ConfirmDiscardHunk { .. }
+                );
+                if is_destructive_confirm
+                    && initial_focus_is_safe(DialogKind::Confirm, DialogTone::Destructive)
+                {
+                    self.dlg_safe_focus.focus(window, cx);
+                }
+            }
         }
         self.last_modal_open = modal_open;
         let toast_at = self.toast_stack.last().map(|t| t.shown_at);
@@ -27269,7 +28497,7 @@ impl Render for OxideGitApp {
             let vh: f32 = window.bounds().size.height.into();
             let max_h = (vh - 48.0).max(280.0);
             let el = match kind_s.as_str() {
-                "confirm" => crate::dialog::render_dialog_shell(
+                "confirm" => crate::dialog::render_dialog_shell_with_focus(
                     crate::dialog::DialogShellProps {
                         size: crate::dialog::DialogSize::Small,
                         kind: crate::dialog::DialogKind::Confirm,
@@ -27298,12 +28526,14 @@ impl Render for OxideGitApp {
                         ),
                     ],
                     &dp,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     |_, _| {},
                     |_, _| {},
                     |_, _| {},
                     Some(Box::new(|_, _| {})),
                 ),
-                "form" => crate::dialog::render_dialog_shell(
+                "form" => crate::dialog::render_dialog_shell_with_focus(
                     crate::dialog::DialogShellProps {
                         size: crate::dialog::DialogSize::Medium,
                         kind: crate::dialog::DialogKind::Form,
@@ -27338,12 +28568,14 @@ impl Render for OxideGitApp {
                         ),
                     ],
                     &dp,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     |_, _| {},
                     |_, _| {},
                     |_, _| {},
                     None,
                 ),
-                "picker" => crate::dialog::render_dialog_shell(
+                "picker" => crate::dialog::render_dialog_shell_with_focus(
                     crate::dialog::DialogShellProps {
                         size: crate::dialog::DialogSize::Medium,
                         kind: crate::dialog::DialogKind::Picker,
@@ -27386,12 +28618,14 @@ impl Render for OxideGitApp {
                             })).into_any_element(),
                     ],
                     &dp,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     |_, _| {},
                     |_, _| {},
                     |_, _| {},
                     None,
                 ),
-                "progress" => crate::dialog::render_dialog_shell(
+                "progress" => crate::dialog::render_dialog_shell_with_focus(
                     crate::dialog::DialogShellProps {
                         size: crate::dialog::DialogSize::Small,
                         kind: crate::dialog::DialogKind::Progress,
@@ -27418,6 +28652,8 @@ impl Render for OxideGitApp {
                         ),
                     ],
                     &dp,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
                     |_, _| {},
                     |_, _| {},
                     |_, _| {},
