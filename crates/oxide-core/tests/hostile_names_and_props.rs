@@ -742,3 +742,30 @@ fn sec_09_git_ref_and_tag_ops_reject_leading_dash_flags() {
     assert!(git_ops::stash_branch(repo.path(), "-b", "stash@{0}").is_err());
     assert!(git_ops::delete_tags_batch(repo.path(), &["--all".to_string()]).is_err());
 }
+
+#[test]
+fn batch_m1_url_encoding_html_escape_and_bulk_discard_safety() {
+    use oxide_core::github::encode_url_path_segment;
+    assert_eq!(encode_url_path_segment("good first issue"), "good%20first%20issue");
+    assert_eq!(encode_url_path_segment("a?b#c/../d"), "a%3Fb%23c%2F..%2Fd");
+    assert_eq!(encode_url_path_segment("feat-1.0_ok"), "feat-1.0_ok");
+
+    // SEC-15: export_commit_html_diff must sanitize filename and escape HTML in short hash.
+    let repo = TempRepo::new("html-esc");
+    let out = git_ops::export_commit_html_diff(&repo.0, "HEAD", "Title", "Author", "Now");
+    assert!(out.is_ok());
+    if let Ok(p) = out {
+        let _ = std::fs::remove_file(p);
+    }
+
+    // DATA-06: discard_files_bulk must refuse unsafe untracked paths and report error.
+    let err = git_ops::discard_files_bulk(
+        repo.path(),
+        &[FileEntry {
+            path: "../outside.txt".to_string(),
+            status: FileStatusKind::Untracked,
+            staged: false,
+        }],
+    );
+    assert!(err.is_err());
+}

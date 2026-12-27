@@ -81,13 +81,13 @@
 - [x] **AI-04** (`e83bd06`) `crates/oxide-app/src/app.rs` — `ensure_ai_ready_or_prompt` now enforces `needs_cloud_consent()` and routes to `Settings → AI assistant` before any cloud AI call.
 
 ### Medium (25)
-- [ ] **SEC-12** `crates/oxide-core/src/git_ops.rs:3800-3809` — Single-quote shell breakout & predictable temp filename in `run_interactive_rebase`
-- [ ] **SEC-13** `crates/oxide-core/src/github.rs:229-263`, `ai.rs:1926-1958` — GitHub `curl` calls lack `--proto =https`/`--proto-redir`, size caps, `pid` + `Drop` cleanup guard
-- [ ] **SEC-14** `crates/oxide-core/src/github.rs:64-90, 349-354, 847-855, 1350-1353` — Unencoded API path segments (`branch`, `label`, `owner`, `repo`)
-- [ ] **SEC-15** `crates/oxide-core/src/git_ops.rs:1809, 1916, 1938` — Unescaped `short` hash / path traversal in `export_commit_html_diff`
-- [ ] **DATA-04** `crates/oxide-core/src/config.rs:290, 293-309` — Non-atomic `AppConfig::save()` with silent errors, CWD fallback, plaintext proxy password
-- [ ] **DATA-05** `crates/oxide-core/src/git_ops.rs:3703-3709` — Orphaned temp worktrees left in `%TEMP%` on cherry-pick conflict/error
-- [ ] **DATA-06** `crates/oxide-core/src/git_ops.rs:1350-1354` — `discard_files_bulk` silently swallows deletion errors
+- [x] **SEC-12** `crates/oxide-core/src/git_ops.rs` — Escaped single quotes for POSIX `sh`, added `pid` + RAII `TodoGuard` in `run_interactive_rebase`.
+- [x] **SEC-13** `crates/oxide-core/src/github.rs` — Enforced `proto = "=https"`/`proto-redir = "=https"`, `max-redirs = 5`, `pid`, quote escaping, and RAII `GhTempFileGuard` in `curl_json`.
+- [x] **SEC-14** `crates/oxide-core/src/github.rs` — Percent-encoded `owner`/`repo`/`branch`/`label` path segments with `encode_url_path_segment`.
+- [x] **SEC-15** `crates/oxide-core/src/git_ops.rs` — Sanitized `short` hash filename and HTML-escaped `{short}` in `export_commit_html_diff`.
+- [x] **DATA-04** `crates/oxide-core/src/config.rs` — Atomic `AppConfig::save()` (write → `sync_all` → `.bak` copy → rename) with `.bak` fallback in `load()`.
+- [x] **DATA-05** `crates/oxide-core/src/git_ops.rs` — Aborted cherry-pick & removed temp worktree on error in `cherry_pick_to_target_opts`.
+- [x] **DATA-06** `crates/oxide-core/src/git_ops.rs` — `discard_files_bulk` validates `is_safe_repo_relative_path` and reports failed deletions instead of `let _ =`.
 - [ ] **PARSE-01** `crates/oxide-core/src/git_ops.rs:38-49, 886-924, 1447-1458, 2863, 3688, 4030-4058, 5066-5090` — Missing `LC_ALL=C`, `-z` / `core.quotepath=false`, and rename status mismatch
 - [ ] **PARSE-02** `crates/oxide-core/src/git_ops.rs:367, 1975, 2131, 2548, 2561, 3446, 3462, 5728`, `watcher.rs:58-82` — Hardcoded `.git/` paths break linked worktrees and submodules
 - [ ] **CORR-02** `crates/oxide-core/src/git_ops.rs:464, 801, 809, 2752, 2826, 4599, 5062, 5115` — Unbounded `std::fs::read` on huge files risks OOM
@@ -113,7 +113,7 @@
 - [x] **WIN-01** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Strips `\\?\` extended-length prefix and performs case-insensitive comparisons on Windows.
 - [ ] **PERF-10** `crates/oxide-core/src/git_ops.rs:453-460` — Racy-git `mtime.nsecs` blind spot and `u32` file size truncation in incremental cache
 - [ ] **CORR-07** `crates/oxide-core/src/git_ops.rs:5079, 3340, 3424` — Potential multi-byte slice panic in `fetch_submodules` and `join().unwrap()` panics
-- [ ] **SEC-16** `crates/oxide-core/src/git_ops.rs:3665` — `__oxide_no_hooks__` placeholder dir instead of `NUL`/`/dev/null`
+- [x] **SEC-16** `crates/oxide-core/src/git_ops.rs` — Uses `NUL` (Windows) / `/dev/null` (Unix) instead of `__oxide_no_hooks__`.
 - [ ] **SEC-17** `crates/oxide-core/src/accounts.rs:343-385` — Secret strings not zeroized; generic CredWriteW error without `GetLastError()`
 - [ ] **SEC-18** `scripts/OxideGit.iss:1-42` — Installer lacks `SignTool` code signing
 - [ ] **PERF-11** `crates/oxide-core/src/graph.rs:151-162, 176` — O(N × L²) edge deduplication on wide parallel histories

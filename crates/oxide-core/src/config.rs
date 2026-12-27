@@ -292,7 +292,14 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        std::fs::read_to_string(path)
+        if let Ok(s) = std::fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<Self>(&s) {
+                return cfg;
+            }
+        }
+        // DATA-04: fall back to .bak if config.json was interrupted mid-write on crash.
+        let bak = path.with_extension("json.bak");
+        std::fs::read_to_string(&bak)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
@@ -303,8 +310,30 @@ impl AppConfig {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        let Ok(json) = serde_json::to_string_pretty(self) else {
+            return;
+        };
+        let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)
+            .and_then(|mut f| {
+                use std::io::Write;
+                f.write_all(json.as_bytes())?;
+                f.sync_all()
+            })
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        if path.is_file() {
+            let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+        }
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 

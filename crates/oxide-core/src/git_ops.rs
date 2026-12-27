@@ -1448,13 +1448,23 @@ pub fn unstage_files_bulk(repo: &Path, paths: &[String]) -> Result<(), String> {
 /// direct removal for untracked files).
 pub fn discard_files_bulk(repo: &Path, entries: &[FileEntry]) -> Result<(), String> {
     let mut tracked_payload = String::new();
+    let mut delete_errors: Vec<String> = Vec::new();
     for e in entries {
         if e.status == FileStatusKind::Untracked {
+            if !crate::ai::is_safe_repo_relative_path(&e.path) {
+                delete_errors.push(format!("{}: refused unsafe path", e.path));
+                continue;
+            }
             let full = repo.join(&e.path);
-            if full.is_dir() {
-                let _ = std::fs::remove_dir_all(&full);
+            let res = if full.is_dir() {
+                std::fs::remove_dir_all(&full)
             } else if full.exists() {
-                let _ = std::fs::remove_file(&full);
+                std::fs::remove_file(&full)
+            } else {
+                Ok(())
+            };
+            if let Err(err) = res {
+                delete_errors.push(format!("{}: {err}", e.path));
             }
         } else {
             tracked_payload.push_str(&e.path);
@@ -1467,6 +1477,13 @@ pub fn discard_files_bulk(repo: &Path, entries: &[FileEntry]) -> Result<(), Stri
             &["checkout", "--pathspec-from-file=-", "--pathspec-file-nul"],
             &tracked_payload,
         )?;
+    }
+    if !delete_errors.is_empty() {
+        return Err(format!(
+            "Failed to remove {} untracked file(s): {}",
+            delete_errors.len(),
+            delete_errors.join("; ")
+        ));
     }
     Ok(())
 }
@@ -1940,10 +1957,16 @@ pub fn export_commit_html_diff(
     date: &str,
 ) -> Result<PathBuf, String> {
     let patch = run_git(repo, &["show", "--patch", "--format=", hash])?;
-    let short: String = hash.chars().take(7).collect();
+    let raw_short: String = hash.chars().take(7).collect();
+    let short_safe: String = raw_short
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let short_file = if short_safe.is_empty() { "commit" } else { short_safe.as_str() };
+    let short = html_escape(&raw_short);
     let dir = std::env::temp_dir().join("oxide-git-html-diffs");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create export folder: {e}"))?;
-    let out_path = dir.join(format!("oxide-diff-{short}.html"));
+    let out_path = dir.join(format!("oxide-diff-{short_file}.html"));
 
     struct FileSec {
         path: String,
@@ -3799,7 +3822,12 @@ pub fn cherry_pick_to_target_opts(
     for (idx, sha) in commit_hashes_oldest_first.iter().enumerate() {
         let mut args: Vec<&str> = Vec::new();
         if no_verify {
-            args.extend(["-c", "core.hooksPath=__oxide_no_hooks__"]);
+            let null_hooks = if cfg!(target_os = "windows") {
+                "core.hooksPath=NUL"
+            } else {
+                "core.hooksPath=/dev/null"
+            };
+            args.extend(["-c", null_hooks]);
         }
         args.push("cherry-pick");
         if add_x {
@@ -3838,10 +3866,18 @@ pub fn cherry_pick_to_target_opts(
     }
 
     if let Some(wt) = tmp_wt {
+        let wt_s = wt.to_string_lossy().into_owned();
         if err_out.is_none() {
-            let wt_s = wt.to_string_lossy().into_owned();
             let _ = run_git(repo, &["worktree", "remove", "--force", &wt_s]);
             let _ = std::fs::remove_dir_all(&wt);
+        } else {
+            // DATA-05: abort the failed cherry-pick and clean up temp worktree so %TEMP% never leaks orphans.
+            let _ = run_git(&wt, &["cherry-pick", "--abort"]);
+            let _ = run_git(repo, &["worktree", "remove", "--force", &wt_s]);
+            let _ = std::fs::remove_dir_all(&wt);
+            if let Some(ref mut msg) = err_out {
+                msg.push_str(&format!(" (temp worktree cleaned up: {wt_s})"));
+            }
         }
     }
 
@@ -3934,9 +3970,23 @@ pub fn run_interactive_rebase(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let todo_path = std::env::temp_dir().join(format!("oxide-rebase-todo-{stamp}.txt"));
+    let todo_path = std::env::temp_dir().join(format!(
+        "oxide-rebase-todo-{}-{stamp}.txt",
+        std::process::id()
+    ));
     std::fs::write(&todo_path, &todo).map_err(|e| format!("Failed writing rebase todo: {e}"))?;
-    let todo_posix = todo_path.to_string_lossy().replace('\\', "/");
+    struct TodoGuard(PathBuf);
+    impl Drop for TodoGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _todo_guard = TodoGuard(todo_path.clone());
+    // SEC-12: escape single quotes for POSIX sh so usernames like O'Brien cannot break out.
+    let todo_posix = todo_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''");
     let seq_editor = format!("cp -f '{todo_posix}'");
 
     let mut cmd = Command::new("git");
@@ -3947,9 +3997,7 @@ pub fn run_interactive_rebase(
         .env("GIT_EDITOR", "true");
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| format!("Failed launching git rebase: {e}"));
-    let _ = std::fs::remove_file(&todo_path);
-    let out = out?;
+    let out = cmd.output().map_err(|e| format!("Failed launching git rebase: {e}"))?;
     if out.status.success() {
         Ok("Interactive rebase completed.".to_string())
     } else {

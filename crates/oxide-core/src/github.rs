@@ -223,6 +223,26 @@ fn friendly_network_error(raw: &str) -> String {
     }
 }
 
+/// Percent-encodes a single URL path segment (RFC 3986 unreserved characters kept raw).
+pub fn encode_url_path_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+struct GhTempFileGuard(std::path::PathBuf);
+impl Drop for GhTempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn curl_json(
     method: &str,
     url: &str,
@@ -231,8 +251,13 @@ fn curl_json(
 ) -> Result<String, String> {
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let clean_url = url.replace(['\r', '\n'], "").replace('\\', "\\\\").replace('"', "\\\"");
+    let proto_line = if clean_url.to_ascii_lowercase().starts_with("https://") {
+        "proto = \"=https\"\nproto-redir = \"=https\"\n"
+    } else {
+        "proto = \"=http\"\nproto-redir = \"=http\"\n"
+    };
     let mut cfg = format!(
-        "url = \"{clean_url}\"\nrequest = \"{method}\"\nsilent\nshow-error\nlocation\nconnect-timeout = 15\nmax-time = 60\nheader = \"Accept: application/vnd.github+json\"\nheader = \"User-Agent: OxideGit/0.5\"\n"
+        "url = \"{clean_url}\"\n{proto_line}request = \"{method}\"\nsilent\nshow-error\nlocation\nmax-redirs = 5\nconnect-timeout = 15\nmax-time = 60\nheader = \"Accept: application/vnd.github+json\"\nheader = \"User-Agent: OxideGit/0.5\"\n"
     );
     if let Ok(g) = NET_OPTS.read() {
         if !g.0.is_empty() {
@@ -250,19 +275,24 @@ fn curl_json(
             cfg.push_str(&format!("header = \"Authorization: Bearer {clean_tok}\"\n"));
         }
     }
-    let tmp_body = if let Some(body) = json_body {
+    let _tmp_body_guard = if let Some(body) = json_body {
         let p = std::env::temp_dir().join(format!(
-            "oxide-gh-body-{}.json",
+            "oxide-gh-body-{}-{}.json",
+            std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
         std::fs::write(&p, body).map_err(|e| e.to_string())?;
-        let ps = p.to_string_lossy().replace('\\', "/");
+        let ps = p
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', "")
+            .replace('"', "\\\"");
         cfg.push_str("header = \"Content-Type: application/json\"\n");
         cfg.push_str(&format!("data-binary = \"@{ps}\"\n"));
-        Some(p)
+        Some(GhTempFileGuard(p))
     } else {
         None
     };
@@ -294,9 +324,6 @@ fn curl_json(
             Err(friendly_http_error(code, &msg))
         }
     })();
-    if let Some(p) = tmp_body {
-        let _ = std::fs::remove_file(p);
-    }
     run_res
 }
 
@@ -850,12 +877,17 @@ pub fn set_pr_state(remote: &GitHubRemote, token: &str, pr_number: u64, state: &
 }
 
 pub fn delete_remote_branch(remote: &GitHubRemote, token: &str, branch: &str) -> Result<(), String> {
+    let encoded: String = branch
+        .trim()
+        .split('/')
+        .map(encode_url_path_segment)
+        .collect::<Vec<_>>()
+        .join("/");
     let url = format!(
-        "{}/repos/{}/{}/git/refs/heads/{}",
+        "{}/repos/{}/{}/git/refs/heads/{encoded}",
         remote.api_base(),
-        remote.owner,
-        remote.repo,
-        branch.trim()
+        encode_url_path_segment(&remote.owner),
+        encode_url_path_segment(&remote.repo),
     );
     curl_json("DELETE", &url, Some(token), None).map(|_| ())
 }
@@ -1370,7 +1402,13 @@ pub fn add_pr_labels(remote: &GitHubRemote, token: &str, pr_number: u64, labels:
 }
 
 pub fn remove_pr_label(remote: &GitHubRemote, token: &str, pr_number: u64, label: &str) -> Result<(), String> {
-    let url = format!("{}/repos/{}/{}/issues/{pr_number}/labels/{}", remote.api_base(), remote.owner, remote.repo, label.trim());
+    let url = format!(
+        "{}/repos/{}/{}/issues/{pr_number}/labels/{}",
+        remote.api_base(),
+        encode_url_path_segment(&remote.owner),
+        encode_url_path_segment(&remote.repo),
+        encode_url_path_segment(label.trim()),
+    );
     curl_json("DELETE", &url, Some(token), None).map(|_| ())
 }
 
