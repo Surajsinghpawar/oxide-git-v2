@@ -3299,6 +3299,9 @@ impl OxideGitApp {
                 }
                 WorkerEvent::PreflightLoaded(target, res) => {
                     self.preflight_inflight.remove(&target);
+                    if self.preflight_cache.len() >= 64 {
+                        self.preflight_cache.clear();
+                    }
                     self.preflight_cache.insert(target, res);
                 }
                 WorkerEvent::TimeMachineLoaded(items) => {
@@ -4344,9 +4347,17 @@ impl OxideGitApp {
             ChangesSort::Status => entries.sort_by(|a, b| a.status.code().cmp(b.status.code()).then(a.path.cmp(&b.path))),
             ChangesSort::Size => {
                 if let Some(ref repo) = self.repo_path {
+                    // PERF-06: precompute file sizes once (O(N) stats) instead of O(N log N) inside comparator.
+                    let sizes: HashMap<String, u64> = entries
+                        .iter()
+                        .map(|e| {
+                            let sz = std::fs::metadata(repo.join(&e.path)).map(|m| m.len()).unwrap_or(0);
+                            (e.path.clone(), sz)
+                        })
+                        .collect();
                     entries.sort_by(|a, b| {
-                        let sa = std::fs::metadata(repo.join(&a.path)).map(|m| m.len()).unwrap_or(0);
-                        let sb = std::fs::metadata(repo.join(&b.path)).map(|m| m.len()).unwrap_or(0);
+                        let sa = sizes.get(&a.path).copied().unwrap_or(0);
+                        let sb = sizes.get(&b.path).copied().unwrap_or(0);
                         sb.cmp(&sa).then(a.path.cmp(&b.path))
                     });
                 }
@@ -6432,7 +6443,7 @@ impl OxideGitApp {
         }
     }
 
-    fn record_ai_prompt_preview(&mut self, sys: &str, user: &str) {
+    fn record_ai_prompt_preview(&mut self, sys: &str, user: &str, use_smart: bool) {
         let (safe_user, n) = if self.config.ai.redact_secrets && !self.config.ai.provider.is_local() {
             oxide_core::ai::redact_secrets(user)
         } else {
@@ -6442,7 +6453,7 @@ impl OxideGitApp {
         self.ai_last_prompt_preview = format!(
             "Endpoint: {}\nModel: {}{red_note}\n\n[SYSTEM]\n{sys}\n\n[USER]\n{safe_user}",
             self.config.ai.effective_endpoint(),
-            self.config.ai.effective_model(false),
+            self.config.ai.effective_model(use_smart),
         );
         self.ai_result_show_prompt = false;
     }
@@ -6979,7 +6990,7 @@ impl OxideGitApp {
         let op = format!("{:?}", self.status.active_op);
         let error_actions = oxide_core::ai::suggest_safe_error_actions(&error_text);
         let (sys, user) = oxide_core::ai::build_error_explain_prompt(&error_text, &branch, &op);
-        self.record_ai_prompt_preview(&sys, &user);
+        self.record_ai_prompt_preview(&sys, &user, false);
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
         self.ai_cancel.store(false, Ordering::Relaxed);
@@ -7090,7 +7101,7 @@ impl OxideGitApp {
         }
         let tok = self.active_ai_auth_token();
         let (p_sys, p_user) = oxide_core::ai::build_code_review_prompt(&format!("Pull request #{pr_num}"), &combined);
-        self.record_ai_prompt_preview(&p_sys, &p_user);
+        self.record_ai_prompt_preview(&p_sys, &p_user, true);
         let tx = self.tx.clone();
         self.open_ai_loading_modal(
             format!("AI Review — PR #{pr_num}"),
@@ -7142,7 +7153,7 @@ impl OxideGitApp {
         }
         let tok = self.active_ai_auth_token();
         let (p_sys, p_user) = oxide_core::ai::build_diff_explain_prompt(&path, &raw);
-        self.record_ai_prompt_preview(&p_sys, &p_user);
+        self.record_ai_prompt_preview(&p_sys, &p_user, false);
         let tx = self.tx.clone();
         self.open_ai_loading_modal(
             format!("AI Diff Summary — {path}"),
@@ -12415,7 +12426,7 @@ impl OxideGitApp {
                                                     git_ops::run_git(r, &args).ok()
                                                 }).unwrap_or_default();
                                                 let (sys, user) = oxide_core::ai::build_commit_message_prompt(&st_paths, &diff, &[], &this.status.branch);
-                                                this.record_ai_prompt_preview(&sys, &user);
+                                                this.record_ai_prompt_preview(&sys, &user, false);
                                                 this.ai_result_show_prompt = true;
                                                 let preview = this.ai_last_prompt_preview.clone();
                                                 this.modal = Some(Modal::AiResult {
@@ -26216,7 +26227,15 @@ impl OxideGitApp {
                         div().id("aisp_scroll").max_h(px((max_h - 150.0).max(200.0))).overflow_y_scroll().flex().flex_col().gap(px(8.0))
                             .children(groups.into_iter().enumerate().map(|(ix, g)| {
                                 let msg_ok = g.message.clone();
-                                let files_ok: Vec<String> = g.files.iter().filter(|f| oxide_core::ai::is_safe_repo_relative_path(f)).cloned().collect();
+                                let files_ok: Vec<String> = g
+                                    .files
+                                    .iter()
+                                    .filter(|f| {
+                                        oxide_core::ai::is_safe_repo_relative_path(f)
+                                            && !oxide_core::ai::is_excluded_diff_path(f)
+                                    })
+                                    .cloned()
+                                    .collect();
                                 div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                                     .flex().flex_col().gap(px(6.0))
                                     .child(
@@ -26226,12 +26245,23 @@ impl OxideGitApp {
                                                 if let Some(repo) = this.repo_path.clone() {
                                                     let prev_staged: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
                                                     let f_stage = files_ok.clone();
+                                                    // CORR-04: surface unstage/stage failures instead of showing a false success toast.
                                                     if !prev_staged.is_empty() {
-                                                        let _ = git_ops::unstage_files_bulk(&repo, &prev_staged);
+                                                        if let Err(e) = git_ops::unstage_files_bulk(&repo, &prev_staged) {
+                                                            this.show_error(format!("Failed unstaging current files: {e}"));
+                                                            cx.notify();
+                                                            return;
+                                                        }
                                                     }
-                                                    if git_ops::stage_files_bulk(&repo, &f_stage).is_ok() {
-                                                        this.last_split_prev_staged = Some(prev_staged);
+                                                    if let Err(e) = git_ops::stage_files_bulk(&repo, &f_stage) {
+                                                        if !prev_staged.is_empty() {
+                                                            let _ = git_ops::stage_files_bulk(&repo, &prev_staged);
+                                                        }
+                                                        this.show_error(format!("Failed staging split group: {e}"));
+                                                        cx.notify();
+                                                        return;
                                                     }
+                                                    this.last_split_prev_staged = Some(prev_staged);
                                                     this.commit_summary_input.update(cx, |i, cx| i.set_value(msg_ok.clone(), cx));
                                                     this.save_current_draft(cx);
                                                     this.modal = None;
@@ -27136,7 +27166,7 @@ impl OxideGitApp {
                         icon_path: "icons/branch.svg",
                         icon_color: p.accent,
                         title: "OxideGit".into(),
-                        description: Some("v1.0.0-beta.3 · Windows Native".into()),
+                        description: Some(format!("v{} · Windows Native", env!("CARGO_PKG_VERSION")).into()),
                         primary_tone: DialogTone::Neutral,
                         motion_t: 1.0,
                         max_height_px: max_h,
@@ -27183,11 +27213,11 @@ impl OxideGitApp {
                                 })))
                                 .child(secondary_btn("ab_chk_upd", "Check updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.run_write_action(WriteAction::OptimizeSpeed, "Checking OxideGit releases…", move || {
-                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", "v1.0.0-beta.3", true)? {
+                                        let cur_ver = concat!("v", env!("CARGO_PKG_VERSION"));
+                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", cur_ver, true)? {
                                             Some((tag, url, is_pre)) => {
                                                 let ch = if is_pre { "beta" } else { "stable" };
-                                                let _ = git_ops::open_url(&url);
-                                                Ok(format!("New {ch} release available: {tag} (opened in browser)"))
+                                                Ok(format!("New {ch} release available: {tag} — {url}"))
                                             }
                                             None => Ok("OxideGit v1.0.0-beta.3 is up to date!".to_string()),
                                         }

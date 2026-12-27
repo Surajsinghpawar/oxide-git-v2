@@ -466,16 +466,18 @@ pub fn fetch_status_incremental_gix(
                 });
             }
             (Some(e), Ok(meta)) => {
-                let wt_len = meta.len() as u32;
+                let wt_len = meta.len();
                 let wt_mtime = meta
                     .modified()
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as u32);
+                    .map(|d| (d.as_secs() as u32, d.subsec_nanos()));
+                let size_matches = wt_len < u32::MAX as u64 && wt_len as u32 == e.stat.size;
                 let stat_matches =
-                    wt_len == e.stat.size && wt_mtime == Some(e.stat.mtime.secs);
+                    size_matches
+                    && wt_mtime == Some((e.stat.mtime.secs, e.stat.mtime.nsecs));
                 if !stat_matches {
-                    let same_content = if wt_len != e.stat.size {
+                    let same_content = if !size_matches {
                         false
                     } else if let Ok(bytes) = std::fs::read(&full) {
                         gix::objs::compute_hash(hash_kind, gix::objs::Kind::Blob, &bytes)
@@ -2133,7 +2135,7 @@ pub struct BisectStatus {
 }
 
 pub fn fetch_bisect_status(repo: &Path) -> BisectStatus {
-    let git_dir = repo.join(".git");
+    let git_dir = resolve_git_dir(repo);
     let log_path = git_dir.join("BISECT_LOG");
     let active = log_path.exists();
     if !active {
@@ -2271,7 +2273,7 @@ pub fn fetch_repo_git_dir_size_mb(repo: &Path) -> f64 {
         }
         total
     }
-    dir_bytes(&repo.join(".git"), 0) as f64 / (1024.0 * 1024.0)
+    dir_bytes(&resolve_git_dir(repo), 0) as f64 / (1024.0 * 1024.0)
 }
 
 pub fn stash_push_path(repo: &Path, rel_path: &str, message: &str) -> Result<String, String> {
@@ -4850,21 +4852,49 @@ pub fn fetch_conflict_base_lines(repo: &Path, path: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn detect_line_ending_info(path: &Path) -> (&'static str, bool) {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+            let trailing = raw.ends_with('\n');
+            (eol, trailing)
+        }
+        Err(_) => ("\n", true),
+    }
+}
+
 pub fn parse_conflict_file(repo: &Path, path: &str) -> Result<ConflictFile, String> {
     let raw = std::fs::read_to_string(repo.join(path))
         .map_err(|e| format!("Failed reading conflicted file: {e}"))?;
     let mut cf = parse_conflict_text(path, &raw);
-    // If blocks lack inline diff3 base sections, populate a best-effort base slice from Git stage :1:.
+    // If blocks lack inline diff3 base sections, populate a base slice from Git stage :1:
+    // ONLY when we can align it accurately by matching surrounding context lines (PARSE-04).
     if cf.blocks.iter().any(|b| b.base.is_empty() && b.base_label.is_empty()) {
         let base_lines = fetch_conflict_base_lines(repo, path);
-        if !base_lines.is_empty() {
-            for blk in &mut cf.blocks {
-                if blk.base.is_empty() && blk.base_label.is_empty() {
-                    let s = blk.start_line.min(base_lines.len());
-                    let span = blk.ours.lines().count().max(blk.theirs.lines().count()).max(1);
-                    let e = s.saturating_add(span).min(base_lines.len());
-                    if s < e {
-                        blk.base = base_lines[s..e].join("\n");
+        if !base_lines.is_empty() && cf.blocks.len() == 1 {
+            let blk = &mut cf.blocks[0];
+            if blk.base.is_empty() && blk.base_label.is_empty() {
+                let prefix_len = cf.lines[..blk.start_line]
+                    .iter()
+                    .zip(base_lines.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let suffix_slice = if blk.end_line + 1 < cf.lines.len() {
+                    &cf.lines[blk.end_line + 1..]
+                } else {
+                    &[]
+                };
+                let suffix_len = suffix_slice
+                    .iter()
+                    .rev()
+                    .zip(base_lines[prefix_len..].iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let base_end = base_lines.len().saturating_sub(suffix_len);
+                if prefix_len <= base_end {
+                    let slice = &base_lines[prefix_len..base_end];
+                    if !slice.is_empty() {
+                        blk.base = slice.join("\n");
                         blk.base_label = "common ancestor (:1:)".to_string();
                     }
                 }
@@ -4883,6 +4913,8 @@ pub fn apply_all_conflict_resolutions(
     if replacements.len() != file.blocks.len() {
         return Err("Every conflict block must have a resolution.".to_string());
     }
+    let full_path = repo.join(&file.path);
+    let (eol, trailing_nl) = detect_line_ending_info(&full_path);
     let mut out = Vec::with_capacity(file.lines.len());
     let mut cursor = 0usize;
     for (blk, rep) in file.blocks.iter().zip(replacements.iter()) {
@@ -4899,7 +4931,11 @@ pub fn apply_all_conflict_resolutions(
     if cursor < file.lines.len() {
         out.extend_from_slice(&file.lines[cursor..]);
     }
-    std::fs::write(repo.join(&file.path), format!("{}\n", out.join("\n")))
+    let mut body = out.join(eol);
+    if trailing_nl && !body.is_empty() {
+        body.push_str(eol);
+    }
+    std::fs::write(&full_path, body)
         .map_err(|e| format!("Failed saving resolved conflicts: {e}"))
 }
 
@@ -4910,6 +4946,8 @@ pub fn apply_conflict_resolution(
     replacement: &str,
 ) -> Result<(), String> {
     let block = file.blocks.get(block_idx).ok_or("Invalid conflict block")?;
+    let full_path = repo.join(&file.path);
+    let (eol, trailing_nl) = detect_line_ending_info(&full_path);
     let mut out = Vec::with_capacity(file.lines.len());
     out.extend_from_slice(&file.lines[..block.start_line]);
     if !replacement.is_empty() {
@@ -4920,7 +4958,11 @@ pub fn apply_conflict_resolution(
     if block.end_line + 1 < file.lines.len() {
         out.extend_from_slice(&file.lines[block.end_line + 1..]);
     }
-    std::fs::write(repo.join(&file.path), format!("{}\n", out.join("\n")))
+    let mut body = out.join(eol);
+    if trailing_nl && !body.is_empty() {
+        body.push_str(eol);
+    }
+    std::fs::write(&full_path, body)
         .map_err(|e| format!("Failed saving resolved conflict: {e}"))
 }
 

@@ -375,7 +375,8 @@ mod win_cred {
         if unsafe { CredWriteW(&cred, 0) } != 0 {
             Ok(())
         } else {
-            Err("Windows Credential Manager rejected saving the token".to_string())
+            let err = std::io::Error::last_os_error();
+            Err(format!("Windows Credential Manager rejected saving the token ({err})"))
         }
     }
 

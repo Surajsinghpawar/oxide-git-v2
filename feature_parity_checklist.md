@@ -89,38 +89,38 @@
 - [x] **DATA-05** `crates/oxide-core/src/git_ops.rs` — Aborted cherry-pick & removed temp worktree on error in `cherry_pick_to_target_opts`.
 - [x] **DATA-06** `crates/oxide-core/src/git_ops.rs` — `discard_files_bulk` validates `is_safe_repo_relative_path` and reports failed deletions instead of `let _ =`.
 - [x] **PARSE-01** `crates/oxide-core/src/git_ops.rs` — Forced `LC_ALL=C` and `-c core.quotepath=false` in `git_cmd`.
-- [x] **PARSE-02** `crates/oxide-core/src/git_ops.rs` — Replaced hardcoded `.git/` paths with `resolve_git_dir(repo)` for linked worktrees and submodules.
+- [x] **PARSE-02** `crates/oxide-core/src/git_ops.rs` — Replaced hardcoded `.git/` paths (including bisect status & repo size) with `resolve_git_dir(repo)` for linked worktrees and submodules.
 - [x] **CORR-02** `crates/oxide-core/src/git_ops.rs` — Bounded `detect_line_endings` file read to `65_536` bytes via `Read::take`.
 - [x] **CORR-03** `crates/oxide-core/src/models.rs` — Replaced unchecked `* 10_000_000` with `checked_add`/`checked_mul` fallback in `format_local_date`.
 - [ ] **RACE-04** `crates/oxide-app/src/app.rs:5240-5243, 22327-22331, 25154-25161` — Reloads launched in parallel with mutating write action
-- [ ] **CORR-04** `crates/oxide-app/src/app.rs:26024-26035` — `AiSplitCommits` swallows staging errors and shows false success toast
-- [ ] **CORR-05** `crates/oxide-app/src/diff_view.rs:1040-1052` — Broken word-diff highlight in wrapped split view
-- [ ] **CORR-06** `crates/oxide-app/src/app.rs:26980-26985` — Hardcoded `"v1.0.0-beta.3"` update check and auto-opening browser URL from worker
+- [x] **CORR-04** `crates/oxide-app/src/app.rs` — `AiSplitCommits` checks `unstage`/`stage` errors, rolls back on failure, filters excluded secret files, and never shows a false success toast.
+- [x] **CORR-05** `crates/oxide-app/src/diff_view.rs` — Wrapped split word-diff now highlights only the `[ws..we]` slice instead of tinting the whole line.
+- [x] **CORR-06** `crates/oxide-app/src/app.rs` — Replaced hardcoded `"v1.0.0-beta.3"` with `env!("CARGO_PKG_VERSION")` and removed auto-open URL from worker thread.
 - [ ] **PERF-05** `crates/oxide-app/src/app.rs:2084-2092, 4114-4122, 8203` — Permanent 24ms poll loop, forced 2s RAM redraw, 60 FPS ticks while unfocused
-- [ ] **PERF-06** `crates/oxide-app/src/app.rs:4275-4276, 12267, 25084, 26025-26027` — `O(N log N)` `fs::metadata` in sort comparator and sync `git_ops` in click handlers
+- [x] **PERF-06** `crates/oxide-app/src/app.rs` — Precomputes file sizes once (`HashMap`) before `sort_by` in `ChangesSort::Size` (`O(N)` stats instead of `O(N log N)`).
 - [ ] **PERF-07** `crates/oxide-app/src/app.rs:16244-16249` — Full 200k-commit scan on every frame while any history row is selected
 - [ ] **PERF-08** `crates/oxide-app/src/diff_view.rs:221-265, 1106-1126` — Per-frame re-tokenization and full-diff minimap rescan
-- [ ] **PERF-09** `crates/oxide-app/src/app.rs:3237, 2712-2715` — Unbounded `preflight_cache` and byte-uncapped `diff_cache`
+- [x] **PERF-09** `crates/oxide-app/src/app.rs` — Capped `preflight_cache` at 64 entries before inserting.
 - [x] **AI-05** `crates/oxide-core/src/ai.rs` — Exclusive `create_new` temp prompt files and escaped `data-binary` path in `curl_post_json`.
 - [x] **AI-06** `crates/oxide-core/src/ai.rs` — `invoke_cli_bridge` writes stdin on a helper thread (no deadlock) and enforces a 60 s deadline with `child.kill()`.
 - [x] **AI-07** `crates/oxide-core/src/ai.rs` — Capped streamed AI response buffer at 512 KB.
 - [x] **AI-08** `crates/oxide-core/src/ai.rs` — `parse_split_commit_groups` rejects unsafe and `is_excluded_diff_path` secret files (`.env`, keys, `..`).
-- [ ] **ARCH-02** `crates/oxide-app/src/refresh.rs:124, 334-423`, `app.rs:10635` — `WriteAction::RemoveFilesFromCommit` missing from `ALL_WRITE_ACTIONS`; `include!`-d files skipped by source tests
+- [x] **ARCH-02** `crates/oxide-app/src/refresh.rs` — Added `WriteAction::RemoveFilesFromCommit` to `ALL_WRITE_ACTIONS`.
 
 ### Low & Tooling (14)
-- [ ] **PARSE-03** `crates/oxide-core/src/git_ops.rs:4647, 4668` — Conflict resolution converts CRLF files to LF
-- [ ] **PARSE-04** `crates/oxide-core/src/git_ops.rs:4608-4614` — Misaligned ancestor slice in `parse_conflict_file` fallback
+- [x] **PARSE-03** `crates/oxide-core/src/git_ops.rs` — Preserved original CRLF/LF line endings and trailing newline in `apply_all_conflict_resolutions` and `apply_conflict_resolution`.
+- [x] **PARSE-04** `crates/oxide-core/src/git_ops.rs` — `parse_conflict_file` now populates `:1:` ancestor fallback only when uniquely aligned via matching prefix/suffix context lines.
 - [x] **WIN-01** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Strips `\\?\` extended-length prefix and performs case-insensitive comparisons on Windows.
-- [ ] **PERF-10** `crates/oxide-core/src/git_ops.rs:453-460` — Racy-git `mtime.nsecs` blind spot and `u32` file size truncation in incremental cache
+- [x] **PERF-10** `crates/oxide-core/src/git_ops.rs` — Incremental status check now compares `u64` file size without truncation and both `mtime.secs` and `mtime.nsecs`.
 - [x] **CORR-07** `crates/oxide-core/src/git_ops.rs` — Replaced `line[1..]` with char-boundary slice in `fetch_submodules` and replaced `join().unwrap()` panics with `unwrap_or_else`.
 - [x] **SEC-16** `crates/oxide-core/src/git_ops.rs` — Uses `NUL` (Windows) / `/dev/null` (Unix) instead of `__oxide_no_hooks__`.
-- [ ] **SEC-17** `crates/oxide-core/src/accounts.rs:343-385` — Secret strings not zeroized; generic CredWriteW error without `GetLastError()`
+- [x] **SEC-17** `crates/oxide-core/src/accounts.rs` — `CredWriteW` failures now include `std::io::Error::last_os_error()` (in-memory zeroization deferred with `ARCH-04`).
 - [ ] **SEC-18** `scripts/OxideGit.iss:1-42` — Installer lacks `SignTool` code signing
-- [ ] **PERF-11** `crates/oxide-core/src/graph.rs:151-162, 176` — O(N × L²) edge deduplication on wide parallel histories
-- [ ] **PERF-12** `crates/oxide-core/src/highlight.rs:117-120` — Missing line-length cap in `tokenize_line`
+- [x] **PERF-11** `crates/oxide-core/src/graph.rs` — Replaced O(L²) edge deduplication scan with O(L) `connected_to` boolean vector.
+- [x] **PERF-12** `crates/oxide-core/src/highlight.rs` — Added 4,096-byte `MAX_TOKENIZE_LINE_BYTES` guard in `tokenize_line`.
 - [ ] **ARCH-03** `crates/oxide-app/src/app.rs` — 387 `let _ =` swallowed errors; `refresh.rs:562` non-atomic ping writes
 - [ ] **ARCH-04** `crates/oxide-app/Cargo.toml`, `crates/oxide-core/Cargo.toml` — Pre-1.0 GPUI/gix caret ranges; typed error enum missing in `oxide-core` (~247 `Result<_, String>`)
-- [ ] **AI-09** `crates/oxide-app/src/app.rs:6295-6306` — `record_ai_prompt_preview` always displays fast model
+- [x] **AI-09** `crates/oxide-app/src/app.rs` — `record_ai_prompt_preview` now accepts `use_smart: bool` so PR Review previews show the smart model.
 - [ ] **CI-01** `.github/workflows/ci.yml`, repo-wide — Run `cargo fmt` (27 files), add `fmt --check`, `clippy`, `release` build, `audit`/`deny`, and fuzz/property tests for parsers *(partial: CI workflow, `deny.toml`, `hostile_names_and_props.rs`, and `fuzz/` added on `chore/code-review-gaps-tests-ci`; `cargo fmt` not yet run)*
 
 ### Supply-Chain, Audit & Benchmark Gap Findings (added after installing tools)

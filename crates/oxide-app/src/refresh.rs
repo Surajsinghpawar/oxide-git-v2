@@ -362,6 +362,7 @@ pub const ALL_WRITE_ACTIONS: &[WriteAction] = &[
     WriteAction::AbortOp,
     WriteAction::Commit,
     WriteAction::RedoCommit,
+    WriteAction::RemoveFilesFromCommit,
     WriteAction::CreateFixup,
     WriteAction::SquashCommits,
     WriteAction::InteractiveRebase,

@@ -93,12 +93,16 @@ impl GraphBuilder {
             }
 
             let has_parent = !commit.parents.is_empty();
+            let mut connected_to = vec![false; self.active.len()];
             if let Some(first_parent) = commit.parents.first() {
                 if let Some(existing) = self
                     .active
                     .iter()
                     .position(|slot| slot.as_ref().is_some_and(|(h, _)| h == first_parent))
                 {
+                    if existing < connected_to.len() {
+                        connected_to[existing] = true;
+                    }
                     edges_buf.push(GraphEdge {
                         from_lane: lane.min(u16::MAX as usize) as u16,
                         to_lane: existing.min(u16::MAX as usize) as u16,
@@ -107,6 +111,9 @@ impl GraphBuilder {
                     });
                 } else {
                     self.active[lane] = Some((first_parent.clone(), color_idx));
+                    if lane < connected_to.len() {
+                        connected_to[lane] = true;
+                    }
                     edges_buf.push(GraphEdge {
                         from_lane: lane.min(u16::MAX as usize) as u16,
                         to_lane: lane.min(u16::MAX as usize) as u16,
@@ -123,6 +130,9 @@ impl GraphBuilder {
                     .position(|slot| slot.as_ref().is_some_and(|(h, _)| h == extra_parent))
                 {
                     let col = self.active[existing].as_ref().unwrap().1;
+                    if existing < connected_to.len() {
+                        connected_to[existing] = true;
+                    }
                     edges_buf.push(GraphEdge {
                         from_lane: lane.min(u16::MAX as usize) as u16,
                         to_lane: existing.min(u16::MAX as usize) as u16,
@@ -134,11 +144,15 @@ impl GraphBuilder {
                         pos
                     } else {
                         self.active.push(None);
+                        connected_to.push(false);
                         self.active.len() - 1
                     };
                     let col = self.next_color;
                     self.next_color = self.next_color.wrapping_add(1);
                     self.active[new_lane] = Some((extra_parent.clone(), col));
+                    if new_lane < connected_to.len() {
+                        connected_to[new_lane] = true;
+                    }
                     edges_buf.push(GraphEdge {
                         from_lane: lane.min(u16::MAX as usize) as u16,
                         to_lane: new_lane.min(u16::MAX as usize) as u16,
@@ -153,12 +167,8 @@ impl GraphBuilder {
                     continue;
                 }
                 if let Some((_, col)) = slot {
-                    let idx_u16 = idx.min(u16::MAX as usize) as u16;
-                    let lane_u16 = lane.min(u16::MAX as usize) as u16;
-                    let already = edges_buf
-                        .iter()
-                        .any(|e| !e.is_top_half && e.from_lane == lane_u16 && e.to_lane == idx_u16);
-                    if !already {
+                    if !connected_to.get(idx).copied().unwrap_or(false) {
+                        let idx_u16 = idx.min(u16::MAX as usize) as u16;
                         edges_buf.push(GraphEdge {
                             from_lane: idx_u16,
                             to_lane: idx_u16,
