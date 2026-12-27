@@ -505,3 +505,26 @@ fn property_log_blame_and_url_parsers_handle_odd_inputs() {
         let _ = parse_github_remote(&s);
     }
 }
+
+#[test]
+fn bench_01_resolve_git_dir_handles_normal_and_linked_worktree() {
+    let repo = TempRepo::new("gitdir");
+    assert_eq!(git_ops::resolve_git_dir(repo.path()), repo.path().join(".git"));
+
+    // Simulate a linked worktree `.git` file pointing at a separate gitdir.
+    let tmp = std::env::temp_dir().join(format!("oxide-wt-gitdir-{}", std::process::id()));
+    let real_gd = tmp.join("real-gitdir");
+    let wt_dir = tmp.join("wt");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&real_gd).unwrap();
+    std::fs::create_dir_all(&wt_dir).unwrap();
+    std::fs::write(real_gd.join("MERGE_HEAD"), "deadbeef\n").unwrap();
+    std::fs::write(wt_dir.join(".git"), format!("gitdir: {}\n", real_gd.display())).unwrap();
+
+    assert_eq!(git_ops::resolve_git_dir(&wt_dir), real_gd);
+    assert_eq!(
+        git_ops::detect_active_op(&wt_dir),
+        oxide_core::models::ActiveGitOp::Merge
+    );
+    let _ = std::fs::remove_dir_all(&tmp);
+}
