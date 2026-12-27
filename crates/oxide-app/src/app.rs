@@ -124,6 +124,13 @@ pub enum SettingsTab {
 }
 
 #[derive(Debug, Clone)]
+pub enum BulkConfirmAction {
+    DropStashes { refs: Vec<String> },
+    DeleteTags { tags: Vec<String> },
+    ForceUpdateBranch { target: String, source: String, orig_ref: String },
+}
+
+#[derive(Debug, Clone)]
 pub enum Modal {
     CommandPalette,
     Accounts,
@@ -278,6 +285,12 @@ pub enum Modal {
     },
     ConfirmRemoveRemote {
         name: String,
+    },
+    ConfirmBulkAction {
+        title: String,
+        description: String,
+        confirm_label: String,
+        action: BulkConfirmAction,
     },
     BranchCleanup {
         items: Vec<git_ops::CleanupBranch>,
@@ -506,8 +519,17 @@ enum WorkerEvent {
     DeviceFlowStarted(Result<(String, String, String, String, String, u64), String>),
     DeviceFlowDone(Result<(String, String, String), String>),
     RepoWarningsLoaded(Vec<String>),
+    PreviewDocBadgeLoaded {
+        path: String,
+        badge: Option<(String, String, String)>,
+    },
     ExplorerStatusLoaded(bool),
     StartupRepoRootDiscovered(PathBuf),
+    BranchDiffLoaded {
+        req_gen: u64,
+        commits: Vec<(String, String)>,
+        paths: Vec<String>,
+    },
     ImageDiffPairLoaded {
         key: String,
         before_path: Option<PathBuf>,
@@ -1096,6 +1118,8 @@ pub struct OxideGitApp {
     show_timings: bool,
     busy: bool,
     busy_label: String,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    in_flight_writes: usize,
     // toast_stack replaces legacy single toast field
     ram_mb: f64,
     last_ram_check: Instant,
@@ -1178,6 +1202,11 @@ pub struct OxideGitApp {
     ai_cancel: Arc<AtomicBool>,
     initial_loading: bool,
     initial_loading_repo: Option<String>,
+    config_dirty_since: Option<Instant>,
+    branch_diff_gen: u64,
+    branch_diff_loading: bool,
+    branch_diff_commits: Vec<(String, String)>,
+    branch_diff_paths: Vec<String>,
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
     ai_detected_clis: Vec<String>,
     ai_available_models: Vec<String>,
@@ -1199,6 +1228,7 @@ pub struct OxideGitApp {
     device_client_id_input: Entity<TextInput>,
     diff_line_ending: Option<&'static str>,
     diff_encoding: Option<&'static str>,
+    preview_doc_badge: Option<(String, String, String)>,
     repo_warnings: Vec<String>,
     explorer_enabled: bool,
     device_pending: Option<(String, String, String)>,
@@ -1930,6 +1960,8 @@ impl OxideGitApp {
             show_timings: false,
             busy: false,
             busy_label: String::new(),
+            write_lock: Arc::new(std::sync::Mutex::new(())),
+            in_flight_writes: 0,
             // toast_stack initialized above
             ram_mb: process_memory_mb(),
             last_ram_check: Instant::now(),
@@ -2018,6 +2050,11 @@ impl OxideGitApp {
             ai_cancel: Arc::new(AtomicBool::new(false)),
             initial_loading: false,
             initial_loading_repo: None,
+            config_dirty_since: None,
+            branch_diff_gen: 0,
+            branch_diff_loading: false,
+            branch_diff_commits: Vec::new(),
+            branch_diff_paths: Vec::new(),
             ai_local_probes: Vec::new(),
             ai_detected_clis: Vec::new(),
             ai_available_models: Vec::new(),
@@ -2039,6 +2076,7 @@ impl OxideGitApp {
             device_client_id_input,
             diff_line_ending: None,
             diff_encoding: None,
+            preview_doc_badge: None,
             repo_warnings: Vec::new(),
             explorer_enabled,
             device_pending: None,
@@ -2567,6 +2605,12 @@ impl OxideGitApp {
             .map(|r| r.try_iter().collect())
             .unwrap_or_default();
 
+        if self.config_dirty_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(500)) {
+            self.config_dirty_since = None;
+            let cfg = self.config.clone();
+            std::thread::spawn(move || cfg.save());
+        }
+
         if self.ai_busy {
             if let Some(started) = self.ai_started_at {
                 let secs = started.elapsed().as_secs();
@@ -2581,8 +2625,17 @@ impl OxideGitApp {
             changed = true;
             match ev {
                 WorkerEvent::Snapshot(path, res, ms) => {
-                    self.busy = false;
-                    self.busy_label.clear();
+                    // RACE-02: Drop stale snapshots from a previously open repository so fast repo switching
+                    // can never revert self.repo_path back to an older tab.
+                    if let Some(ref cur) = self.repo_path {
+                        if !same_repo_path(cur, &path) {
+                            continue;
+                        }
+                    }
+                    self.busy = self.in_flight_writes > 0;
+                    if !self.busy {
+                        self.busy_label.clear();
+                    }
                     self.initial_loading = false;
                     self.initial_loading_repo = None;
                     match res {
@@ -2728,11 +2781,23 @@ impl OxideGitApp {
                 WorkerEvent::RepoWarningsLoaded(ws) => {
                     self.repo_warnings = ws;
                 }
+                WorkerEvent::PreviewDocBadgeLoaded { path, badge } => {
+                    if self.selected_file.as_ref().is_some_and(|e| e.path == path) {
+                        self.preview_doc_badge = badge;
+                    }
+                }
                 WorkerEvent::ExplorerStatusLoaded(enabled) => {
                     self.explorer_enabled = enabled;
                 }
                 WorkerEvent::StartupRepoRootDiscovered(root) => {
                     self.open_repo(root, cx);
+                }
+                WorkerEvent::BranchDiffLoaded { req_gen, commits, paths } => {
+                    if req_gen == self.branch_diff_gen {
+                        self.branch_diff_commits = commits;
+                        self.branch_diff_paths = paths;
+                        self.branch_diff_loading = false;
+                    }
                 }
                 WorkerEvent::DeviceFlowStarted(res) => match res {
                     Ok((host, client_id, device_code, user_code, verification_uri, interval)) => {
@@ -3234,6 +3299,9 @@ impl OxideGitApp {
                 }
                 WorkerEvent::PreflightLoaded(target, res) => {
                     self.preflight_inflight.remove(&target);
+                    if self.preflight_cache.len() >= 64 {
+                        self.preflight_cache.clear();
+                    }
                     self.preflight_cache.insert(target, res);
                 }
                 WorkerEvent::TimeMachineLoaded(items) => {
@@ -3864,8 +3932,11 @@ impl OxideGitApp {
                     clear_commit,
                     open_path,
                 } => {
-                    self.busy = false;
-                    self.busy_label.clear();
+                    self.in_flight_writes = self.in_flight_writes.saturating_sub(1);
+                    self.busy = self.in_flight_writes > 0;
+                    if !self.busy {
+                        self.busy_label.clear();
+                    }
                     self.is_offline = false;
                     if let Some(oid) = optimistic_id {
                         self.optimistic_rollbacks.remove(&oid);
@@ -3935,8 +4006,11 @@ impl OxideGitApp {
                     );
                 }
                 WorkerEvent::ActionError { error, optimistic_id } => {
-                    self.busy = false;
-                    self.busy_label.clear();
+                    self.in_flight_writes = self.in_flight_writes.saturating_sub(1);
+                    self.busy = self.in_flight_writes > 0;
+                    if !self.busy {
+                        self.busy_label.clear();
+                    }
                     self.gh_rate_limit.on_error(&error, Instant::now());
                     if let Some(oid) = optimistic_id {
                         if let Some(rb) = self.optimistic_rollbacks.remove(&oid) {
@@ -4022,8 +4096,10 @@ impl OxideGitApp {
                 let (host, tok) = self.active_auth();
                 let gh_bg = self.github_remote.clone();
                 let prev_behind = self.status.behind;
+                let lock = self.write_lock.clone();
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
+                    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if let (Some(_gh), Some(tk)) = (gh_bg, &tok) {
                         let h = host.as_deref().unwrap_or("github.com");
                         if let Ok(items) = github::list_user_notifications(h, tk) {
@@ -4271,9 +4347,17 @@ impl OxideGitApp {
             ChangesSort::Status => entries.sort_by(|a, b| a.status.code().cmp(b.status.code()).then(a.path.cmp(&b.path))),
             ChangesSort::Size => {
                 if let Some(ref repo) = self.repo_path {
+                    // PERF-06: precompute file sizes once (O(N) stats) instead of O(N log N) inside comparator.
+                    let sizes: HashMap<String, u64> = entries
+                        .iter()
+                        .map(|e| {
+                            let sz = std::fs::metadata(repo.join(&e.path)).map(|m| m.len()).unwrap_or(0);
+                            (e.path.clone(), sz)
+                        })
+                        .collect();
                     entries.sort_by(|a, b| {
-                        let sa = std::fs::metadata(repo.join(&a.path)).map(|m| m.len()).unwrap_or(0);
-                        let sb = std::fs::metadata(repo.join(&b.path)).map(|m| m.len()).unwrap_or(0);
+                        let sa = sizes.get(&a.path).copied().unwrap_or(0);
+                        let sb = sizes.get(&b.path).copied().unwrap_or(0);
                         sb.cmp(&sa).then(a.path.cmp(&b.path))
                     });
                 }
@@ -4796,6 +4880,8 @@ impl OxideGitApp {
         }
         self.config.save();
         self.repo_path = Some(root.clone());
+        self.write_lock = Arc::new(std::sync::Mutex::new(()));
+        self.in_flight_writes = 0;
         self.pending_root_focus = true;
         self.has_fetched_repo = false;
         self.preflight_cache.clear();
@@ -4808,6 +4894,7 @@ impl OxideGitApp {
         self.image_diff_cache.clear();
         self.diff_line_ending = None;
         self.diff_encoding = None;
+        self.preview_doc_badge = None;
         self.repo_warnings.clear();
         let rw_repo = root.clone();
         let rw_tx = self.tx.clone();
@@ -4996,6 +5083,35 @@ impl OxideGitApp {
         self.conflict_error = None;
         let key = format!("{}:{}:{}:{}", if entry.staged { "S" } else { "U" }, if self.ignore_whitespace { "W" } else { "N" }, self.diff_context_lines, entry.path);
         self.selected_file = Some(entry.clone());
+        self.preview_doc_badge = None;
+        if let Some(kind) = oxide_core::service::detect_preview_kind(&entry.path) {
+            let p_badge = entry.path.clone();
+            let repo_badge = repo.clone();
+            let tx_badge = self.tx.clone();
+            std::thread::spawn(move || {
+                let full = repo_badge.join(&p_badge);
+                let badge = match kind {
+                    oxide_core::service::PreviewKind::Pdf => {
+                        let bytes = std::fs::metadata(&full).ok().map(|m| m.len()).unwrap_or(0);
+                        Some((p_badge.clone(), oxide_core::service::format_bytes_human(bytes), String::new()))
+                    }
+                    oxide_core::service::PreviewKind::Markdown | oxide_core::service::PreviewKind::Csv => {
+                        // Cap preview read at 2 MB so huge CSV/MD files never stall or spike RAM.
+                        let len = std::fs::metadata(&full).ok().map(|m| m.len()).unwrap_or(u64::MAX);
+                        if len <= 2 * 1024 * 1024 {
+                            std::fs::read_to_string(&full).ok().and_then(|txt| {
+                                oxide_core::service::summarize_preview_doc(&p_badge, &txt)
+                                    .map(|sum| (p_badge.clone(), sum, txt))
+                            })
+                        } else {
+                            Some((p_badge.clone(), oxide_core::service::format_bytes_human(len), String::new()))
+                        }
+                    }
+                    _ => None,
+                };
+                let _ = tx_badge.send(WorkerEvent::PreviewDocBadgeLoaded { path: p_badge, badge });
+            });
+        }
         if let Some(cached) = self.diff_cache.get(&key).cloned() {
             self.timing.record("file_diff", cached.backend, 0.01, cached.lines.len(), false, true, entry.path);
             self.set_current_diff(cached);
@@ -5891,6 +6007,32 @@ impl OxideGitApp {
         );
     }
 
+    fn open_branch_diff_modal(&mut self, base: String, head: String) {
+        self.branch_diff_gen = self.branch_diff_gen.wrapping_add(1);
+        let req_gen = self.branch_diff_gen;
+        self.branch_diff_commits.clear();
+        self.branch_diff_paths.clear();
+        self.branch_diff_loading = self.repo_path.is_some();
+        self.modal = Some(Modal::BranchDiff {
+            base: base.clone(),
+            head: head.clone(),
+        });
+        if let Some(repo) = self.repo_path.clone() {
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let commits = git_ops::fetch_commit_subjects_between(&repo, &base, &head, 12)
+                    .unwrap_or_default();
+                let paths =
+                    git_ops::list_changed_paths_between(&repo, &base, &head).unwrap_or_default();
+                let _ = tx.send(WorkerEvent::BranchDiffLoaded {
+                    req_gen,
+                    commits,
+                    paths,
+                });
+            });
+        }
+    }
+
     fn default_base_branch_name(&self, head_ref: &str) -> String {
         if let Some(ref db) = self.pr_merge_settings.default_branch {
             let trimmed = db.trim();
@@ -6265,14 +6407,26 @@ impl OxideGitApp {
     /// Guards every AI feature so unconfigured / unauthenticated users always get a clear
     /// prompt to connect an AI provider (with one-click Open AI Settings & Browser Sign-In).
     fn ensure_ai_ready_or_prompt(&mut self, feature: &str, cx: &mut Context<Self>) -> bool {
-        if self.is_ai_menu_visible() {
-            return true;
+        if !self.is_ai_menu_visible() {
+            self.modal = Some(Modal::AiSetupRequired {
+                feature: feature.to_string(),
+            });
+            cx.notify();
+            return false;
         }
-        self.modal = Some(Modal::AiSetupRequired {
-            feature: feature.to_string(),
-        });
-        cx.notify();
-        false
+        if self.config.ai.needs_cloud_consent() {
+            self.settings_category = SettingsCategory::Ai;
+            self.open_settings_modal(cx);
+            self.set_toast(
+                format!(
+                    "Review and accept the Cloud Data Notice in Settings → AI assistant before using {feature}."
+                ),
+                false,
+            );
+            cx.notify();
+            return false;
+        }
+        true
     }
 
     /// Returns `true` only when AI is configured and authenticated/ready — controls the top-level `AI ▾` menu.
@@ -6289,7 +6443,7 @@ impl OxideGitApp {
         }
     }
 
-    fn record_ai_prompt_preview(&mut self, sys: &str, user: &str) {
+    fn record_ai_prompt_preview(&mut self, sys: &str, user: &str, use_smart: bool) {
         let (safe_user, n) = if self.config.ai.redact_secrets && !self.config.ai.provider.is_local() {
             oxide_core::ai::redact_secrets(user)
         } else {
@@ -6299,7 +6453,7 @@ impl OxideGitApp {
         self.ai_last_prompt_preview = format!(
             "Endpoint: {}\nModel: {}{red_note}\n\n[SYSTEM]\n{sys}\n\n[USER]\n{safe_user}",
             self.config.ai.effective_endpoint(),
-            self.config.ai.effective_model(false),
+            self.config.ai.effective_model(use_smart),
         );
         self.ai_result_show_prompt = false;
     }
@@ -6836,7 +6990,7 @@ impl OxideGitApp {
         let op = format!("{:?}", self.status.active_op);
         let error_actions = oxide_core::ai::suggest_safe_error_actions(&error_text);
         let (sys, user) = oxide_core::ai::build_error_explain_prompt(&error_text, &branch, &op);
-        self.record_ai_prompt_preview(&sys, &user);
+        self.record_ai_prompt_preview(&sys, &user, false);
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
         self.ai_cancel.store(false, Ordering::Relaxed);
@@ -6947,7 +7101,7 @@ impl OxideGitApp {
         }
         let tok = self.active_ai_auth_token();
         let (p_sys, p_user) = oxide_core::ai::build_code_review_prompt(&format!("Pull request #{pr_num}"), &combined);
-        self.record_ai_prompt_preview(&p_sys, &p_user);
+        self.record_ai_prompt_preview(&p_sys, &p_user, true);
         let tx = self.tx.clone();
         self.open_ai_loading_modal(
             format!("AI Review — PR #{pr_num}"),
@@ -6999,7 +7153,7 @@ impl OxideGitApp {
         }
         let tok = self.active_ai_auth_token();
         let (p_sys, p_user) = oxide_core::ai::build_diff_explain_prompt(&path, &raw);
-        self.record_ai_prompt_preview(&p_sys, &p_user);
+        self.record_ai_prompt_preview(&p_sys, &p_user, false);
         let tx = self.tx.clone();
         self.open_ai_loading_modal(
             format!("AI Diff Summary — {path}"),
@@ -7721,24 +7875,29 @@ impl OxideGitApp {
             self.optimistic_rollbacks.insert(id, rb);
             id
         });
+        self.in_flight_writes += 1;
         self.busy = true;
         self.busy_label = label.to_string();
+        let lock = self.write_lock.clone();
         let tx = self.tx.clone();
-        std::thread::spawn(move || match f() {
-            Ok(msg) => {
-                let _ = tx.send(WorkerEvent::ActionDone {
-                    message: msg,
-                    refresh,
-                    optimistic_id,
-                    clear_commit,
-                    open_path: None,
-                });
-            }
-            Err(e) => {
-                let _ = tx.send(WorkerEvent::ActionError {
-                    error: e,
-                    optimistic_id,
-                });
+        std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            match f() {
+                Ok(msg) => {
+                    let _ = tx.send(WorkerEvent::ActionDone {
+                        message: msg,
+                        refresh,
+                        optimistic_id,
+                        clear_commit,
+                        open_path: None,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::ActionError {
+                        error: e,
+                        optimistic_id,
+                    });
+                }
             }
         });
     }
@@ -9634,7 +9793,7 @@ impl OxideGitApp {
                     .or_else(|| self.branches.iter().find(|b| !b.is_remote && b.name != head))
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| "main".to_string());
-                self.modal = Some(Modal::BranchDiff { base, head });
+                self.open_branch_diff_modal(base, head);
             }
             PaletteAction::OpenSecurityAlerts => self.open_security_alerts_modal(),
             PaletteAction::ToggleTheme => self.toggle_theme(cx),
@@ -10547,7 +10706,7 @@ impl OxideGitApp {
                     .or_else(|| self.branches.iter().find(|b| !b.is_remote && b.name != head))
                     .map(|b| b.name.clone())
                     .unwrap_or_else(|| "main".to_string());
-                self.modal = Some(Modal::BranchDiff { base, head });
+                self.open_branch_diff_modal(base, head);
             }
             "br_cp" => self.open_cherry_pick_view(),
             "br_clean" => self.open_branch_cleanup_modal(),
@@ -12267,7 +12426,7 @@ impl OxideGitApp {
                                                     git_ops::run_git(r, &args).ok()
                                                 }).unwrap_or_default();
                                                 let (sys, user) = oxide_core::ai::build_commit_message_prompt(&st_paths, &diff, &[], &this.status.branch);
-                                                this.record_ai_prompt_preview(&sys, &user);
+                                                this.record_ai_prompt_preview(&sys, &user, false);
                                                 this.ai_result_show_prompt = true;
                                                 let preview = this.ai_last_prompt_preview.clone();
                                                 this.modal = Some(Modal::AiResult {
@@ -12665,7 +12824,7 @@ impl OxideGitApp {
             )
             .when(op != ActiveGitOp::None, |d| {
                 let sf = staged_files.clone();
-                let is_cp = self.repo_path.as_ref().is_some_and(|r| git_ops::has_cherry_pick_in_progress(r));
+                let is_cp = op == ActiveGitOp::CherryPick;
                 d.child(
                     div()
                         .flex()
@@ -13746,23 +13905,7 @@ impl OxideGitApp {
                                 d.child(pill_badge(enc, p.mod_fg, p.mod_bg))
                             })
                             .when_some(
-                                self.repo_path.as_ref().and_then(|repo| {
-                                    let sel = self.selected_file.as_ref()?;
-                                    match oxide_core::service::detect_preview_kind(&sel.path) {
-                                        Some(oxide_core::service::PreviewKind::Pdf) => {
-                                            let bytes = std::fs::metadata(repo.join(&sel.path)).ok().map(|m| m.len()).unwrap_or(0);
-                                            let sum = oxide_core::service::format_bytes_human(bytes);
-                                            Some((sel.path.clone(), sum, String::new()))
-                                        }
-                                        Some(oxide_core::service::PreviewKind::Markdown)
-                                        | Some(oxide_core::service::PreviewKind::Csv) => {
-                                            let txt = std::fs::read_to_string(repo.join(&sel.path)).ok()?;
-                                            let sum = oxide_core::service::summarize_preview_doc(&sel.path, &txt)?;
-                                            Some((sel.path.clone(), sum, txt))
-                                        }
-                                        _ => None,
-                                    }
-                                }),
+                                self.preview_doc_badge.clone(),
                                 |d, (rp, summary, txt)| {
                                     d.child(
                                         div().id("diff_preview_btn").px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
@@ -14188,7 +14331,7 @@ impl OxideGitApp {
                         let lang = self.diff_lang;
                         let dfs = self.config.diff_font_size;
                         let show_ws = self.show_whitespace;
-                        let rows_snap = self.diff_rows.clone();
+                        let rows_snap: Vec<DiffDisplayRow> = self.diff_rows.iter().take(2500).cloned().collect();
                         div()
                             .id("diff_wrapped_scroll")
                             .flex_1()
@@ -15179,20 +15322,14 @@ impl OxideGitApp {
                                                 let refs_drop: Vec<String> = self.selected_stash_refs.iter().cloned().collect();
                                                 div().id("st_sel_drp").text_size(px(10.0)).text_color(rgb(p.del_fg)).cursor_default()
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        if let Some(repo) = this.repo_path.clone() {
-                                                            let mut sorted = refs_drop.clone();
-                                                            sorted.sort_by(|a, b| {
-                                                                let idx = |s: &str| s.split('{').nth(1).and_then(|x| x.trim_end_matches('}').parse::<usize>().ok()).unwrap_or(0);
-                                                                idx(b).cmp(&idx(a))
+                                                        if !refs_drop.is_empty() {
+                                                            let n = refs_drop.len();
+                                                            this.modal = Some(Modal::ConfirmBulkAction {
+                                                                title: format!("Drop {n} selected stash{}?", if n == 1 { "" } else { "es" }),
+                                                                description: "Dropped stashes cannot be easily recovered. Verify you no longer need these changes.".to_string(),
+                                                                confirm_label: format!("Drop {n} stash{}", if n == 1 { "" } else { "es" }),
+                                                                action: BulkConfirmAction::DropStashes { refs: refs_drop.clone() },
                                                             });
-                                                            this.selected_stash_refs.clear();
-                                                            this.run_write_action(WriteAction::StashDrop, "Dropping selected stashes…", move || {
-                                                                let n = sorted.len();
-                                                                for r in &sorted {
-                                                                    git_ops::run_git(&repo, &["stash", "drop", r])?;
-                                                                }
-                                                                Ok(format!("Dropped {n} stash(es)"))
-                                                            }, false);
                                                         }
                                                         cx.notify();
                                                     }))
@@ -16290,7 +16427,7 @@ impl OxideGitApp {
                                                                     .text_color(rgb(p.accent))
                                                                     .cursor_default()
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                                        this.modal = Some(Modal::BranchDiff { base: base.clone(), head: head.clone() });
+                                                                        this.open_branch_diff_modal(base.clone(), head.clone());
                                                                         cx.notify();
                                                                     }))
                                                                     .child("Cmp"),
@@ -20101,6 +20238,10 @@ impl OxideGitApp {
                                         let diff_pane = if let Some(fix) = self.selected_pr_file_ix {
                                             let fname = pr_files.get(fix).map(|f| f.filename.clone()).unwrap_or_default();
                                             let file_cmts: Vec<_> = self.pr_inline_comments.iter().filter(|c| c.path == fname).cloned().collect();
+                                            let mut cmts_by_line: HashMap<u32, Vec<_>> = HashMap::new();
+                                            for c in &file_cmts {
+                                                cmts_by_line.entry(c.line).or_default().push(c.clone());
+                                            }
                                             let head_sha_cmt = pr.head.sha.clone();
                                             let draft_line = self.pr_inline_draft_line;
                                             let draft_end = self.pr_inline_draft_end;
@@ -20224,10 +20365,10 @@ impl OxideGitApp {
                                                                 } else {
                                                                     render_diff_row_element_hscroll("pr_dr", ix, row, lang, dfs, show_ws, false, hs, &p, on_hunk, None)
                                                                 };
-                                                                let mut line_cmts: Vec<_> = match line_no_opt {
-                                                                    Some(ln) => file_cmts.iter().filter(|c| c.line == ln).cloned().collect(),
-                                                                    None => Vec::new(),
-                                                                };
+                                                                let mut line_cmts: Vec<_> = line_no_opt
+                                                                    .and_then(|ln| cmts_by_line.get(&ln))
+                                                                    .cloned()
+                                                                    .unwrap_or_default();
                                                                 let show_composer = line_no_opt.is_some() && draft_line == line_no_opt;
                                                                 let ln_val = line_no_opt.unwrap_or(0);
                                                                 let fname_post = fname.clone();
@@ -20825,6 +20966,7 @@ impl OxideGitApp {
             | Modal::ConfirmContinueOp { .. }
             | Modal::ConfirmRemoveIndexLock { .. }
             | Modal::ConfirmRemoveRemote { .. }
+            | Modal::ConfirmBulkAction { .. }
             | Modal::ConfirmBranchCleanup { .. }
             | Modal::ConfirmInteractiveRebase { .. }
             | Modal::ConfirmClosePr { .. }
@@ -22321,14 +22463,14 @@ impl OxideGitApp {
                                 cx.notify();
                             })))
                             .child(danger_btn("tg_sel_del", "Delete selected", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(repo) = this.repo_path.clone() {
-                                    let dl = del_list.clone();
-                                    this.selected_tag_names.clear();
-                                    this.run_write_action(WriteAction::DeleteTag, "Deleting selected tags…", move || {
-                                        let n = git_ops::delete_tags_batch(&repo, &dl)?;
-                                        Ok(format!("Deleted {n} tag(s)"))
-                                    }, false);
-                                    this.open_tags_modal();
+                                if !del_list.is_empty() {
+                                    let n = del_list.len();
+                                    this.modal = Some(Modal::ConfirmBulkAction {
+                                        title: format!("Delete {n} selected tag{}?", if n == 1 { "" } else { "s" }),
+                                        description: "Selected local tags will be deleted immediately.".to_string(),
+                                        confirm_label: format!("Delete {n} tag{}", if n == 1 { "" } else { "s" }),
+                                        action: BulkConfirmAction::DeleteTags { tags: del_list.clone() },
+                                    });
                                 }
                                 cx.notify();
                             })))
@@ -23284,6 +23426,82 @@ impl OxideGitApp {
                     move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_remove_index_lock(); cx.notify(); }); },
+                    None,
+                );
+            }
+            Modal::ConfirmBulkAction { title, description, confirm_label, action } => {
+                let ent_c = cx.entity().clone();
+                let ent_s = ent_c.clone();
+                let ent_ok = ent_c.clone();
+                return render_dialog_shell_with_focus(
+                    DialogShellProps {
+                        size: DialogSize::Small,
+                        kind: DialogKind::Confirm,
+                        icon_path: "icons/alert.svg",
+                        icon_color: p.del_fg,
+                        title: title.into(),
+                        description: Some(description.into()),
+                        primary_tone: DialogTone::Destructive,
+                        motion_t: 1.0,
+                        max_height_px: max_h,
+                        remember_label: None,
+                        remember_checked: false,
+                        safe_label: "Cancel".into(),
+                        primary_label: Some(confirm_label.into()),
+                        primary_enabled: true,
+                        extra_footer_left: None,
+                    },
+                    Vec::new(),
+                    &p,
+                    Some(&self.dlg_safe_focus),
+                    Some(&self.dlg_primary_focus),
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| {
+                        let _ = ent_ok.update(cx, |this, cx| {
+                            this.modal = None;
+                            this.pending_root_focus = true;
+                            if let Some(repo) = this.repo_path.clone() {
+                                match action.clone() {
+                                    BulkConfirmAction::DropStashes { mut refs } => {
+                                        refs.sort_by(|a, b| {
+                                            let idx = |s: &str| s.split('{').nth(1).and_then(|x| x.trim_end_matches('}').parse::<usize>().ok()).unwrap_or(0);
+                                            idx(b).cmp(&idx(a))
+                                        });
+                                        this.selected_stash_refs.clear();
+                                        this.run_write_action(WriteAction::StashDrop, "Dropping selected stashes…", move || {
+                                            let n = refs.len();
+                                            for r in &refs {
+                                                git_ops::run_git(&repo, &["stash", "drop", r])?;
+                                            }
+                                            Ok(format!("Dropped {n} stash(es)"))
+                                        }, false);
+                                    }
+                                    BulkConfirmAction::DeleteTags { tags } => {
+                                        this.selected_tag_names.clear();
+                                        this.run_write_action(WriteAction::DeleteTag, "Deleting selected tags…", move || {
+                                            let n = git_ops::delete_tags_batch(&repo, &tags)?;
+                                            Ok(format!("Deleted {n} tag(s)"))
+                                        }, false);
+                                    }
+                                    BulkConfirmAction::ForceUpdateBranch { target, source, orig_ref } => {
+                                        let (h, tok) = this.active_auth();
+                                        let t = target.clone();
+                                        let o = orig_ref.clone();
+                                        this.run_write_action(WriteAction::ResetBranch, "Updating target branch…", move || {
+                                            git_ops::fetch_remote(&repo, h.as_deref(), tok.as_deref(), false)?;
+                                            let t_safe = git_ops::validate_git_arg_not_flag("branch name", &t)?;
+                                            let o_safe = git_ops::validate_git_arg_not_flag("remote ref", &o)?;
+                                            git_ops::run_git(&repo, &["branch", "-f", "--", t_safe, o_safe])?;
+                                            Ok(format!("Updated '{t_safe}' to match '{o_safe}'"))
+                                        }, false);
+                                        this.load_cherry_pick_compare(source, target, HashSet::new());
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                    },
                     None,
                 );
             }
@@ -25148,18 +25366,19 @@ impl OxideGitApp {
                                                                     cx.notify();
                                                                 })))
                                                                 .child(secondary_btn("cp_upd_tgt", "Update", &p).h(px(20.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                                                    if let Some(repo) = this.repo_path.clone() {
-                                                                        let t = tgt_upd.clone();
-                                                                        let o = format!("origin/{t}");
-                                                                        let s = src_upd.clone();
-                                                                        let (h, tok) = this.active_auth();
-                                                                        this.run_write_action(WriteAction::Fetch, "Updating target branch…", move || {
-                                                                            let _ = git_ops::fetch_remote(&repo, h.as_deref(), tok.as_deref(), false);
-                                                                            git_ops::run_git(&repo, &["branch", "-f", &t, &o])?;
-                                                                            Ok(format!("Updated '{t}' to match '{o}'"))
-                                                                        }, false);
-                                                                        this.load_cherry_pick_compare(s, tgt_upd.clone(), HashSet::new());
-                                                                    }
+                                                                    let t = tgt_upd.clone();
+                                                                    let o = format!("origin/{t}");
+                                                                    let s = src_upd.clone();
+                                                                    this.modal = Some(Modal::ConfirmBulkAction {
+                                                                        title: format!("Force-update '{t}'?"),
+                                                                        description: format!("Fetch origin and move local branch '{t}' to match '{o}'. Any unpushed local commits on '{t}' will be detached."),
+                                                                        confirm_label: format!("Update '{t}'"),
+                                                                        action: BulkConfirmAction::ForceUpdateBranch {
+                                                                            target: t,
+                                                                            source: s,
+                                                                            orig_ref: o,
+                                                                        },
+                                                                    });
                                                                     cx.notify();
                                                                 })))
                                                             })
@@ -25737,14 +25956,9 @@ impl OxideGitApp {
             }
             Modal::BranchDiff { base, head } => {
                 let local_brs: Vec<String> = self.branches.iter().filter(|b| !b.is_remote).map(|b| b.name.clone()).take(8).collect();
-                let (commits, paths) = if let Some(ref repo) = self.repo_path {
-                    (
-                        git_ops::fetch_commit_subjects_between(repo, &base, &head, 12).unwrap_or_default(),
-                        git_ops::list_changed_paths_between(repo, &base, &head).unwrap_or_default(),
-                    )
-                } else {
-                    (Vec::new(), Vec::new())
-                };
+                let commits = self.branch_diff_commits.clone();
+                let paths = self.branch_diff_paths.clone();
+                let loading = self.branch_diff_loading;
                 let title = oxide_core::service::format_branch_compare_title(&base, &head, commits.len());
                 let b_swap = base.clone();
                 let h_swap = head.clone();
@@ -25779,7 +25993,7 @@ impl OxideGitApp {
                         extra_footer_left: Some(
                             div().flex().items_center().gap(px(4.0))
                                 .child(secondary_btn("cmp_swap", "Swap", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                    this.modal = Some(Modal::BranchDiff { base: h_swap.clone(), head: b_swap.clone() });
+                                    this.open_branch_diff_modal(h_swap.clone(), b_swap.clone());
                                     cx.notify();
                                 })))
                                 .child(secondary_btn("cmp_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
@@ -25808,7 +26022,7 @@ impl OxideGitApp {
                                     .text_size(px(10.5)).text_color(rgb(if active { p.accent } else { p.text_sec }))
                                     .cursor_default()
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.modal = Some(Modal::BranchDiff { base: nb.clone(), head: hd.clone() });
+                                        this.open_branch_diff_modal(nb.clone(), hd.clone());
                                         cx.notify();
                                     }))
                                     .child(bn.clone())
@@ -25816,7 +26030,9 @@ impl OxideGitApp {
                             .into_any_element(),
                         div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Commits ({commits_n})")).into_any_element(),
                         div().id("bd_commits_scroll").max_h(px(150.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle)).flex().flex_col()
-                            .child(if commits.is_empty() {
+                            .child(if loading {
+                                div().p(px(10.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Loading branch diff…").into_any_element()
+                            } else if commits.is_empty() {
                                 div().p(px(10.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("No unique commits in this range.").into_any_element()
                             } else {
                                 div().flex().flex_col().children(commits.into_iter().take(8).enumerate().map(|(i, (sha, subj))| {
@@ -26011,7 +26227,15 @@ impl OxideGitApp {
                         div().id("aisp_scroll").max_h(px((max_h - 150.0).max(200.0))).overflow_y_scroll().flex().flex_col().gap(px(8.0))
                             .children(groups.into_iter().enumerate().map(|(ix, g)| {
                                 let msg_ok = g.message.clone();
-                                let files_ok: Vec<String> = g.files.iter().filter(|f| oxide_core::ai::is_safe_repo_relative_path(f)).cloned().collect();
+                                let files_ok: Vec<String> = g
+                                    .files
+                                    .iter()
+                                    .filter(|f| {
+                                        oxide_core::ai::is_safe_repo_relative_path(f)
+                                            && !oxide_core::ai::is_excluded_diff_path(f)
+                                    })
+                                    .cloned()
+                                    .collect();
                                 div().p(px(10.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                                     .flex().flex_col().gap(px(6.0))
                                     .child(
@@ -26021,12 +26245,23 @@ impl OxideGitApp {
                                                 if let Some(repo) = this.repo_path.clone() {
                                                     let prev_staged: Vec<String> = this.status.staged.iter().map(|e| e.path.clone()).collect();
                                                     let f_stage = files_ok.clone();
+                                                    // CORR-04: surface unstage/stage failures instead of showing a false success toast.
                                                     if !prev_staged.is_empty() {
-                                                        let _ = git_ops::unstage_files_bulk(&repo, &prev_staged);
+                                                        if let Err(e) = git_ops::unstage_files_bulk(&repo, &prev_staged) {
+                                                            this.show_error(format!("Failed unstaging current files: {e}"));
+                                                            cx.notify();
+                                                            return;
+                                                        }
                                                     }
-                                                    if git_ops::stage_files_bulk(&repo, &f_stage).is_ok() {
-                                                        this.last_split_prev_staged = Some(prev_staged);
+                                                    if let Err(e) = git_ops::stage_files_bulk(&repo, &f_stage) {
+                                                        if !prev_staged.is_empty() {
+                                                            let _ = git_ops::stage_files_bulk(&repo, &prev_staged);
+                                                        }
+                                                        this.show_error(format!("Failed staging split group: {e}"));
+                                                        cx.notify();
+                                                        return;
                                                     }
+                                                    this.last_split_prev_staged = Some(prev_staged);
                                                     this.commit_summary_input.update(cx, |i, cx| i.set_value(msg_ok.clone(), cx));
                                                     this.save_current_draft(cx);
                                                     this.modal = None;
@@ -26447,7 +26682,7 @@ impl OxideGitApp {
                         .child(div().text_size(px(FONT_SM)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_pri)).child(format!("PDF document · {size_lbl}")))
                         .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("Binary PDF files open in your default Windows PDF viewer for crisp rendering."))
                         .child(primary_btn("fpv_pdf_open", "Open externally", !full_pdf_path.is_empty(), &p).on_click(cx.listener(move |this, _, _, cx| {
-                            if let Err(e) = git_ops::open_url(&full_pdf_path) {
+                            if let Err(e) = git_ops::open_local_file(std::path::Path::new(&full_pdf_path)) {
                                 this.show_error(e);
                             } else {
                                 this.set_toast("Opened PDF in external viewer", false);
@@ -26931,7 +27166,7 @@ impl OxideGitApp {
                         icon_path: "icons/branch.svg",
                         icon_color: p.accent,
                         title: "OxideGit".into(),
-                        description: Some("v1.0.0-beta.3 · Windows Native".into()),
+                        description: Some(format!("v{} · Windows Native", env!("CARGO_PKG_VERSION")).into()),
                         primary_tone: DialogTone::Neutral,
                         motion_t: 1.0,
                         max_height_px: max_h,
@@ -26978,11 +27213,11 @@ impl OxideGitApp {
                                 })))
                                 .child(secondary_btn("ab_chk_upd", "Check updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.run_write_action(WriteAction::OptimizeSpeed, "Checking OxideGit releases…", move || {
-                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", "v1.0.0-beta.3", true)? {
+                                        let cur_ver = concat!("v", env!("CARGO_PKG_VERSION"));
+                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", cur_ver, true)? {
                                             Some((tag, url, is_pre)) => {
                                                 let ch = if is_pre { "beta" } else { "stable" };
-                                                let _ = git_ops::open_url(&url);
-                                                Ok(format!("New {ch} release available: {tag} (opened in browser)"))
+                                                Ok(format!("New {ch} release available: {tag} — {url}"))
                                             }
                                             None => Ok("OxideGit v1.0.0-beta.3 is up to date!".to_string()),
                                         }
@@ -27168,7 +27403,7 @@ impl OxideGitApp {
                     vec![
                         div().flex().flex_col().gap(px(SPACE_3))
                             .child({
-                                let lock_age = self.repo_path.as_ref().and_then(|r| git_ops::detect_index_lock(r)).map(|(_, age)| age);
+                                let lock_age = self.index_lock_age_secs;
                         div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(if lock_age.is_some() { p.mod_bg } else { p.bg_panel })).border_1().border_color(rgb(if lock_age.is_some() { p.mod_fg } else { p.border_subtle }))
                             .flex().items_center().justify_between().gap(px(8.0))
                             .child(div().text_size(px(11.0)).text_color(rgb(if lock_age.is_some() { p.mod_fg } else { p.text_muted })).child(match lock_age {
@@ -28716,7 +28951,8 @@ impl Render for OxideGitApp {
             self.config.window_height = vh.round();
             self.config.window_x = Some(vx.round());
             self.config.window_y = Some(vy.round());
-            self.config.save();
+            // Debounce disk write off the render path (flushed in drain_events after 500ms settle).
+            self.config_dirty_since = Some(Instant::now());
         }
         let p = self.palette;
         self.win_focused = window.is_window_active();
@@ -28748,6 +28984,7 @@ impl Render for OxideGitApp {
                         | Modal::ConfirmAcceptAllConflicts { .. }
                         | Modal::ConfirmRemoveIndexLock { .. }
                         | Modal::ConfirmRemoveRemote { .. }
+                        | Modal::ConfirmBulkAction { .. }
                         | Modal::ConfirmBranchCleanup { .. }
                         | Modal::ConfirmInteractiveRebase { .. }
                         | Modal::ConfirmClosePr { .. }
@@ -29302,6 +29539,20 @@ impl Render for OxideGitApp {
     }
 }
 
+/// Compares two repository paths consistently across Windows separator/case/verbatim differences.
+fn same_repo_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.strip_prefix("//?/").unwrap_or(&s).trim_end_matches('/');
+        if cfg!(target_os = "windows") {
+            s.to_ascii_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    norm(a) == norm(b)
+}
+
 /// Ensures `active_norm` is always within the first `max_visible` inline tabs.
 /// When it is already visible, keeps tab positions stable; when it is at index >= `max_visible`,
 /// moves it into the last visible slot (replacing the oldest visible tab in the inline strip).
@@ -29429,5 +29680,117 @@ mod pr_markdown_tests {
         // 4th tab replaces the last visible slot so it shows immediately in the title bar.
         promote_active_repo_tab(&mut tabs, "f:/d", 3);
         assert_eq!(tabs, vec!["F:\\a", "F:\\b", "F:\\d", "F:\\c"]);
+    }
+
+    #[test]
+    fn no_sync_git_inside_branch_diff_render() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("Modal::BranchDiff { base, head } => {")
+            .expect("BranchDiff arm exists");
+        let end = src[start..]
+            .find("Modal::AiAsk {")
+            .map(|rel| start + rel)
+            .expect("following modal arm exists");
+        let body = &src[start..end];
+        assert!(
+            !body.contains("fetch_commit_subjects_between"),
+            "PERF-01: Modal::BranchDiff must not call fetch_commit_subjects_between during render"
+        );
+        assert!(
+            !body.contains("list_changed_paths_between"),
+            "PERF-01: Modal::BranchDiff must not call list_changed_paths_between during render"
+        );
+    }
+
+    #[test]
+    fn ai_gate_enforces_cloud_consent() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("fn ensure_ai_ready_or_prompt(")
+            .expect("ensure_ai_ready_or_prompt exists");
+        let end = src[start..]
+            .find("fn is_ai_menu_visible(")
+            .map(|rel| start + rel)
+            .expect("is_ai_menu_visible exists");
+        let body = &src[start..end];
+        assert!(
+            body.contains("needs_cloud_consent()"),
+            "AI-04: ensure_ai_ready_or_prompt must enforce needs_cloud_consent()"
+        );
+    }
+
+    #[test]
+    fn perf_03_window_resize_debounces_config_save() {
+        let src = include_str!("app.rs");
+        let idx = src
+            .find("self.config.window_width = vw.round();")
+            .expect("window resize handler exists");
+        let slice = &src[idx..idx + 350];
+        assert!(
+            !slice.contains("self.config.save();"),
+            "PERF-03: render() must not call self.config.save() synchronously on resize/move"
+        );
+        assert!(slice.contains("config_dirty_since"));
+    }
+
+    #[test]
+    fn race_01_write_actions_serialize_with_lock_and_counter() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("fn run_write_action_optimistic(")
+            .expect("run_write_action_optimistic exists");
+        let body = &src[start..start + 950];
+        assert!(body.contains("in_flight_writes += 1"));
+        assert!(body.contains("self.write_lock.clone()"));
+        assert!(body.contains("lock.lock()"));
+    }
+
+    #[test]
+    fn race_02_snapshot_rejects_stale_repo_path() {
+        assert!(same_repo_path(
+            std::path::Path::new(r"F:\Repos\App"),
+            std::path::Path::new(r"\\?\f:/repos/app/")
+        ));
+        assert!(!same_repo_path(
+            std::path::Path::new(r"F:\Repos\AppA"),
+            std::path::Path::new(r"F:\Repos\AppB")
+        ));
+        let src = include_str!("app.rs");
+        let start = src
+            .find("WorkerEvent::Snapshot(path, res, ms) => {")
+            .expect("Snapshot handler exists");
+        assert!(src[start..start + 450].contains("same_repo_path(cur, &path)"));
+    }
+
+    #[test]
+    fn data_03_bulk_destructive_actions_require_confirm_modal() {
+        let src = include_str!("app.rs");
+        for id in ["st_sel_drp", "tg_sel_del", "cp_upd_tgt"] {
+            let pos = src.find(&format!("\"{id}\"")).expect(id);
+            let slice = &src[pos..pos + 900];
+            assert!(
+                slice.contains("ConfirmBulkAction"),
+                "DATA-03: {id} must open Modal::ConfirmBulkAction before mutating"
+            );
+        }
+    }
+
+    #[test]
+    fn perf_02_render_removes_sync_file_read_and_lock_checks() {
+        let src = include_str!("app.rs");
+        let needle_cp = concat!("git_ops::", "has_cherry_pick_in_progress(");
+        let needle_lock = concat!("let lock_age = self.repo_path.as_ref().and_then(|r| ", "git_ops::detect_index_lock(r))");
+        let needle_read = concat!("let txt = std::fs::", "read_to_string(repo.join(&sel.path))");
+        assert!(!src.contains(needle_cp));
+        assert!(!src.contains(needle_lock));
+        assert!(!src.contains(needle_read));
+    }
+
+    #[test]
+    fn perf_04_pr_comments_indexed_and_wrapped_diff_capped() {
+        let src = include_str!("app.rs");
+        assert!(src.contains("let mut cmts_by_line: HashMap<u32, Vec<_>> = HashMap::new();"));
+        assert!(src.contains("self.diff_rows.iter().take(2500).cloned().collect()"));
     }
 }

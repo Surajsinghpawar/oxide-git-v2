@@ -116,9 +116,12 @@ fn push_span(out: &mut Vec<HighlightSpan>, start: usize, end: usize, kind: Token
     out.push(HighlightSpan { start, end, kind });
 }
 
+/// Maximum line length (bytes) tokenized for syntax highlighting (`PERF-12`).
+const MAX_TOKENIZE_LINE_BYTES: usize = 4_096;
+
 /// Fast single-pass line tokenizer returning non-overlapping UTF-8 byte spans.
 pub fn tokenize_line(line: &str, lang: Lang) -> Vec<HighlightSpan> {
-    if lang == Lang::Plain || line.is_empty() {
+    if lang == Lang::Plain || line.is_empty() || line.len() > MAX_TOKENIZE_LINE_BYTES {
         return vec![HighlightSpan { start: 0, end: line.len(), kind: TokenKind::Plain }];
     }
     let bytes = line.as_bytes();

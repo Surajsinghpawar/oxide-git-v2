@@ -1,9 +1,52 @@
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+const MAX_PENDING_PATHS: usize = 256;
+
+/// Normalizes a filesystem path emitted by `notify` to a repo-relative slash path,
+/// stripping Windows extended-length `\\?\` prefixes and comparing case-insensitively on Windows.
+pub fn normalize_watch_rel_path(repo_path: &Path, event_path: &Path) -> Option<String> {
+    let strip_verbatim = |p: &Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        s.strip_prefix("//?/").unwrap_or(&s).to_string()
+    };
+    let rp = strip_verbatim(repo_path);
+    let ep = strip_verbatim(event_path);
+    let rp_clean = rp.trim_end_matches('/');
+    let rel = if cfg!(target_os = "windows") {
+        if ep.len() > rp_clean.len()
+            && ep[..rp_clean.len()].eq_ignore_ascii_case(rp_clean)
+            && ep.as_bytes().get(rp_clean.len()) == Some(&b'/')
+        {
+            &ep[rp_clean.len() + 1..]
+        } else {
+            return None;
+        }
+    } else if let Some(rest) = ep.strip_prefix(rp_clean).and_then(|r| r.strip_prefix('/')) {
+        rest
+    } else {
+        return None;
+    };
+    if rel.is_empty() {
+        None
+    } else {
+        Some(rel.to_string())
+    }
+}
+
+fn is_ignored_watch_path(rel: &str) -> bool {
+    let low = rel.to_ascii_lowercase();
+    low.starts_with("target/")
+        || low.contains("/target/")
+        || low.starts_with("node_modules/")
+        || low.contains("/node_modules/")
+        || low.starts_with(".angular/")
+        || low.contains("/.angular/")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchUpdate {
@@ -34,10 +77,12 @@ pub fn start_repo_watcher(
 
     thread::spawn(move || {
         let debounce = Duration::from_millis(debounce_ms);
+        let max_wait = Duration::from_millis(1000.max(debounce_ms * 4));
         let mut pending: HashSet<String> = HashSet::new();
         let mut structural = false;
         let mut refs_changed = false;
         let mut cross_tab = false;
+        let mut first_event: Option<Instant> = None;
         let mut last_event: Option<Instant> = None;
 
         loop {
@@ -49,55 +94,71 @@ pub fn start_repo_watcher(
             match fs_rx.recv_timeout(wait) {
                 Ok(Ok(ev)) => {
                     for p in ev.paths {
-                        let Ok(rel) = p.strip_prefix(&repo_path) else {
+                        let Some(s) = normalize_watch_rel_path(&repo_path, &p) else {
                             continue;
                         };
-                        let s = rel.to_string_lossy().replace('\\', "/");
-                        if s.is_empty() {
-                            continue;
-                        }
-                        if s.starts_with(".git/") || s == ".git" {
+                        let low = s.to_ascii_lowercase();
+                        if low.starts_with(".git/") || low == ".git" {
                             // Ignore transient lock files, react to HEAD/index/refs/op markers.
-                            if s.ends_with(".lock") || s.contains(".git/objects/") {
+                            if low.ends_with(".lock") || low.contains(".git/objects/") {
                                 continue;
                             }
-                            if s == ".git/oxide_refresh.ping" {
+                            if low == ".git/oxide_refresh.ping" {
                                 cross_tab = true;
+                                first_event.get_or_insert_with(Instant::now);
                                 last_event = Some(Instant::now());
                                 continue;
                             }
-                            if s == ".git/HEAD"
-                                || s.starts_with(".git/refs/")
-                                || s == ".git/packed-refs"
-                                || s == ".git/MERGE_HEAD"
-                                || s == ".git/CHERRY_PICK_HEAD"
-                                || s == ".git/REVERT_HEAD"
-                                || s.starts_with(".git/rebase-merge")
-                                || s.starts_with(".git/rebase-apply")
-                                || s == ".git/config"
+                            if low == ".git/head"
+                                || low.starts_with(".git/refs/")
+                                || low == ".git/packed-refs"
+                                || low == ".git/merge_head"
+                                || low.starts_with(".git/rebase-merge")
+                                || low.starts_with(".git/rebase-apply")
+                                || low == ".git/cherry_pick_head"
+                                || low == ".git/revert_head"
+                                || low == ".git/config"
                             {
                                 refs_changed = true;
+                                first_event.get_or_insert_with(Instant::now);
                                 last_event = Some(Instant::now());
-                            } else if s == ".git/index" {
+                            } else if low == ".git/index" {
                                 structural = true;
+                                first_event.get_or_insert_with(Instant::now);
                                 last_event = Some(Instant::now());
                             }
                             continue;
                         }
-                        if s.starts_with("target/") || s.starts_with("node_modules/") || s.starts_with(".angular/") {
+                        if is_ignored_watch_path(&s) {
                             continue;
                         }
-                        pending.insert(s);
+                        if !structural {
+                            if pending.len() >= MAX_PENDING_PATHS {
+                                pending.clear();
+                                structural = true;
+                            } else {
+                                pending.insert(s);
+                            }
+                        }
+                        first_event.get_or_insert_with(Instant::now);
                         last_event = Some(Instant::now());
                     }
                 }
-                Ok(Err(_)) => {}
+                // Buffer overflow or watcher errors must trigger a full rescan rather than silently dropping edits.
+                Ok(Err(_)) => {
+                    pending.clear();
+                    structural = true;
+                    first_event.get_or_insert_with(Instant::now);
+                    last_event = Some(Instant::now());
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
 
             if let Some(t) = last_event {
-                if t.elapsed() >= debounce {
+                let starved = first_event.is_some_and(|f| f.elapsed() >= max_wait);
+                if t.elapsed() >= debounce || starved {
+                    first_event = None;
                     last_event = None;
                     if cross_tab {
                         cross_tab = false;

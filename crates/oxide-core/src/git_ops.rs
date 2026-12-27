@@ -37,6 +37,8 @@ fn base64_encode(input: &[u8]) -> String {
 fn git_cmd(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo)
+        .args(["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "core.quotepath=false"])
+        .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -134,13 +136,27 @@ pub fn discover_repo_root(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// Resolves the actual gitdir path without spawning `git rev-parse` (~0.02 ms vs ~90 ms).
+/// Supports standard `.git/` directories as well as linked worktree/submodule `.git` files
+/// containing `gitdir: <path>`.
+pub fn resolve_git_dir(repo: &Path) -> PathBuf {
+    let dot_git = repo.join(".git");
+    if dot_git.is_dir() {
+        return dot_git;
+    }
+    if dot_git.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&dot_git) {
+            if let Some(rest) = content.lines().find_map(|l| l.trim().strip_prefix("gitdir:")) {
+                let p = PathBuf::from(rest.trim());
+                return if p.is_absolute() { p } else { repo.join(p) };
+            }
+        }
+    }
+    dot_git
+}
+
 pub fn detect_active_op(repo: &Path) -> ActiveGitOp {
-    let git_dir = run_git(repo, &["rev-parse", "--git-dir"])
-        .map(|s| {
-            let p = PathBuf::from(s.trim());
-            if p.is_absolute() { p } else { repo.join(p) }
-        })
-        .unwrap_or_else(|_| repo.join(".git"));
+    let git_dir = resolve_git_dir(repo);
     if git_dir.join("MERGE_HEAD").exists() {
         ActiveGitOp::Merge
     } else if git_dir.join("rebase-merge").exists() || git_dir.join("rebase-apply").exists() {
@@ -357,7 +373,7 @@ pub fn fetch_status_incremental_gix(
     let cache_mutex = INCR_CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache_mutex.lock().unwrap_or_else(|e| e.into_inner());
 
-    let idx_path = repo.join(".git").join("index");
+    let idx_path = resolve_git_dir(repo).join("index");
     let (cur_mtime, cur_len) = stat_file_sig(&idx_path);
     let need_reload = match guard.as_ref() {
         Some(c) => {
@@ -450,16 +466,18 @@ pub fn fetch_status_incremental_gix(
                 });
             }
             (Some(e), Ok(meta)) => {
-                let wt_len = meta.len() as u32;
+                let wt_len = meta.len();
                 let wt_mtime = meta
                     .modified()
                     .ok()
                     .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs() as u32);
+                    .map(|d| (d.as_secs() as u32, d.subsec_nanos()));
+                let size_matches = wt_len < u32::MAX as u64 && wt_len as u32 == e.stat.size;
                 let stat_matches =
-                    wt_len == e.stat.size && wt_mtime == Some(e.stat.mtime.secs);
+                    size_matches
+                    && wt_mtime == Some((e.stat.mtime.secs, e.stat.mtime.nsecs));
                 if !stat_matches {
-                    let same_content = if wt_len != e.stat.size {
+                    let same_content = if !size_matches {
                         false
                     } else if let Ok(bytes) = std::fs::read(&full) {
                         gix::objs::compute_hash(hash_kind, gix::objs::Kind::Blob, &bytes)
@@ -944,7 +962,7 @@ pub fn fetch_commit_detail(repo: &Path, hash: &str) -> Result<CommitDetail, Stri
 
 pub fn fetch_commit_file_diff(repo: &Path, hash: &str, path: &str) -> Result<FileDiff, String> {
     let t0 = Instant::now();
-    let raw = run_git(repo, &["show", "--format=", "-M", "-m", "--first-parent", "--no-color", "-U3", hash, "--", path])?;
+    let raw = run_git(repo, &["show", "--format=", "-M", "-m", "--first-parent", "--no-color", "--no-ext-diff", "--no-textconv", "-U3", hash, "--", path])?;
     Ok(parse_unified_diff(path, &raw, "git-cli", t0.elapsed().as_secs_f64() * 1000.0))
 }
 
@@ -957,13 +975,14 @@ pub fn fetch_commit_file_diff(repo: &Path, hash: &str, path: &str) -> Result<Fil
 fn oid_to_hex_string(id: &gix::ObjectId) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let bytes = id.as_bytes();
-    let mut out = vec![0u8; bytes.len() * 2];
+    let mut buf = [0u8; 64]; // Supports SHA-1 (40) and SHA-256 (64) without intermediate Vec alloc.
     for (i, &b) in bytes.iter().enumerate() {
-        out[i * 2] = HEX[(b >> 4) as usize];
-        out[i * 2 + 1] = HEX[(b & 0x0f) as usize];
+        buf[i * 2] = HEX[(b >> 4) as usize];
+        buf[i * 2 + 1] = HEX[(b & 0x0f) as usize];
     }
+    let hex_len = bytes.len() * 2;
     // SAFETY: HEX only contains ASCII lowercase hex digits.
-    unsafe { String::from_utf8_unchecked(out) }
+    unsafe { std::str::from_utf8_unchecked(&buf[..hex_len]) }.to_string()
 }
 
 /// Collects all local/remote branches, tags, and HEAD keyed by `gix::ObjectId` in-process
@@ -1024,7 +1043,8 @@ pub fn stream_log_gix_opts(
     cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<usize, String> {
     use std::sync::atomic::Ordering;
-    let r = gix::open(repo).map_err(|e| e.to_string())?;
+    let mut r = gix::open(repo).map_err(|e| e.to_string())?;
+    r.object_cache_size_if_unset(4 * 1024 * 1024);
     let ref_map = fetch_ref_badge_map_gix(&r);
     let mut tips: Vec<gix::ObjectId> = Vec::new();
     if let Ok(id) = r.head_id() {
@@ -1069,7 +1089,15 @@ pub fn stream_log_gix_opts(
         let hex = oid_to_hex_string(&info.id);
         let short_hash = hex[..7.min(hex.len())].to_string();
         let ts = author.time().map(|t| t.seconds).unwrap_or(0);
-        let parents: Vec<String> = info.parent_ids.iter().map(oid_to_hex_string).collect();
+        let parents: Vec<String> = if info.parent_ids.is_empty() {
+            Vec::new()
+        } else {
+            let mut ps = Vec::with_capacity(info.parent_ids.len());
+            for pid in &info.parent_ids {
+                ps.push(oid_to_hex_string(pid));
+            }
+            ps
+        };
         let parent_count = parents.len() as u8;
         let (refs, refs_list) = if let Some(list) = ref_map.get(&info.id) {
             let joined = if list.len() == 1 {
@@ -1108,29 +1136,52 @@ pub fn stream_log_gix_opts(
     Ok(total)
 }
 
+/// Rejects empty values, leading `-` flags (argument injection), and control characters.
+pub fn validate_git_arg_not_flag<'a>(label: &str, value: &'a str) -> Result<&'a str, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{label} cannot be empty."));
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("Refusing {label} starting with '-': {trimmed}"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("Refusing {label} containing control characters."));
+    }
+    Ok(trimmed)
+}
+
 pub fn checkout_commit(repo: &Path, hash: &str) -> Result<(), String> {
-    run_git(repo, &["checkout", hash]).map(|_| ())
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
+    run_git(repo, &["checkout", h]).map(|_| ())
 }
 
 pub fn create_branch_at(repo: &Path, branch: &str, commit: &str) -> Result<(), String> {
-    run_git(repo, &["checkout", "-b", branch.trim(), commit]).map(|_| ())
+    let b = validate_git_arg_not_flag("branch name", branch)?;
+    let c = validate_git_arg_not_flag("commit ref", commit)?;
+    run_git(repo, &["checkout", "-b", b, c]).map(|_| ())
 }
 
 pub fn create_tag(repo: &Path, name: &str, target: &str) -> Result<(), String> {
-    run_git(repo, &["tag", name.trim(), target]).map(|_| ())
+    let n = validate_git_arg_not_flag("tag name", name)?;
+    let t = validate_git_arg_not_flag("tag target", target)?;
+    run_git(repo, &["tag", n, t]).map(|_| ())
 }
 
 pub fn cherry_pick(repo: &Path, hash: &str) -> Result<(), String> {
-    run_git(repo, &["cherry-pick", hash]).map(|_| ())
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
+    run_git(repo, &["cherry-pick", h]).map(|_| ())
 }
 
 pub fn revert_commit(repo: &Path, hash: &str) -> Result<(), String> {
-    run_git(repo, &["revert", "--no-edit", hash]).map(|_| ())
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
+    run_git(repo, &["revert", "--no-edit", h]).map(|_| ())
 }
 
 pub fn reset_to_commit(repo: &Path, hash: &str, hard: bool) -> Result<(), String> {
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
     let mode = if hard { "--hard" } else { "--soft" };
-    run_git(repo, &["reset", mode, hash]).map(|_| ())
+    run_git(repo, &["reset", mode, h]).map(|_| ())
 }
 
 pub fn fetch_blame(repo: &Path, path: &str) -> Result<Vec<BlameLine>, String> {
@@ -1229,51 +1280,107 @@ pub fn editor_at_line_args(editor: &str, file_path: &str, line: u32) -> Vec<Stri
     }
 }
 
+/// Validates an editor path argument before spawning. Rejects control chars unconditionally
+/// and `cmd.exe` metacharacters when invoking a `.cmd`/`.bat` shim on Windows.
+pub fn validate_editor_file_arg(file_path: &Path, is_batch_shim: bool) -> Result<String, String> {
+    let s = file_path.to_string_lossy().into_owned();
+    if s.chars().any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n')) {
+        return Err("Refusing file path containing control characters.".to_string());
+    }
+    if is_batch_shim
+        && s.chars()
+            .any(|c| matches!(c, '&' | '|' | '^' | '%' | '<' | '>' | '"'))
+    {
+        return Err(
+            "Refusing to pass filename with shell metacharacters (& | ^ % < > \") to a .cmd/.bat editor shim."
+                .to_string(),
+        );
+    }
+    Ok(s)
+}
+
+/// Resolves an editor executable without invoking `cmd.exe /C`, preferring native `.exe`
+/// binaries over `.cmd`/`.bat` shims on Windows.
+pub fn resolve_editor_executable(editor: &str) -> (std::path::PathBuf, bool) {
+    let ed = if editor.trim().is_empty() {
+        "code"
+    } else {
+        editor.trim()
+    };
+    let candidate = std::path::PathBuf::from(ed);
+    if candidate.is_absolute() || candidate.components().count() > 1 {
+        let is_bat = candidate
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        return (candidate, is_bat);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let has_ext = candidate.extension().is_some();
+        for dir in std::env::split_paths(&path_var) {
+            if has_ext {
+                let p = dir.join(ed);
+                if p.is_file() {
+                    let is_bat = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+                    return (p, is_bat);
+                }
+            } else {
+                let exe = dir.join(format!("{ed}.exe"));
+                if exe.is_file() {
+                    return (exe, false);
+                }
+            }
+        }
+        if !has_ext {
+            for dir in std::env::split_paths(&path_var) {
+                for ext in ["cmd", "bat"] {
+                    let shim = dir.join(format!("{ed}.{ext}"));
+                    if shim.is_file() {
+                        return (shim, true);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    let is_bat = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    #[cfg(not(target_os = "windows"))]
+    let is_bat = false;
+    (candidate, is_bat)
+}
+
 pub fn open_in_editor_at_line(file_path: &Path, editor: &str, line: u32) -> Result<(), String> {
     let ed = if editor.trim().is_empty() { "code" } else { editor.trim() };
-    let path_s = file_path.to_string_lossy().into_owned();
+    let (exe, is_bat) = resolve_editor_executable(ed);
+    let path_s = validate_editor_file_arg(file_path, is_bat)?;
     let args = editor_at_line_args(ed, &path_s, line);
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args);
     #[cfg(target_os = "windows")]
-    {
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(ed);
-        for a in &args {
-            cmd.arg(a);
-        }
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        return Ok(());
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Command::new(ed)
-            .args(&args)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        Ok(())
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map_err(|e| format!("Failed launching {ed}: {e}"))?;
+    Ok(())
 }
 
 pub fn open_in_editor(file_path: &Path, editor: &str) -> Result<(), String> {
     let ed = if editor.trim().is_empty() { "code" } else { editor.trim() };
+    let (exe, is_bat) = resolve_editor_executable(ed);
+    let path_s = validate_editor_file_arg(file_path, is_bat)?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg(&path_s);
     #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", ed, &file_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        return Ok(());
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Command::new(ed)
-            .arg(file_path)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        Ok(())
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map_err(|e| format!("Failed launching {ed}: {e}"))?;
+    Ok(())
 }
 
 // ============================================================================
@@ -1344,13 +1451,23 @@ pub fn unstage_files_bulk(repo: &Path, paths: &[String]) -> Result<(), String> {
 /// direct removal for untracked files).
 pub fn discard_files_bulk(repo: &Path, entries: &[FileEntry]) -> Result<(), String> {
     let mut tracked_payload = String::new();
+    let mut delete_errors: Vec<String> = Vec::new();
     for e in entries {
         if e.status == FileStatusKind::Untracked {
+            if !crate::ai::is_safe_repo_relative_path(&e.path) {
+                delete_errors.push(format!("{}: refused unsafe path", e.path));
+                continue;
+            }
             let full = repo.join(&e.path);
-            if full.is_dir() {
-                let _ = std::fs::remove_dir_all(&full);
+            let res = if full.is_dir() {
+                std::fs::remove_dir_all(&full)
             } else if full.exists() {
-                let _ = std::fs::remove_file(&full);
+                std::fs::remove_file(&full)
+            } else {
+                Ok(())
+            };
+            if let Err(err) = res {
+                delete_errors.push(format!("{}: {err}", e.path));
             }
         } else {
             tracked_payload.push_str(&e.path);
@@ -1363,6 +1480,13 @@ pub fn discard_files_bulk(repo: &Path, entries: &[FileEntry]) -> Result<(), Stri
             &["checkout", "--pathspec-from-file=-", "--pathspec-file-nul"],
             &tracked_payload,
         )?;
+    }
+    if !delete_errors.is_empty() {
+        return Err(format!(
+            "Failed to remove {} untracked file(s): {}",
+            delete_errors.len(),
+            delete_errors.join("; ")
+        ));
     }
     Ok(())
 }
@@ -1489,6 +1613,14 @@ pub fn remove_files_from_commit(
             return Err(format!("Refusing unsafe file path: {p}"));
         }
     }
+    // Refuse while merge/rebase/cherry-pick/revert is in progress.
+    let op = detect_active_op(repo);
+    if op != ActiveGitOp::None {
+        return Err(format!(
+            "Finish or abort the active {:?} operation before removing files from a commit.",
+            op
+        ));
+    }
     // Never silently mix unrelated staged changes into a commit amendment or PR-safe removal commit.
     let pre_staged = run_git(repo, &["diff", "--cached", "--name-only"])?;
     if !pre_staged.trim().is_empty() {
@@ -1496,6 +1628,20 @@ pub fn remove_files_from_commit(
             "You have staged changes in the index. Commit or unstage them first before removing files from a commit."
                 .to_string(),
         );
+    }
+    // Never silently overwrite unstaged edits when deleting/reverting target files from the working tree.
+    if !keep_in_worktree {
+        let mut diff_args = vec!["diff", "--name-only", "--"];
+        for p in paths {
+            diff_args.push(p.as_str());
+        }
+        let dirty = run_git(repo, &diff_args)?;
+        if !dirty.trim().is_empty() {
+            return Err(format!(
+                "Target file(s) have unstaged local edits: {}. Commit, stash, or discard them first (or choose 'Keep files in working tree').",
+                dirty.lines().collect::<Vec<_>>().join(", ")
+            ));
+        }
     }
 
     let head = run_git(repo, &["rev-parse", "HEAD"])?.trim().to_string();
@@ -1509,62 +1655,58 @@ pub fn remove_files_from_commit(
     let parent_ref = format!("{target}^");
     let has_parent = run_git(repo, &["cat-file", "-e", &format!("{parent_ref}^{{commit}}")]).is_ok();
 
-    let mut touched_paths: Vec<&str> = Vec::with_capacity(paths.len());
-    let rollback_index = |repo: &Path, touched: &[&str]| {
+    let mut touched_paths: Vec<(&str, bool)> = Vec::with_capacity(paths.len());
+    let rollback_index = |repo: &Path, touched: &[(&str, bool)]| {
         if !touched.is_empty() {
             let mut args = vec!["reset", "-q", "HEAD", "--"];
-            args.extend_from_slice(touched);
+            for (p, _) in touched {
+                args.push(*p);
+            }
             let _ = run_git(repo, &args);
         }
     };
 
+    // Phase 1: mutate ONLY the index so any error or empty-commit refusal never destroys working-tree files.
     for path in paths {
         let existed_in_parent = has_parent
             && run_git(repo, &["cat-file", "-e", &format!("{parent_ref}:{path}")]).is_ok();
         let step_res = if existed_in_parent {
-            if keep_in_worktree {
-                run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])
-            } else {
-                run_git(
-                    repo,
-                    &["restore", &format!("--source={parent_ref}"), "--staged", "--worktree", "--", path],
-                )
-            }
-        } else if keep_in_worktree {
-            run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])
+            run_git(repo, &["restore", &format!("--source={parent_ref}"), "--staged", "--", path])
         } else {
-            run_git(repo, &["rm", "-f", "--ignore-unmatch", "--", path])
+            run_git(repo, &["rm", "--cached", "--ignore-unmatch", "--", path])
         };
         if let Err(e) = step_res {
             rollback_index(repo, &touched_paths);
             return Err(e);
         }
-        touched_paths.push(path.as_str());
+        touched_paths.push((path.as_str(), existed_in_parent));
     }
 
     let n = paths.len();
     let word = if n == 1 { "file" } else { "files" };
     let short: String = target.chars().take(7).collect();
-    if amend_head {
-        // Ensure amending won't create an empty commit when every file from HEAD was removed.
-        if has_parent {
-            let remaining = run_git(repo, &["diff", "--cached", "--name-only", &parent_ref])?;
-            if remaining.trim().is_empty() {
-                rollback_index(repo, &touched_paths);
-                return Err(
-                    "Removing all changes from HEAD would leave an empty commit. Undo the commit instead, or keep at least one file."
-                        .to_string(),
-                );
-            }
+    let result_msg = if amend_head {
+        // Ensure amending won't create an empty commit (both normal and root commits).
+        let remaining = if has_parent {
+            run_git(repo, &["diff", "--cached", "--name-only", &parent_ref])?
+        } else {
+            run_git(repo, &["ls-files", "--cached"])?
+        };
+        if remaining.trim().is_empty() {
+            rollback_index(repo, &touched_paths);
+            return Err(
+                "Removing all changes from HEAD would leave an empty commit. Undo the commit instead, or keep at least one file."
+                    .to_string(),
+            );
         }
         if let Err(e) = run_git(repo, &["commit", "--amend", "--no-edit"]) {
             rollback_index(repo, &touched_paths);
             return Err(e);
         }
-        Ok(format!(
+        format!(
             "Amended HEAD — removed {n} {word}{}",
             if keep_in_worktree { " (kept in working tree)" } else { "" }
-        ))
+        )
     } else {
         let diff_check = run_git(repo, &["diff", "--cached", "--name-only"])?;
         if diff_check.trim().is_empty() {
@@ -1580,11 +1722,26 @@ pub fn remove_files_from_commit(
             rollback_index(repo, &touched_paths);
             return Err(e);
         }
-        Ok(format!(
+        format!(
             "Created commit removing {n} {word} from {short}{}",
             if keep_in_worktree { " (kept in working tree)" } else { "" }
-        ))
+        )
+    };
+
+    // Phase 2: only AFTER the commit succeeds, sync the working tree when keep_in_worktree == false.
+    if !keep_in_worktree {
+        for (path, existed_in_parent) in &touched_paths {
+            if *existed_in_parent {
+                let _ = run_git(repo, &["restore", &format!("--source={parent_ref}"), "--worktree", "--", path]);
+            } else {
+                let full = repo.join(path);
+                if full.is_file() {
+                    let _ = std::fs::remove_file(&full);
+                }
+            }
+        }
     }
+    Ok(result_msg)
 }
 
 /// Pickaxe history search (`git log -S <needle>`): returns full commit SHAs where `needle`
@@ -1803,10 +1960,16 @@ pub fn export_commit_html_diff(
     date: &str,
 ) -> Result<PathBuf, String> {
     let patch = run_git(repo, &["show", "--patch", "--format=", hash])?;
-    let short: String = hash.chars().take(7).collect();
+    let raw_short: String = hash.chars().take(7).collect();
+    let short_safe: String = raw_short
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let short_file = if short_safe.is_empty() { "commit" } else { short_safe.as_str() };
+    let short = html_escape(&raw_short);
     let dir = std::env::temp_dir().join("oxide-git-html-diffs");
     std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create export folder: {e}"))?;
-    let out_path = dir.join(format!("oxide-diff-{short}.html"));
+    let out_path = dir.join(format!("oxide-diff-{short_file}.html"));
 
     struct FileSec {
         path: String,
@@ -1972,7 +2135,7 @@ pub struct BisectStatus {
 }
 
 pub fn fetch_bisect_status(repo: &Path) -> BisectStatus {
-    let git_dir = repo.join(".git");
+    let git_dir = resolve_git_dir(repo);
     let log_path = git_dir.join("BISECT_LOG");
     let active = log_path.exists();
     if !active {
@@ -2110,7 +2273,7 @@ pub fn fetch_repo_git_dir_size_mb(repo: &Path) -> f64 {
         }
         total
     }
-    dir_bytes(&repo.join(".git"), 0) as f64 / (1024.0 * 1024.0)
+    dir_bytes(&resolve_git_dir(repo), 0) as f64 / (1024.0 * 1024.0)
 }
 
 pub fn stash_push_path(repo: &Path, rel_path: &str, message: &str) -> Result<String, String> {
@@ -2545,7 +2708,7 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
 
 /// Detects whether `.git/index.lock` exists and returns `(path, age_secs)`.
 pub fn detect_index_lock(repo: &Path) -> Option<(PathBuf, u64)> {
-    let lock = repo.join(".git").join("index.lock");
+    let lock = resolve_git_dir(repo).join("index.lock");
     let meta = std::fs::metadata(&lock).ok()?;
     let age_secs = meta
         .modified()
@@ -2558,7 +2721,7 @@ pub fn detect_index_lock(repo: &Path) -> Option<(PathBuf, u64)> {
 
 /// Removes a stale `.git/index.lock` file after explicit user confirmation.
 pub fn remove_index_lock(repo: &Path) -> Result<(), String> {
-    let lock = repo.join(".git").join("index.lock");
+    let lock = resolve_git_dir(repo).join("index.lock");
     if !lock.exists() {
         return Ok(());
     }
@@ -2748,9 +2911,15 @@ pub fn delete_branches_safe(repo: &Path, branches: &[String]) -> (Vec<String>, V
 
 /// Detects dominant line ending style of a working-tree text file (`"CRLF"`, `"LF"`, or `"Mixed"`).
 pub fn detect_line_endings(repo: &Path, rel_path: &str) -> Option<&'static str> {
+    use std::io::Read;
     let full = repo.join(rel_path);
-    let data = std::fs::read(&full).ok()?;
-    let sample = &data[..data.len().min(65_536)];
+    let mut data = Vec::new();
+    std::fs::File::open(&full)
+        .ok()?
+        .take(65_536)
+        .read_to_end(&mut data)
+        .ok()?;
+    let sample = &data[..];
     if sample.contains(&0) {
         return None;
     }
@@ -3337,7 +3506,10 @@ pub fn load_cherry_pick_compare_fast(
     let (src_res, tgt_res) = std::thread::scope(|s| {
         let h1 = s.spawn(|| load_branch_commits_gix(repo, source_branch, lim, now_secs));
         let h2 = s.spawn(|| load_branch_commits_gix(repo, target_branch, lim, now_secs));
-        (h1.join().unwrap(), h2.join().unwrap())
+        (
+            h1.join().unwrap_or_else(|_| Err("Source branch walk panicked".to_string())),
+            h2.join().unwrap_or_else(|_| Err("Target branch walk panicked".to_string())),
+        )
     });
     let mut source_commits = src_res?;
     let target_commits = tgt_res?;
@@ -3421,7 +3593,10 @@ pub fn load_cherry_pick_compare(
     let (fast_res, meta) = std::thread::scope(|s| {
         let h_fast = s.spawn(|| load_cherry_pick_compare_fast(repo, source_branch, target_branch, max_commits));
         let h_meta = s.spawn(|| compute_cherry_pick_meta(repo, source_branch, target_branch, max_commits));
-        (h_fast.join().unwrap(), h_meta.join().unwrap())
+        (
+            h_fast.join().unwrap_or_else(|_| Err("Fast compare worker panicked".to_string())),
+            h_meta.join().unwrap_or_else(|_| (0, 0, std::collections::HashSet::new())),
+        )
     });
     let mut data = fast_res?;
     data.ahead = meta.0;
@@ -3443,7 +3618,7 @@ pub fn load_cherry_pick_compare(
 /// - If `target_branch` IS the current branch, requires a clean working tree.
 /// Returns `(applied_new_shas, original_target_sha)`.
 pub fn has_cherry_pick_in_progress(repo: &Path) -> bool {
-    repo.join(".git").join("CHERRY_PICK_HEAD").exists()
+    resolve_git_dir(repo).join("CHERRY_PICK_HEAD").exists()
 }
 
 pub fn cherry_pick_continue(repo: &Path) -> Result<String, String> {
@@ -3662,7 +3837,12 @@ pub fn cherry_pick_to_target_opts(
     for (idx, sha) in commit_hashes_oldest_first.iter().enumerate() {
         let mut args: Vec<&str> = Vec::new();
         if no_verify {
-            args.extend(["-c", "core.hooksPath=__oxide_no_hooks__"]);
+            let null_hooks = if cfg!(target_os = "windows") {
+                "core.hooksPath=NUL"
+            } else {
+                "core.hooksPath=/dev/null"
+            };
+            args.extend(["-c", null_hooks]);
         }
         args.push("cherry-pick");
         if add_x {
@@ -3701,10 +3881,18 @@ pub fn cherry_pick_to_target_opts(
     }
 
     if let Some(wt) = tmp_wt {
+        let wt_s = wt.to_string_lossy().into_owned();
         if err_out.is_none() {
-            let wt_s = wt.to_string_lossy().into_owned();
             let _ = run_git(repo, &["worktree", "remove", "--force", &wt_s]);
             let _ = std::fs::remove_dir_all(&wt);
+        } else {
+            // DATA-05: abort the failed cherry-pick and clean up temp worktree so %TEMP% never leaks orphans.
+            let _ = run_git(&wt, &["cherry-pick", "--abort"]);
+            let _ = run_git(repo, &["worktree", "remove", "--force", &wt_s]);
+            let _ = std::fs::remove_dir_all(&wt);
+            if let Some(ref mut msg) = err_out {
+                msg.push_str(&format!(" (temp worktree cleaned up: {wt_s})"));
+            }
         }
     }
 
@@ -3797,9 +3985,23 @@ pub fn run_interactive_rebase(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let todo_path = std::env::temp_dir().join(format!("oxide-rebase-todo-{stamp}.txt"));
+    let todo_path = std::env::temp_dir().join(format!(
+        "oxide-rebase-todo-{}-{stamp}.txt",
+        std::process::id()
+    ));
     std::fs::write(&todo_path, &todo).map_err(|e| format!("Failed writing rebase todo: {e}"))?;
-    let todo_posix = todo_path.to_string_lossy().replace('\\', "/");
+    struct TodoGuard(PathBuf);
+    impl Drop for TodoGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _todo_guard = TodoGuard(todo_path.clone());
+    // SEC-12: escape single quotes for POSIX sh so usernames like O'Brien cannot break out.
+    let todo_posix = todo_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace('\'', "'\\''");
     let seq_editor = format!("cp -f '{todo_posix}'");
 
     let mut cmd = Command::new("git");
@@ -3810,9 +4012,7 @@ pub fn run_interactive_rebase(
         .env("GIT_EDITOR", "true");
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let out = cmd.output().map_err(|e| format!("Failed launching git rebase: {e}"));
-    let _ = std::fs::remove_file(&todo_path);
-    let out = out?;
+    let out = cmd.output().map_err(|e| format!("Failed launching git rebase: {e}"))?;
     if out.status.success() {
         Ok("Interactive rebase completed.".to_string())
     } else {
@@ -3879,14 +4079,16 @@ pub fn create_branch(repo: &Path, name: &str) -> Result<(), String> {
 }
 
 pub fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<(), String> {
-    run_git(repo, &["branch", if force { "-D" } else { "-d" }, name]).map(|_| ())
+    let n = validate_git_arg_not_flag("branch name", name)?;
+    run_git(repo, &["branch", if force { "-D" } else { "-d" }, "--", n]).map(|_| ())
 }
 
 /// Deletes a remote branch via `git push <remote> --delete <branch>`.
 pub fn delete_remote_branch_git(repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
-    let rem = if remote.trim().is_empty() { "origin" } else { remote.trim() };
-    let br = branch.trim().strip_prefix(&format!("{rem}/")).unwrap_or(branch.trim());
-    run_git(repo, &["push", rem, "--delete", br]).map(|_| ())
+    let rem = if remote.trim().is_empty() { "origin" } else { validate_git_arg_not_flag("remote name", remote)? };
+    let br_raw = branch.trim().strip_prefix(&format!("{rem}/")).unwrap_or(branch.trim());
+    let br = validate_git_arg_not_flag("branch name", br_raw)?;
+    run_git(repo, &["push", rem, "--delete", "--", br]).map(|_| ())
 }
 
 /// Returns true if local branch `refs/heads/<name>` exists.
@@ -3958,7 +4160,9 @@ pub fn sync_fork_from_upstream(repo: &Path, branch: &str) -> Result<String, Stri
 }
 
 pub fn rename_branch(repo: &Path, old_name: &str, new_name: &str) -> Result<(), String> {
-    run_git(repo, &["branch", "-m", old_name.trim(), new_name.trim()]).map(|_| ())
+    let o = validate_git_arg_not_flag("branch name", old_name)?;
+    let n = validate_git_arg_not_flag("new branch name", new_name)?;
+    run_git(repo, &["branch", "-m", "--", o, n]).map(|_| ())
 }
 
 pub fn merge_branch(
@@ -3967,18 +4171,20 @@ pub fn merge_branch(
     no_ff: bool,
     squash: bool,
 ) -> Result<String, String> {
+    let b = validate_git_arg_not_flag("branch name", branch)?;
     let mut args = vec!["merge"];
     if squash {
         args.push("--squash");
     } else if no_ff {
         args.push("--no-ff");
     }
-    args.push(branch.trim());
+    args.push(b);
     run_git(repo, &args)
 }
 
 pub fn rebase_onto(repo: &Path, target: &str) -> Result<String, String> {
-    run_git(repo, &["rebase", target.trim()])
+    let t = validate_git_arg_not_flag("rebase target", target)?;
+    run_git(repo, &["rebase", t])
 }
 
 pub fn stash_single_file(repo: &Path, path: &str, message: &str) -> Result<String, String> {
@@ -4137,20 +4343,71 @@ pub fn restore_file_from_stash(repo: &Path, reference: &str, path: &str) -> Resu
         .map_err(|e| format!("Failed writing restored file '{path}': {e}"))
 }
 
+/// Renames a stash entry atomically without dropping `refs/stash`:
+/// validates `stash@{idx}` and rewrites only its message field (after `\t`) in the
+/// stash reflog via sibling temp file + atomic rename, preserving OID, timestamp, and order.
 pub fn stash_rename(repo: &Path, reference: &str, new_message: &str) -> Result<(), String> {
-    let msg = new_message.trim();
+    let msg: String = new_message
+        .trim()
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\t' | '\0') { ' ' } else { c })
+        .collect();
+    let msg = msg.trim();
     if msg.is_empty() {
         return Err("Stash message cannot be empty.".to_string());
     }
-    let oid = run_git(repo, &["rev-parse", reference])?.trim().to_string();
-    run_git(repo, &["cat-file", "-e", &oid])?;
-    run_git(repo, &["stash", "drop", reference])?;
-    run_git(repo, &["stash", "store", "-m", msg, &oid])?;
+    let idx: usize = reference
+        .trim()
+        .strip_prefix("stash@{")
+        .and_then(|s| s.strip_suffix('}'))
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("Invalid stash reference: {reference}"))?;
+    let expected_oid = run_git(repo, &["rev-parse", reference])?.trim().to_string();
+    run_git(repo, &["cat-file", "-e", &expected_oid])?;
+
+    let rel_log = run_git(repo, &["rev-parse", "--git-path", "logs/refs/stash"])?
+        .trim()
+        .to_string();
+    let log_path = {
+        let p = PathBuf::from(&rel_log);
+        if p.is_absolute() { p } else { repo.join(p) }
+    };
+    let raw = std::fs::read_to_string(&log_path)
+        .map_err(|e| format!("Failed reading stash reflog: {e}"))?;
+    let trailing_nl = raw.ends_with('\n');
+    let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    if idx >= lines.len() {
+        return Err(format!("Stash entry {reference} does not exist."));
+    }
+    let target_line_ix = lines.len() - 1 - idx;
+    let (meta, _old_msg) = lines[target_line_ix]
+        .split_once('\t')
+        .ok_or_else(|| "Malformed stash reflog entry.".to_string())?;
+    let logged_oid = meta.split_whitespace().nth(1).unwrap_or("");
+    if logged_oid != expected_oid {
+        return Err(format!(
+            "Refusing to rename {reference}: reflog OID changed concurrently."
+        ));
+    }
+    lines[target_line_ix] = format!("{meta}\t{msg}");
+    let mut updated = lines.join("\n");
+    if trailing_nl {
+        updated.push('\n');
+    }
+    let tmp_path = log_path.with_extension(format!("stash.oxide-tmp-{}", std::process::id()));
+    std::fs::write(&tmp_path, updated.as_bytes())
+        .map_err(|e| format!("Failed writing temp stash reflog: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp_path, &log_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("Failed replacing stash reflog atomically: {e}"));
+    }
     Ok(())
 }
 
 pub fn stash_branch(repo: &Path, branch_name: &str, reference: &str) -> Result<String, String> {
-    run_git(repo, &["stash", "branch", branch_name.trim(), reference])
+    let b = validate_git_arg_not_flag("branch name", branch_name)?;
+    let r = validate_git_arg_not_flag("stash ref", reference)?;
+    run_git(repo, &["stash", "branch", b, r])
 }
 
 pub fn stash_apply(repo: &Path, reference: &str, pop: bool) -> Result<String, String> {
@@ -4595,21 +4852,49 @@ pub fn fetch_conflict_base_lines(repo: &Path, path: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn detect_line_ending_info(path: &Path) -> (&'static str, bool) {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let eol = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+            let trailing = raw.ends_with('\n');
+            (eol, trailing)
+        }
+        Err(_) => ("\n", true),
+    }
+}
+
 pub fn parse_conflict_file(repo: &Path, path: &str) -> Result<ConflictFile, String> {
     let raw = std::fs::read_to_string(repo.join(path))
         .map_err(|e| format!("Failed reading conflicted file: {e}"))?;
     let mut cf = parse_conflict_text(path, &raw);
-    // If blocks lack inline diff3 base sections, populate a best-effort base slice from Git stage :1:.
+    // If blocks lack inline diff3 base sections, populate a base slice from Git stage :1:
+    // ONLY when we can align it accurately by matching surrounding context lines (PARSE-04).
     if cf.blocks.iter().any(|b| b.base.is_empty() && b.base_label.is_empty()) {
         let base_lines = fetch_conflict_base_lines(repo, path);
-        if !base_lines.is_empty() {
-            for blk in &mut cf.blocks {
-                if blk.base.is_empty() && blk.base_label.is_empty() {
-                    let s = blk.start_line.min(base_lines.len());
-                    let span = blk.ours.lines().count().max(blk.theirs.lines().count()).max(1);
-                    let e = s.saturating_add(span).min(base_lines.len());
-                    if s < e {
-                        blk.base = base_lines[s..e].join("\n");
+        if !base_lines.is_empty() && cf.blocks.len() == 1 {
+            let blk = &mut cf.blocks[0];
+            if blk.base.is_empty() && blk.base_label.is_empty() {
+                let prefix_len = cf.lines[..blk.start_line]
+                    .iter()
+                    .zip(base_lines.iter())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let suffix_slice = if blk.end_line + 1 < cf.lines.len() {
+                    &cf.lines[blk.end_line + 1..]
+                } else {
+                    &[]
+                };
+                let suffix_len = suffix_slice
+                    .iter()
+                    .rev()
+                    .zip(base_lines[prefix_len..].iter().rev())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let base_end = base_lines.len().saturating_sub(suffix_len);
+                if prefix_len <= base_end {
+                    let slice = &base_lines[prefix_len..base_end];
+                    if !slice.is_empty() {
+                        blk.base = slice.join("\n");
                         blk.base_label = "common ancestor (:1:)".to_string();
                     }
                 }
@@ -4628,6 +4913,8 @@ pub fn apply_all_conflict_resolutions(
     if replacements.len() != file.blocks.len() {
         return Err("Every conflict block must have a resolution.".to_string());
     }
+    let full_path = repo.join(&file.path);
+    let (eol, trailing_nl) = detect_line_ending_info(&full_path);
     let mut out = Vec::with_capacity(file.lines.len());
     let mut cursor = 0usize;
     for (blk, rep) in file.blocks.iter().zip(replacements.iter()) {
@@ -4644,7 +4931,11 @@ pub fn apply_all_conflict_resolutions(
     if cursor < file.lines.len() {
         out.extend_from_slice(&file.lines[cursor..]);
     }
-    std::fs::write(repo.join(&file.path), format!("{}\n", out.join("\n")))
+    let mut body = out.join(eol);
+    if trailing_nl && !body.is_empty() {
+        body.push_str(eol);
+    }
+    std::fs::write(&full_path, body)
         .map_err(|e| format!("Failed saving resolved conflicts: {e}"))
 }
 
@@ -4655,6 +4946,8 @@ pub fn apply_conflict_resolution(
     replacement: &str,
 ) -> Result<(), String> {
     let block = file.blocks.get(block_idx).ok_or("Invalid conflict block")?;
+    let full_path = repo.join(&file.path);
+    let (eol, trailing_nl) = detect_line_ending_info(&full_path);
     let mut out = Vec::with_capacity(file.lines.len());
     out.extend_from_slice(&file.lines[..block.start_line]);
     if !replacement.is_empty() {
@@ -4665,7 +4958,11 @@ pub fn apply_conflict_resolution(
     if block.end_line + 1 < file.lines.len() {
         out.extend_from_slice(&file.lines[block.end_line + 1..]);
     }
-    std::fs::write(repo.join(&file.path), format!("{}\n", out.join("\n")))
+    let mut body = out.join(eol);
+    if trailing_nl && !body.is_empty() {
+        body.push_str(eol);
+    }
+    std::fs::write(&full_path, body)
         .map_err(|e| format!("Failed saving resolved conflict: {e}"))
 }
 
@@ -4912,6 +5209,50 @@ pub fn clone_repo_opts_ext(
     clone_repo_opts_full(url, parent_dir, folder_name, shallow_depth, partial_blobless, false, auth_host, auth_token)
 }
 
+/// Validates a Git clone/submodule remote URL or local repo path against argument injection
+/// (leading `-`) and unsafe `ext::` transport helpers.
+pub fn validate_git_remote_url(url: &str) -> Result<String, String> {
+    let u = url.trim();
+    if u.is_empty() {
+        return Err("Repository URL cannot be empty.".to_string());
+    }
+    if u.starts_with('-') {
+        return Err("Refusing repository URL starting with '-'.".to_string());
+    }
+    if u.chars().any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n')) {
+        return Err("Refusing repository URL containing control characters.".to_string());
+    }
+    let low = u.to_ascii_lowercase();
+    if low.starts_with("ext::") {
+        return Err("Refusing unsafe ext:: Git transport URL.".to_string());
+    }
+    if low.starts_with("https://")
+        || low.starts_with("http://")
+        || low.starts_with("ssh://")
+        || low.starts_with("git://")
+        || low.starts_with("file://")
+    {
+        return Ok(u.to_string());
+    }
+    // Allow SCP-style git URLs (e.g. git@github.com:owner/repo.git)
+    if let Some((user_host, path)) = u.split_once(':') {
+        if user_host.contains('@')
+            && !user_host.chars().any(char::is_whitespace)
+            && !path.is_empty()
+        {
+            return Ok(u.to_string());
+        }
+    }
+    // Allow local bare/repo filesystem paths (e.g. C:\repos\origin.git or /tmp/origin.git)
+    let p = Path::new(u);
+    if p.exists() {
+        return Ok(u.to_string());
+    }
+    Err(format!(
+        "Unsupported repository URL scheme: {u}. Use https://, http://, ssh://, git@, file://, or an existing local repository path."
+    ))
+}
+
 pub fn clone_repo_opts_full(
     url: &str,
     parent_dir: &Path,
@@ -4922,8 +5263,9 @@ pub fn clone_repo_opts_full(
     auth_host: Option<&str>,
     auth_token: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let safe_url = validate_git_remote_url(url)?;
     let target = if folder_name.trim().is_empty() {
-        let name = url
+        let name = safe_url
             .trim_end_matches('/')
             .rsplit('/')
             .next()
@@ -4934,7 +5276,7 @@ pub fn clone_repo_opts_full(
         parent_dir.join(folder_name.trim())
     };
     let mut cmd = Command::new("git");
-    cmd.arg("clone");
+    cmd.args(["-c", "protocol.ext.allow=never", "clone"]);
     let depth_s = shallow_depth.map(|d| d.max(1).to_string());
     if let Some(ref ds) = depth_s {
         cmd.args(["--depth", ds]);
@@ -4945,7 +5287,7 @@ pub fn clone_repo_opts_full(
     if sparse {
         cmd.arg("--sparse");
     }
-    cmd.args([url, &target.to_string_lossy()])
+    cmd.args(["--", &safe_url, &target.to_string_lossy()])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdout(Stdio::piped())
@@ -4964,7 +5306,10 @@ pub fn clone_repo_opts_full(
 /// Applies a `.patch` file to the working tree using `git apply --3way`.
 pub fn apply_patch_file(repo: &Path, patch_path: &Path) -> Result<(), String> {
     let ps = patch_path.to_string_lossy().into_owned();
-    run_git(repo, &["apply", "--3way", &ps]).map(|_| ())
+    if ps.chars().any(char::is_control) {
+        return Err("Refusing patch path containing control characters.".to_string());
+    }
+    run_git(repo, &["apply", "--3way", "--", &ps]).map(|_| ())
 }
 
 pub fn init_repo(dir: &Path) -> Result<PathBuf, String> {
@@ -5008,19 +5353,90 @@ pub fn init_repo_with_options(
     Ok(dir.to_path_buf())
 }
 
+/// Validates that `url` is a safe `http://` or `https://` URL with no control or shell characters.
+pub fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty.".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("Refusing URL starting with '-'.".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n' | '<' | '>' | '"' | '^' | '|'))
+    {
+        return Err("Refusing URL containing control or unsafe characters.".to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return Err("Only http:// and https:// URLs may be opened externally.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[cfg(target_os = "windows")]
+fn shell_execute_open(target: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            n_show_cmd: i32,
+        ) -> isize;
+    }
+    const SW_SHOWNORMAL: i32 = 1;
+    let op: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: Null-terminated UTF-16 buffers outlive the synchronous ShellExecuteW call;
+    // ShellExecuteW returns > 32 on success.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if rc > 32 {
+        Ok(())
+    } else {
+        Err(format!("Failed to open target (ShellExecuteW code {rc})."))
+    }
+}
+
+/// Opens a validated `http://` or `https://` URL in the default browser without invoking a shell.
 pub fn open_url(url: &str) -> Result<(), String> {
+    let safe = validate_external_url(url)?;
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| e.to_string())?;
-        return Ok(());
+        return shell_execute_open(&safe);
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = url;
+        let _ = safe;
+        Ok(())
+    }
+}
+
+/// Opens a local file with its default OS handler without invoking `cmd.exe`.
+pub fn open_local_file(path: &Path) -> Result<(), String> {
+    if !path.is_file() {
+        return Err(format!("File does not exist: {}", path.display()));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        return shell_execute_open(&path.to_string_lossy());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
         Ok(())
     }
 }
@@ -5032,27 +5448,48 @@ pub fn open_in_explorer(path: &Path) {
     }
 }
 
-pub fn open_in_terminal(repo: &Path, terminal: &str) -> Result<(), String> {
+/// Builds safe `(program, args, env)` for launching a terminal at `repo` without `cmd.exe`
+/// or string interpolation (immune to quotes, Unicode curly quotes, and shell metacharacters).
+pub fn terminal_launch_spec(repo: &Path, terminal: &str) -> (String, Vec<String>, Vec<(String, String)>) {
     let t = terminal.trim();
+    if t.eq_ignore_ascii_case("wt") {
+        (
+            "wt".to_string(),
+            vec!["-d".to_string(), repo.to_string_lossy().into_owned()],
+            Vec::new(),
+        )
+    } else {
+        (
+            "powershell.exe".to_string(),
+            vec![
+                "-NoExit".to_string(),
+                "-Command".to_string(),
+                "Set-Location -LiteralPath $env:OXIDE_REPO_DIR".to_string(),
+            ],
+            vec![(
+                "OXIDE_REPO_DIR".to_string(),
+                repo.to_string_lossy().into_owned(),
+            )],
+        )
+    }
+}
+
+pub fn open_in_terminal(repo: &Path, terminal: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        if t.eq_ignore_ascii_case("wt") {
-            Command::new("wt")
-                .args(["-d", &repo.to_string_lossy()])
-                .spawn()
-                .map_err(|e| format!("Failed launching Windows Terminal: {e}"))?;
-        } else {
-            Command::new("cmd")
-                .args(["/C", "start", "powershell", "-NoExit", "-Command", &format!("Set-Location '{}'", repo.to_string_lossy())])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| format!("Failed launching terminal: {e}"))?;
+        let (prog, args, envs) = terminal_launch_spec(repo, terminal);
+        let mut cmd = Command::new(&prog);
+        cmd.args(&args).current_dir(repo);
+        for (k, v) in envs {
+            cmd.env(k, v);
         }
+        cmd.spawn()
+            .map_err(|e| format!("Failed launching terminal: {e}"))?;
         return Ok(());
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (repo, t);
+        let _ = (repo, terminal);
         Ok(())
     }
 }
@@ -5076,7 +5513,7 @@ pub fn fetch_submodules(repo: &Path) -> Vec<SubmoduleInfo> {
             continue;
         }
         let state = line.chars().next().unwrap_or(' ');
-        let rest = line[1..].trim();
+        let rest = line.chars().next().map(|c| &line[c.len_utf8()..]).unwrap_or("").trim();
         let mut parts = rest.split_whitespace();
         if let (Some(sha), Some(name)) = (parts.next(), parts.next()) {
             list.push(SubmoduleInfo {
@@ -5146,15 +5583,15 @@ pub fn open_external_mergetool(repo: &Path, rel_path: &str) -> Result<(), String
 }
 
 pub fn submodule_add(repo: &Path, url: &str, path: &str) -> Result<String, String> {
-    let u = url.trim();
+    let u = validate_git_remote_url(url)?;
     let p = path.trim();
-    if u.is_empty() {
-        return Err("Submodule URL cannot be empty.".to_string());
+    if p.starts_with('-') {
+        return Err("Refusing submodule path starting with '-'.".to_string());
     }
     if p.is_empty() {
-        run_git(repo, &["submodule", "add", u])
+        run_git(repo, &["-c", "protocol.ext.allow=never", "submodule", "add", "--", &u])
     } else {
-        run_git(repo, &["submodule", "add", u, p])
+        run_git(repo, &["-c", "protocol.ext.allow=never", "submodule", "add", "--", &u, p])
     }
 }
 
@@ -5343,24 +5780,27 @@ pub fn fetch_single_commit_diff_preview(repo: &Path, sha: &str) -> Result<String
     Ok(lines.join("\n"))
 }
 
+/// Constant PowerShell script for native Windows toast notifications.
+/// Text is read from `$env:OXIDE_TOAST_TITLE` and `$env:OXIDE_TOAST_BODY` (never interpolated).
+pub const WINDOWS_TOAST_PS_SCRIPT: &str = "\
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+    $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+    $n = $x.GetElementsByTagName('text'); \
+    $n.Item(0).AppendChild($x.CreateTextNode($env:OXIDE_TOAST_TITLE)) > $null; \
+    $n.Item(1).AppendChild($x.CreateTextNode($env:OXIDE_TOAST_BODY)) > $null; \
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('OxideGit').Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+
 /// Fires a best-effort native Windows toast notification (non-blocking, no extra dependencies).
 pub fn send_windows_toast(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     {
-        let esc = |s: &str| s.replace('\'', "''").replace(['<', '>', '&', '"'], " ");
-        let t = esc(title);
-        let b = esc(body);
-        let ps = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
-             $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
-             $n = $x.GetElementsByTagName('text'); \
-             $n.Item(0).AppendChild($x.CreateTextNode('{t}')) > $null; \
-             $n.Item(1).AppendChild($x.CreateTextNode('{b}')) > $null; \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('OxideGit').Show([Windows.UI.Notifications.ToastNotification]::new($x))"
-        );
+        let t = title.replace(['\0', '\r', '\n'], " ");
+        let b = body.replace(['\0', '\r', '\n'], " ");
         std::thread::spawn(move || {
             let _ = Command::new("powershell.exe")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS_TOAST_PS_SCRIPT])
+                .env("OXIDE_TOAST_TITLE", t)
+                .env("OXIDE_TOAST_BODY", b)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         });
@@ -5376,9 +5816,9 @@ pub fn delete_tags_batch(repo: &Path, tags: &[String]) -> Result<usize, String> 
     if tags.is_empty() {
         return Ok(0);
     }
-    let mut args = vec!["tag", "-d"];
+    let mut args = vec!["tag", "-d", "--"];
     for t in tags {
-        args.push(t.as_str());
+        args.push(validate_git_arg_not_flag("tag name", t)?);
     }
     run_git(repo, &args)?;
     Ok(tags.len())

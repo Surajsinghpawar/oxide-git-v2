@@ -1,6 +1,6 @@
 use crate::icons::icon;
 use crate::theme::{Palette, FONT_SM, FONT_XS, R_MD, R_SM, SPACE_2, SPACE_3, TRANSPARENT};
-use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, IntoElement};
+use gpui::{div, prelude::*, px, rgb, rgba, AnyElement, HighlightStyle, IntoElement, StyledText};
 use oxide_core::config::DiffHighlightStyle;
 use oxide_core::highlight::{tokenize_line, word_diff_ranges, Lang, TokenKind};
 use oxide_core::models::{DiffLine, DiffLineKind, FileDiff};
@@ -1075,17 +1075,26 @@ pub fn render_wrapped_diff_row(
                             if let Some((ws, we)) = wr.filter(|_| !show_ws && !is_note && truncated == 0) {
                                 let ws = ws.min(visible.len());
                                 let we = we.min(visible.len()).max(ws);
+                                let mut s_idx = ws;
+                                while s_idx > 0 && !visible.is_char_boundary(s_idx) { s_idx -= 1; }
+                                let mut e_idx = we;
+                                while e_idx < visible.len() && !visible.is_char_boundary(e_idx) { e_idx += 1; }
+                                let hl = if s_idx < e_idx {
+                                    vec![(
+                                        s_idx..e_idx,
+                                        HighlightStyle {
+                                            background_color: Some(rgb(word_bg).into()),
+                                            ..Default::default()
+                                        },
+                                    )]
+                                } else {
+                                    Vec::new()
+                                };
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .text_color(rgb(fg))
-                                    .child(format!(
-                                        "{}{}{}",
-                                        &visible[..ws],
-                                        &visible[ws..we],
-                                        &visible[we..]
-                                    ))
-                                    .bg(rgba((word_bg << 8) | 0x35))
+                                    .child(StyledText::new(visible.to_string()).with_highlights(hl))
                                     .into_any_element()
                             } else {
                                 div()

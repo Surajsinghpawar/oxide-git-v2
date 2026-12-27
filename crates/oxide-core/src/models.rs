@@ -418,7 +418,12 @@ pub fn format_local_date(epoch_secs: i64) -> String {
     }
 
     // Windows FILETIME epoch is 1601-01-01 (11,644,473,600 seconds before Unix epoch)
-    let unix_100ns = (epoch_secs.max(0) as u64).saturating_add(11_644_473_600) * 10_000_000;
+    let Some(unix_100ns) = (epoch_secs.max(0) as u64)
+        .checked_add(11_644_473_600)
+        .and_then(|s| s.checked_mul(10_000_000))
+    else {
+        return format_full_date(epoch_secs);
+    };
     let in_ft = FileTime {
         low: (unix_100ns & 0xFFFF_FFFF) as u32,
         high: (unix_100ns >> 32) as u32,

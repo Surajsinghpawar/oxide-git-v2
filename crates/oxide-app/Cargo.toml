@@ -3,6 +3,7 @@ name = "oxide-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+publish = false
 description = "OxideGit native desktop Git client built with GPUI 0.3.0 + oxide-core"
 
 [dependencies]

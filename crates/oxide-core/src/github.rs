@@ -11,7 +11,12 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Canonicalizes a Git/GitHub host: strips scheme, `user@`, path, trailing slash,
 /// and default ports (`:443`, `:80`, `:22`), while preserving custom ports (e.g. `:8443`).
 pub fn normalize_host(raw: &str) -> String {
-    let mut h = raw.trim();
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\r' | '\n' | '\0'))
+        .collect();
+    let mut h = cleaned.as_str();
     for prefix in ["https://", "http://", "ssh://", "git://"] {
         if let Some(rest) = h.strip_prefix(prefix) {
             h = rest;
@@ -218,6 +223,26 @@ fn friendly_network_error(raw: &str) -> String {
     }
 }
 
+/// Percent-encodes a single URL path segment (RFC 3986 unreserved characters kept raw).
+pub fn encode_url_path_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+struct GhTempFileGuard(std::path::PathBuf);
+impl Drop for GhTempFileGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 fn curl_json(
     method: &str,
     url: &str,
@@ -226,8 +251,13 @@ fn curl_json(
 ) -> Result<String, String> {
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let clean_url = url.replace(['\r', '\n'], "").replace('\\', "\\\\").replace('"', "\\\"");
+    let proto_line = if clean_url.to_ascii_lowercase().starts_with("https://") {
+        "proto = \"=https\"\nproto-redir = \"=https\"\n"
+    } else {
+        "proto = \"=http\"\nproto-redir = \"=http\"\n"
+    };
     let mut cfg = format!(
-        "url = \"{clean_url}\"\nrequest = \"{method}\"\nsilent\nshow-error\nlocation\nconnect-timeout = 15\nmax-time = 60\nheader = \"Accept: application/vnd.github+json\"\nheader = \"User-Agent: OxideGit/0.5\"\n"
+        "url = \"{clean_url}\"\n{proto_line}request = \"{method}\"\nsilent\nshow-error\nlocation\nmax-redirs = 5\nconnect-timeout = 15\nmax-time = 60\nheader = \"Accept: application/vnd.github+json\"\nheader = \"User-Agent: OxideGit/0.5\"\n"
     );
     if let Ok(g) = NET_OPTS.read() {
         if !g.0.is_empty() {
@@ -245,19 +275,24 @@ fn curl_json(
             cfg.push_str(&format!("header = \"Authorization: Bearer {clean_tok}\"\n"));
         }
     }
-    let tmp_body = if let Some(body) = json_body {
+    let _tmp_body_guard = if let Some(body) = json_body {
         let p = std::env::temp_dir().join(format!(
-            "oxide-gh-body-{}.json",
+            "oxide-gh-body-{}-{}.json",
+            std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ));
         std::fs::write(&p, body).map_err(|e| e.to_string())?;
-        let ps = p.to_string_lossy().replace('\\', "/");
+        let ps = p
+            .to_string_lossy()
+            .replace('\\', "/")
+            .replace('\'', "")
+            .replace('"', "\\\"");
         cfg.push_str("header = \"Content-Type: application/json\"\n");
         cfg.push_str(&format!("data-binary = \"@{ps}\"\n"));
-        Some(p)
+        Some(GhTempFileGuard(p))
     } else {
         None
     };
@@ -289,9 +324,6 @@ fn curl_json(
             Err(friendly_http_error(code, &msg))
         }
     })();
-    if let Some(p) = tmp_body {
-        let _ = std::fs::remove_file(p);
-    }
     run_res
 }
 
@@ -845,12 +877,17 @@ pub fn set_pr_state(remote: &GitHubRemote, token: &str, pr_number: u64, state: &
 }
 
 pub fn delete_remote_branch(remote: &GitHubRemote, token: &str, branch: &str) -> Result<(), String> {
+    let encoded: String = branch
+        .trim()
+        .split('/')
+        .map(encode_url_path_segment)
+        .collect::<Vec<_>>()
+        .join("/");
     let url = format!(
-        "{}/repos/{}/{}/git/refs/heads/{}",
+        "{}/repos/{}/{}/git/refs/heads/{encoded}",
         remote.api_base(),
-        remote.owner,
-        remote.repo,
-        branch.trim()
+        encode_url_path_segment(&remote.owner),
+        encode_url_path_segment(&remote.repo),
     );
     curl_json("DELETE", &url, Some(token), None).map(|_| ())
 }
@@ -967,27 +1004,68 @@ pub fn reply_to_pr_review_comment(
     curl_json("POST", &url, Some(token), Some(&payload)).map(|_| ())
 }
 
+/// Computes the GraphQL endpoint URL for github.com, `*.ghe.com`, and GHES hosts.
+pub fn graphql_url_for_host(raw_host: &str) -> String {
+    let h = normalize_host(raw_host);
+    if h.is_empty() || h == "github.com" {
+        "https://api.github.com/graphql".to_string()
+    } else if h.ends_with(".ghe.com") {
+        format!("https://api.{h}/graphql")
+    } else {
+        format!("https://{h}/api/graphql")
+    }
+}
+
+/// Builds a parameterized JSON payload for enabling PR auto-merge (no string interpolation).
+pub fn build_enable_auto_merge_payload(node_id: &str, merge_method: MergeMethod) -> String {
+    let m = match merge_method {
+        MergeMethod::Merge => "MERGE",
+        MergeMethod::Squash => "SQUASH",
+        MergeMethod::Rebase => "REBASE",
+    };
+    serde_json::json!({
+        "query": "mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) { pullRequest { number } } }",
+        "variables": { "id": node_id.trim(), "method": m }
+    })
+    .to_string()
+}
+
+/// Builds a parameterized JSON payload for resolving/unresolving a PR review thread.
+pub fn build_resolve_thread_payload(thread_id: &str, resolved: bool) -> String {
+    let query = if resolved {
+        "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"
+    } else {
+        "mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"
+    };
+    serde_json::json!({
+        "query": query,
+        "variables": { "id": thread_id.trim() }
+    })
+    .to_string()
+}
+
+/// Builds a parameterized JSON payload for converting a PR to draft or marking ready.
+pub fn build_set_pr_draft_payload(node_id: &str, to_draft: bool) -> String {
+    let query = if to_draft {
+        "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
+    } else {
+        "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
+    };
+    serde_json::json!({
+        "query": query,
+        "variables": { "id": node_id.trim() }
+    })
+    .to_string()
+}
+
 pub fn enable_pr_auto_merge(
     remote: &GitHubRemote,
     token: &str,
     node_id: &str,
     merge_method: MergeMethod,
 ) -> Result<(), String> {
-    let m = match merge_method {
-        MergeMethod::Merge => "MERGE",
-        MergeMethod::Squash => "SQUASH",
-        MergeMethod::Rebase => "REBASE",
-    };
-    let mutation = format!(
-        "mutation {{ enablePullRequestAutoMerge(input: {{ pullRequestId: \"{}\", mergeMethod: {m} }}) {{ pullRequest {{ number }} }} }}",
-        node_id.trim()
-    );
-    let graphql_url = if remote.host.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com/graphql".to_string()
-    } else {
-        format!("https://{}/api/graphql", remote.host)
-    };
-    let payload = serde_json::json!({ "query": mutation }).to_string();
+    let graphql_url = graphql_url_for_host(&remote.host);
+    let payload = build_enable_auto_merge_payload(node_id, merge_method);
     let resp = curl_json("POST", &graphql_url, Some(token), Some(&payload))?;
     if resp.contains("\"errors\"") {
         return Err(format!("GitHub GraphQL error: {}", resp.chars().take(240).collect::<String>()));
@@ -1001,17 +1079,8 @@ pub fn resolve_pr_review_thread(
     thread_id: &str,
     resolved: bool,
 ) -> Result<(), String> {
-    let op = if resolved { "resolveReviewThread" } else { "unresolveReviewThread" };
-    let mutation = format!(
-        "mutation {{ {op}(input: {{ threadId: \"{}\" }}) {{ thread {{ isResolved }} }} }}",
-        thread_id.trim()
-    );
-    let graphql_url = if remote.host.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com/graphql".to_string()
-    } else {
-        format!("https://{}/api/graphql", remote.host)
-    };
-    let payload = serde_json::json!({ "query": mutation }).to_string();
+    let graphql_url = graphql_url_for_host(&remote.host);
+    let payload = build_resolve_thread_payload(thread_id, resolved);
     let resp = curl_json("POST", &graphql_url, Some(token), Some(&payload))?;
     if resp.contains("\"errors\"") {
         return Err(format!("GitHub GraphQL error: {}", resp.chars().take(240).collect::<String>()));
@@ -1201,23 +1270,8 @@ pub fn set_pr_draft(
     if node_id.trim().is_empty() {
         return Err("PR node_id unavailable — click Refresh and try again.".to_string());
     }
-    let mutation = if to_draft {
-        format!(
-            "mutation {{ convertPullRequestToDraft(input: {{ pullRequestId: \"{}\" }}) {{ pullRequest {{ isDraft }} }} }}",
-            node_id.trim()
-        )
-    } else {
-        format!(
-            "mutation {{ markPullRequestReadyForReview(input: {{ pullRequestId: \"{}\" }}) {{ pullRequest {{ isDraft }} }} }}",
-            node_id.trim()
-        )
-    };
-    let graphql_url = if remote.host.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com/graphql".to_string()
-    } else {
-        format!("https://{}/api/graphql", remote.host)
-    };
-    let payload = serde_json::json!({ "query": mutation }).to_string();
+    let graphql_url = graphql_url_for_host(&remote.host);
+    let payload = build_set_pr_draft_payload(node_id, to_draft);
     let resp = curl_json("POST", &graphql_url, Some(token), Some(&payload))?;
     if resp.contains("\"errors\"") {
         return Err(format!("GitHub GraphQL error: {}", resp.chars().take(240).collect::<String>()));
@@ -1348,7 +1402,13 @@ pub fn add_pr_labels(remote: &GitHubRemote, token: &str, pr_number: u64, labels:
 }
 
 pub fn remove_pr_label(remote: &GitHubRemote, token: &str, pr_number: u64, label: &str) -> Result<(), String> {
-    let url = format!("{}/repos/{}/{}/issues/{pr_number}/labels/{}", remote.api_base(), remote.owner, remote.repo, label.trim());
+    let url = format!(
+        "{}/repos/{}/{}/issues/{pr_number}/labels/{}",
+        remote.api_base(),
+        encode_url_path_segment(&remote.owner),
+        encode_url_path_segment(&remote.repo),
+        encode_url_path_segment(label.trim()),
+    );
     curl_json("DELETE", &url, Some(token), None).map(|_| ())
 }
 
