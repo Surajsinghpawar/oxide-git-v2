@@ -2606,8 +2606,17 @@ impl OxideGitApp {
             changed = true;
             match ev {
                 WorkerEvent::Snapshot(path, res, ms) => {
-                    self.busy = false;
-                    self.busy_label.clear();
+                    // RACE-02: Drop stale snapshots from a previously open repository so fast repo switching
+                    // can never revert self.repo_path back to an older tab.
+                    if let Some(ref cur) = self.repo_path {
+                        if !same_repo_path(cur, &path) {
+                            continue;
+                        }
+                    }
+                    self.busy = self.in_flight_writes > 0;
+                    if !self.busy {
+                        self.busy_label.clear();
+                    }
                     self.initial_loading = false;
                     self.initial_loading_repo = None;
                     match res {
@@ -29385,6 +29394,20 @@ impl Render for OxideGitApp {
     }
 }
 
+/// Compares two repository paths consistently across Windows separator/case/verbatim differences.
+fn same_repo_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let norm = |p: &std::path::Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.strip_prefix("//?/").unwrap_or(&s).trim_end_matches('/');
+        if cfg!(target_os = "windows") {
+            s.to_ascii_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    norm(a) == norm(b)
+}
+
 /// Ensures `active_norm` is always within the first `max_visible` inline tabs.
 /// When it is already visible, keeps tab positions stable; when it is at index >= `max_visible`,
 /// moves it into the last visible slot (replacing the oldest visible tab in the inline strip).
@@ -29576,5 +29599,22 @@ mod pr_markdown_tests {
         assert!(body.contains("in_flight_writes += 1"));
         assert!(body.contains("self.write_lock.clone()"));
         assert!(body.contains("lock.lock()"));
+    }
+
+    #[test]
+    fn race_02_snapshot_rejects_stale_repo_path() {
+        assert!(same_repo_path(
+            std::path::Path::new(r"F:\Repos\App"),
+            std::path::Path::new(r"\\?\f:/repos/app/")
+        ));
+        assert!(!same_repo_path(
+            std::path::Path::new(r"F:\Repos\AppA"),
+            std::path::Path::new(r"F:\Repos\AppB")
+        ));
+        let src = include_str!("app.rs");
+        let start = src
+            .find("WorkerEvent::Snapshot(path, res, ms) => {")
+            .expect("Snapshot handler exists");
+        assert!(src[start..start + 450].contains("same_repo_path(cur, &path)"));
     }
 }
