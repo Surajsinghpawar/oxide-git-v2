@@ -506,6 +506,8 @@ enum WorkerEvent {
     DeviceFlowStarted(Result<(String, String, String, String, String, u64), String>),
     DeviceFlowDone(Result<(String, String, String), String>),
     RepoWarningsLoaded(Vec<String>),
+    ExplorerStatusLoaded(bool),
+    StartupRepoRootDiscovered(PathBuf),
     ImageDiffPairLoaded {
         key: String,
         before_path: Option<PathBuf>,
@@ -1151,6 +1153,9 @@ pub struct OxideGitApp {
     pr_create_title_input: Entity<TextInput>,
     pr_create_body_input: Entity<TextInput>,
     pr_create_base_input: Entity<TextInput>,
+    pr_create_base_search_input: Entity<TextInput>,
+    pr_create_base_selected: String,
+    pr_create_base_picker_open: bool,
     pr_filter_input: Entity<TextInput>,
     pr_comment_input: Entity<TextInput>,
     pr_edit_title_input: Entity<TextInput>,
@@ -1168,7 +1173,11 @@ pub struct OxideGitApp {
     ai_ask_input: Entity<TextInput>,
     settings_ai_status_msg: Option<(bool, String)>,
     ai_busy: bool,
+    ai_started_at: Option<Instant>,
+    ai_last_elapsed_sec: u64,
     ai_cancel: Arc<AtomicBool>,
+    initial_loading: bool,
+    initial_loading_repo: Option<String>,
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
     ai_detected_clis: Vec<String>,
     ai_available_models: Vec<String>,
@@ -1246,14 +1255,14 @@ pub struct OxideGitApp {
 
 impl OxideGitApp {
     pub fn new(
+        config: AppConfig,
         initial_repo: Option<PathBuf>,
         ipc_rx: Option<Arc<std::sync::Mutex<Receiver<PathBuf>>>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let config = AppConfig::load();
         github::set_network_options(&config.http_proxy, &config.ca_bundle_path);
         let palette = Palette::from_config(config.resolve_dark_mode(), config.high_contrast);
-        let explorer_enabled = git_ops::is_explorer_integration_enabled();
+        let explorer_enabled = false;
         let timing = TimingLog::new();
         let (tx, rx) = channel();
         let rx = Arc::new(std::sync::Mutex::new(rx));
@@ -1322,6 +1331,7 @@ impl OxideGitApp {
                 .with_min_height(72.0)
         });
         let pr_create_base_input = cx.new(|cx| TextInput::new(cx, "Base branch (e.g. main)", palette));
+        let pr_create_base_search_input = cx.new(|cx| TextInput::new(cx, "Search branches…", palette));
         let pr_filter_input = cx.new(|cx| TextInput::new(cx, "Filter PRs (#, title, @author)…", palette));
         let pr_comment_input = cx.new(|cx| {
             TextInput::new(cx, "Write a comment on this pull request…", palette)
@@ -1371,6 +1381,21 @@ impl OxideGitApp {
         let workspace_name_input = cx.new(|cx| TextInput::new(cx, "Workspace name (e.g. Work, OSS)", palette));
 
         acc_host_input.update(cx, |i, cx| i.set_value("github.com", cx));
+
+        cx.subscribe(&pr_create_base_search_input, |this, _, ev: &TextInputEvent, cx| match ev {
+            TextInputEvent::Changed(_) => cx.notify(),
+            TextInputEvent::Escape => {
+                let empty = this.pr_create_base_search_input.read(cx).value().trim().is_empty();
+                if empty {
+                    this.pr_create_base_picker_open = false;
+                } else {
+                    this.pr_create_base_search_input.update(cx, |i, cx| i.clear(cx));
+                }
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
 
         cx.subscribe(&settings_search_input, |this, _, ev: &TextInputEvent, cx| match ev {
             TextInputEvent::Changed(_) => cx.notify(),
@@ -1968,6 +1993,9 @@ impl OxideGitApp {
             pr_create_title_input,
             pr_create_body_input,
             pr_create_base_input,
+            pr_create_base_search_input,
+            pr_create_base_selected: "main".to_string(),
+            pr_create_base_picker_open: false,
             pr_filter_input,
             pr_comment_input,
             pr_edit_title_input,
@@ -1985,7 +2013,11 @@ impl OxideGitApp {
             ai_ask_input,
             settings_ai_status_msg: None,
             ai_busy: false,
+            ai_started_at: None,
+            ai_last_elapsed_sec: 0,
             ai_cancel: Arc::new(AtomicBool::new(false)),
+            initial_loading: false,
+            initial_loading_repo: None,
             ai_local_probes: Vec::new(),
             ai_detected_clis: Vec::new(),
             ai_available_models: Vec::new(),
@@ -2059,15 +2091,35 @@ impl OxideGitApp {
         })
         .detach();
 
+        // Defer Windows registry query off the startup UI thread so Frame 1 renders immediately.
+        let exp_tx = app.tx.clone();
+        std::thread::spawn(move || {
+            let enabled = git_ops::is_explorer_integration_enabled();
+            let _ = exp_tx.send(WorkerEvent::ExplorerStatusLoaded(enabled));
+        });
+
         app.refresh_detected_identity();
 
-        if let Some(p) = initial_repo {
-            app.open_repo(p, cx);
-        } else if let Some(last) = app.config.last_repo.clone() {
-            let p = PathBuf::from(last);
-            if p.exists() {
-                app.open_repo(p, cx);
-            }
+        let startup_repo = initial_repo.or_else(|| {
+            app.config
+                .last_repo
+                .clone()
+                .map(PathBuf::from)
+                .filter(|p| p.exists())
+        });
+        if let Some(p) = startup_repo {
+            app.initial_loading = true;
+            app.initial_loading_repo = Some(
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("repository")
+                    .to_string(),
+            );
+            let disc_tx = app.tx.clone();
+            std::thread::spawn(move || {
+                let root = git_ops::discover_repo_root(&p).unwrap_or(p);
+                let _ = disc_tx.send(WorkerEvent::StartupRepoRootDiscovered(root));
+            });
         }
 
         #[cfg(debug_assertions)]
@@ -2515,12 +2567,24 @@ impl OxideGitApp {
             .map(|r| r.try_iter().collect())
             .unwrap_or_default();
 
+        if self.ai_busy {
+            if let Some(started) = self.ai_started_at {
+                let secs = started.elapsed().as_secs();
+                if secs != self.ai_last_elapsed_sec {
+                    self.ai_last_elapsed_sec = secs;
+                    changed = true;
+                }
+            }
+        }
+
         for ev in drained {
             changed = true;
             match ev {
                 WorkerEvent::Snapshot(path, res, ms) => {
                     self.busy = false;
                     self.busy_label.clear();
+                    self.initial_loading = false;
+                    self.initial_loading_repo = None;
                     match res {
                         Ok(snap) => {
                             let prev_sel = self.selected_file.clone();
@@ -2663,6 +2727,12 @@ impl OxideGitApp {
                 }
                 WorkerEvent::RepoWarningsLoaded(ws) => {
                     self.repo_warnings = ws;
+                }
+                WorkerEvent::ExplorerStatusLoaded(enabled) => {
+                    self.explorer_enabled = enabled;
+                }
+                WorkerEvent::StartupRepoRootDiscovered(root) => {
+                    self.open_repo(root, cx);
                 }
                 WorkerEvent::DeviceFlowStarted(res) => match res {
                     Ok((host, client_id, device_code, user_code, verification_uri, interval)) => {
@@ -3483,7 +3553,12 @@ impl OxideGitApp {
                     }
                 }
                 WorkerEvent::AiTextResult { title, subtitle, pr_number, error_actions, is_review, result } => {
+                    let was_cancelled = self.ai_cancel.load(Ordering::Relaxed);
                     self.ai_busy = false;
+                    self.ai_started_at = None;
+                    if was_cancelled {
+                        continue;
+                    }
                     match result {
                         Ok(reply) => {
                             let toks = oxide_core::ai::estimate_tokens(&reply.text);
@@ -3513,7 +3588,7 @@ impl OxideGitApp {
                             });
                         }
                         Err(e) => {
-                            if matches!(self.modal, Some(Modal::AiResult { content: ref c, .. }) if c == "Streaming response…") {
+                            if matches!(self.modal, Some(Modal::AiResult { content: ref c, .. }) if Self::is_ai_loading_placeholder(c)) {
                                 self.modal = None;
                             }
                             self.show_error(e);
@@ -5816,13 +5891,51 @@ impl OxideGitApp {
         );
     }
 
+    fn default_base_branch_name(&self, head_ref: &str) -> String {
+        if let Some(ref db) = self.pr_merge_settings.default_branch {
+            let trimmed = db.trim();
+            if !trimmed.is_empty() && trimmed != head_ref {
+                return trimmed.to_string();
+            }
+        }
+        for preferred in ["main", "master", "develop"] {
+            if preferred != head_ref
+                && self.branches.iter().any(|b| {
+                    let clean = if b.is_remote {
+                        b.name.split_once('/').map(|(_, r)| r).unwrap_or(&b.name)
+                    } else {
+                        b.name.as_str()
+                    };
+                    clean == preferred
+                })
+            {
+                return preferred.to_string();
+            }
+        }
+        self.branches
+            .iter()
+            .map(|b| {
+                if b.is_remote {
+                    b.name.split_once('/').map(|(_, r)| r).unwrap_or(&b.name)
+                } else {
+                    b.name.as_str()
+                }
+            })
+            .find(|c| !c.eq_ignore_ascii_case("HEAD") && *c != head_ref)
+            .unwrap_or("main")
+            .to_string()
+    }
+
     fn open_create_pr_modal(&mut self, cx: &mut Context<Self>) {
         let head = self.status.branch.clone();
-        let base = self.pr_merge_settings.default_branch.clone().unwrap_or_else(|| "main".to_string());
+        let base = self.default_base_branch_name(&head);
         let tpl = self.repo_path.as_ref().and_then(|r| git_ops::fetch_pr_template(r)).unwrap_or_default();
         self.pr_create_title_input.update(cx, |i, cx| i.set_value(prefill_summary_from_branch(&head).unwrap_or_default(), cx));
         self.pr_create_body_input.update(cx, |i, cx| i.set_value(tpl, cx));
-        self.pr_create_base_input.update(cx, |i, cx| i.set_value(base, cx));
+        self.pr_create_base_input.update(cx, |i, cx| i.set_value(base.clone(), cx));
+        self.pr_create_base_search_input.update(cx, |i, cx| i.set_value("", cx));
+        self.pr_create_base_selected = base;
+        self.pr_create_base_picker_open = false;
         self.modal = Some(Modal::CreatePr { head_ref: head, draft: false });
         cx.notify();
     }
@@ -5835,11 +5948,12 @@ impl OxideGitApp {
         };
         let title = self.pr_create_title_input.read(cx).value().trim().to_string();
         let body = self.pr_create_body_input.read(cx).value().to_string();
-        let base = self.pr_create_base_input.read(cx).value().trim().to_string();
+        let base = self.pr_create_base_selected.trim().to_string();
         if title.is_empty() || base.is_empty() {
             self.show_error("PR title and base branch are required.".to_string());
             return;
         }
+        self.pr_create_base_picker_open = false;
         self.modal = None;
         let temp_number = u64::MAX - self.optimistic_pr_gen;
         let rollback = if self.pr_state_filter == "open" || self.pr_state_filter == "all" {
@@ -6387,10 +6501,41 @@ impl OxideGitApp {
         cx.notify();
     }
 
+    #[inline]
+    fn is_ai_loading_placeholder(content: &str) -> bool {
+        content == "Streaming response…" || content.starts_with("__AI_LOADING__:")
+    }
+
+    fn open_ai_loading_modal(
+        &mut self,
+        title: String,
+        subtitle: String,
+        status_msg: String,
+        pr_number: Option<u64>,
+        is_review: bool,
+    ) {
+        self.ai_cancel.store(false, Ordering::Relaxed);
+        self.ai_busy = true;
+        self.ai_started_at = Some(Instant::now());
+        self.ai_last_elapsed_sec = 0;
+        self.modal = Some(Modal::AiResult {
+            title,
+            subtitle,
+            content: format!("__AI_LOADING__:{status_msg}"),
+            pr_number,
+            error_actions: Vec::new(),
+            is_review,
+        });
+    }
+
     fn cancel_ai_request(&mut self, cx: &mut Context<Self>) {
         self.ai_cancel.store(true, Ordering::Relaxed);
         self.ai_busy = false;
-        self.set_toast("Cancelling AI request…", false);
+        self.ai_started_at = None;
+        if matches!(self.modal, Some(Modal::AiResult { content: ref c, .. }) if Self::is_ai_loading_placeholder(c)) {
+            self.modal = None;
+        }
+        self.set_toast("Cancelled AI request", false);
         cx.notify();
     }
 
@@ -6741,8 +6886,13 @@ impl OxideGitApp {
         }
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
-        self.ai_busy = true;
-        self.set_toast(format!("Reviewing staged changes with {}…", cfg.provider.short_label()), false);
+        self.open_ai_loading_modal(
+            "AI Pre-Commit Review".to_string(),
+            format!("Staged changes · {}", cfg.provider.short_label()),
+            format!("Reviewing staged changes with {}…", cfg.provider.short_label()),
+            None,
+            true,
+        );
         std::thread::spawn(move || {
             let diff = git_ops::run_git(&repo, &["diff", "--cached", "--no-color"]).unwrap_or_default();
             if diff.trim().is_empty() {
@@ -6799,8 +6949,13 @@ impl OxideGitApp {
         let (p_sys, p_user) = oxide_core::ai::build_code_review_prompt(&format!("Pull request #{pr_num}"), &combined);
         self.record_ai_prompt_preview(&p_sys, &p_user);
         let tx = self.tx.clone();
-        self.ai_busy = true;
-        self.set_toast(format!("Reviewing PR #{pr_num} with {}…", cfg.provider.short_label()), false);
+        self.open_ai_loading_modal(
+            format!("AI Review — PR #{pr_num}"),
+            format!("Automated findings from PR diff · {}", cfg.provider.short_label()),
+            format!("Reviewing PR #{pr_num} with {}…", cfg.provider.short_label()),
+            Some(pr_num),
+            true,
+        );
         std::thread::spawn(move || {
             let scope = format!("Pull request #{pr_num}");
             let (sys, user) = oxide_core::ai::build_code_review_prompt(&scope, &combined);
@@ -6846,8 +7001,13 @@ impl OxideGitApp {
         let (p_sys, p_user) = oxide_core::ai::build_diff_explain_prompt(&path, &raw);
         self.record_ai_prompt_preview(&p_sys, &p_user);
         let tx = self.tx.clone();
-        self.ai_busy = true;
-        self.set_toast(format!("Explaining {path} with {}…", cfg.provider.short_label()), false);
+        self.open_ai_loading_modal(
+            format!("AI Diff Summary — {path}"),
+            format!("Plain-English summary of changes · {}", cfg.provider.short_label()),
+            format!("Explaining {path} with {}…", cfg.provider.short_label()),
+            None,
+            false,
+        );
         std::thread::spawn(move || {
             let (sys, user) = oxide_core::ai::build_diff_explain_prompt(&path, &raw);
             let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
@@ -6907,9 +7067,13 @@ impl OxideGitApp {
         let (sys, user) = oxide_core::ai::build_ask_prompt(&context_label, &context_text, &question);
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
-        self.ai_busy = true;
-        self.modal = None;
-        self.set_toast(format!("Asking {} about {context_label}…", cfg.provider.short_label()), false);
+        self.open_ai_loading_modal(
+            format!("AI Answer — {context_label}"),
+            question.clone(),
+            format!("Asking {} about {context_label}…", cfg.provider.short_label()),
+            None,
+            false,
+        );
         std::thread::spawn(move || {
             let result = oxide_core::ai::invoke_ai_chat(&cfg, tok.as_deref(), repo_key.as_deref(), false, &sys, &user);
             let _ = tx.send(WorkerEvent::AiTextResult {
@@ -6951,8 +7115,13 @@ impl OxideGitApp {
         let files: Vec<String> = det.files.iter().map(|f| f.path.clone()).collect();
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
-        self.ai_busy = true;
-        self.set_toast(format!("Explaining commit {short_hash} with {}…", cfg.provider.short_label()), false);
+        self.open_ai_loading_modal(
+            format!("AI Commit Summary — {short_hash}"),
+            subject.clone(),
+            format!("Explaining commit {short_hash} with {}…", cfg.provider.short_label()),
+            None,
+            false,
+        );
         std::thread::spawn(move || {
             let diff = git_ops::run_git(&repo, &["show", "--no-color", "--format=", &hash]).unwrap_or_default();
             let (sys, user) = oxide_core::ai::build_commit_explain_prompt(&short_hash, &subject, &body, &files, &diff);
@@ -6986,8 +7155,13 @@ impl OxideGitApp {
         }
         let tok = self.active_ai_auth_token();
         let tx = self.tx.clone();
-        self.ai_busy = true;
-        self.set_toast(format!("Generating release notes with {}…", cfg.provider.short_label()), false);
+        self.open_ai_loading_modal(
+            "AI Release Notes (Markdown)".to_string(),
+            format!("Generating with {}…", cfg.provider.short_label()),
+            format!("Generating release notes with {}…", cfg.provider.short_label()),
+            None,
+            false,
+        );
         std::thread::spawn(move || {
             let last_tag = git_ops::run_git(&repo, &["describe", "--tags", "--abbrev=0"])
                 .ok()
@@ -9026,6 +9200,7 @@ impl OxideGitApp {
             &self.pr_create_title_input,
             &self.pr_create_body_input,
             &self.pr_create_base_input,
+            &self.pr_create_base_search_input,
             &self.pr_filter_input,
             &self.pr_comment_input,
             &self.pr_edit_title_input,
@@ -24198,7 +24373,10 @@ impl OxideGitApp {
             Modal::CreatePr { head_ref, draft } => {
                 let h_ok = head_ref.clone();
                 let h_ai = head_ref.clone();
-                let base_q = self.pr_create_base_input.read(cx).value().trim().to_ascii_lowercase();
+                let default_branch = self.default_base_branch_name(&head_ref);
+                let cur_base = self.pr_create_base_selected.trim().to_string();
+                let picker_open = self.pr_create_base_picker_open;
+                let base_q = self.pr_create_base_search_input.read(cx).value().trim().to_ascii_lowercase();
                 let mut base_branches: Vec<String> = Vec::new();
                 for b in &self.branches {
                     let clean = if b.is_remote {
@@ -24213,21 +24391,28 @@ impl OxideGitApp {
                         base_branches.push(clean.to_string());
                     }
                 }
+                if !default_branch.is_empty() && default_branch != head_ref && !base_branches.iter().any(|x| x == &default_branch) {
+                    base_branches.push(default_branch.clone());
+                }
                 base_branches.sort_by_key(|b| {
-                    let rank = match b.as_str() {
-                        "main" => 0,
-                        "master" => 1,
-                        "develop" => 2,
-                        _ => 3,
+                    let rank = if b == &default_branch {
+                        0
+                    } else {
+                        match b.as_str() {
+                            "main" => 1,
+                            "master" => 2,
+                            "develop" => 3,
+                            _ => 4,
+                        }
                     };
                     (rank, b.to_ascii_lowercase())
                 });
                 let filtered_bases: Vec<String> = base_branches
                     .into_iter()
                     .filter(|b| base_q.is_empty() || b.to_ascii_lowercase().contains(&base_q))
-                    .take(40)
+                    .take(100)
                     .collect();
-                let cur_base = self.pr_create_base_input.read(cx).value().trim().to_string();
+                let is_default_selected = !cur_base.is_empty() && cur_base == default_branch;
                 let ent_c = cx.entity().clone();
                 let ent_s = ent_c.clone();
                 let ent_ok = ent_c.clone();
@@ -24254,8 +24439,8 @@ impl OxideGitApp {
                                 .flex().items_center().gap(px(4.0)).cursor_pointer()
                                 .text_size(px(10.5)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.accent))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let base = this.pr_create_base_input.read(cx).value();
-                                    this.do_ai_draft_pr(h_ai.clone(), base.to_string(), cx);
+                                    let base = this.pr_create_base_selected.clone();
+                                    this.do_ai_draft_pr(h_ai.clone(), base, cx);
                                 }))
                                 .child(icon("icons/sparkles.svg", 10.5, p.accent))
                                 .child(if self.ai_busy { "Drafting…" } else { "Draft with AI" })
@@ -24264,50 +24449,117 @@ impl OxideGitApp {
                     },
                     vec![
                         crate::dialog::dialog_field_row(
-                            "Base branch (search or click below)",
-                            div().flex().flex_col().gap(px(4.0))
-                                .child(self.pr_create_base_input.clone())
-                                .when(!filtered_bases.is_empty(), |d| {
+                            "Base branch",
+                            div().flex().flex_col().gap(px(5.0))
+                                .child(
+                                    div()
+                                        .id("cpr_base_trigger")
+                                        .h(px(32.0))
+                                        .px(px(10.0))
+                                        .rounded(px(R_MD))
+                                        .bg(rgb(p.bg_input))
+                                        .border_1()
+                                        .border_color(rgb(if picker_open { p.accent } else { p.border }))
+                                        .hover(|s| s.border_color(rgb(p.accent)))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(8.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.pr_create_base_picker_open = !this.pr_create_base_picker_open;
+                                            if this.pr_create_base_picker_open {
+                                                this.pr_create_base_search_input.update(cx, |i, cx| {
+                                                    i.set_value("", cx);
+                                                    i.focus_handle.focus(window, cx);
+                                                });
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div().flex().items_center().gap(px(6.0)).min_w_0()
+                                                .child(icon("icons/branch.svg", 12.0, p.accent))
+                                                .child(
+                                                    div()
+                                                        .font_family("Cascadia Mono")
+                                                        .text_size(px(FONT_XS))
+                                                        .text_color(rgb(if cur_base.is_empty() { p.text_muted } else { p.text_pri }))
+                                                        .truncate()
+                                                        .child(if cur_base.is_empty() { "Select base branch…".to_string() } else { cur_base.clone() }),
+                                                )
+                                                .when(is_default_selected, |d| {
+                                                    d.child(pill_badge("default", p.accent, p.accent_bg))
+                                                }),
+                                        )
+                                        .child(icon(
+                                            if picker_open { "icons/chevron-up.svg" } else { "icons/chevron-down.svg" },
+                                            12.0,
+                                            p.text_muted,
+                                        )),
+                                )
+                                .when(picker_open, |d| {
                                     d.child(
                                         div()
-                                            .id("cpr_base_list")
-                                            .max_h(px(116.0))
-                                            .overflow_y_scroll()
                                             .rounded(px(R_MD))
                                             .bg(rgb(p.bg_canvas))
                                             .border_1()
-                                            .border_color(rgb(p.border_subtle))
-                                            .p(px(3.0))
+                                            .border_color(rgb(p.accent))
+                                            .p(px(5.0))
                                             .flex()
                                             .flex_col()
-                                            .gap(px(1.0))
-                                            .children(filtered_bases.into_iter().enumerate().map(|(ix, bname)| {
-                                                let active = bname == cur_base;
-                                                let b_set = bname.clone();
+                                            .gap(px(4.0))
+                                            .child(self.pr_create_base_search_input.clone())
+                                            .child(
                                                 div()
-                                                    .id(("cpr_bopt", ix))
-                                                    .h(px(24.0))
-                                                    .px(px(8.0))
-                                                    .rounded(px(R_SM))
-                                                    .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
-                                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                    .id("cpr_base_list")
+                                                    .max_h(px(156.0))
+                                                    .overflow_y_scroll()
                                                     .flex()
-                                                    .items_center()
-                                                    .justify_between()
-                                                    .gap(px(6.0))
-                                                    .cursor_pointer()
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let val = b_set.clone();
-                                                        this.pr_create_base_input.update(cx, |i, cx| i.set_value(val, cx));
-                                                        cx.notify();
-                                                    }))
-                                                    .child(
-                                                        div().flex().items_center().gap(px(6.0)).min_w_0()
-                                                            .child(icon("icons/branch.svg", 11.0, if active { p.accent } else { p.text_muted }))
-                                                            .child(div().font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(if active { p.accent } else { p.text_pri })).truncate().child(bname)),
-                                                    )
-                                                    .when(active, |d2| d2.child(icon("icons/check.svg", 10.5, p.accent)))
-                                            })),
+                                                    .flex_col()
+                                                    .gap(px(1.0))
+                                                    .when(filtered_bases.is_empty(), |l| {
+                                                        l.child(
+                                                            div()
+                                                                .px(px(8.0))
+                                                                .py(px(10.0))
+                                                                .text_size(px(FONT_XS))
+                                                                .text_color(rgb(p.text_muted))
+                                                                .child("No matching branches"),
+                                                        )
+                                                    })
+                                                    .children(filtered_bases.into_iter().enumerate().map(|(ix, bname)| {
+                                                        let active = bname == cur_base;
+                                                        let is_def = bname == default_branch;
+                                                        let b_set = bname.clone();
+                                                        div()
+                                                            .id(("cpr_bopt", ix))
+                                                            .h(px(26.0))
+                                                            .px(px(8.0))
+                                                            .rounded(px(R_SM))
+                                                            .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
+                                                            .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(px(6.0))
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                let val = b_set.clone();
+                                                                this.pr_create_base_selected = val.clone();
+                                                                this.pr_create_base_input.update(cx, |i, cx| i.set_value(val, cx));
+                                                                this.pr_create_base_search_input.update(cx, |i, cx| i.set_value("", cx));
+                                                                this.pr_create_base_picker_open = false;
+                                                                cx.notify();
+                                                            }))
+                                                            .child(
+                                                                div().flex().items_center().gap(px(6.0)).min_w_0()
+                                                                    .child(icon("icons/branch.svg", 11.0, if active { p.accent } else { p.text_muted }))
+                                                                    .child(div().font_family("Cascadia Mono").text_size(px(11.0)).text_color(rgb(if active { p.accent } else { p.text_pri })).truncate().child(bname))
+                                                                    .when(is_def, |d2| d2.child(pill_badge("default", p.text_muted, p.bg_elevated))),
+                                                            )
+                                                            .when(active, |d2| d2.child(icon("icons/check.svg", 10.5, p.accent)))
+                                                    })),
+                                            ),
                                     )
                                 })
                                 .into_any_element(),
@@ -24332,8 +24584,8 @@ impl OxideGitApp {
                     &p,
                     Some(&self.dlg_safe_focus),
                     Some(&self.dlg_primary_focus),
-                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
-                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.pr_create_base_picker_open = false; this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
+                    move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.pr_create_base_picker_open = false; this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
                     move |_, cx| { let _ = ent_ok.update(cx, |this, cx| { this.do_create_pr(h_ok.clone(), draft, cx); }); },
                     None,
                 );
@@ -25941,9 +26193,18 @@ impl OxideGitApp {
                 );
             }
             Modal::AiResult { title, subtitle, content, pr_number, error_actions, is_review } => {
+                let is_loading = Self::is_ai_loading_placeholder(&content);
+                let loading_msg = content
+                    .strip_prefix("__AI_LOADING__:")
+                    .unwrap_or("Waiting for AI response…")
+                    .to_string();
+                let elapsed_s = self
+                    .ai_started_at
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(self.ai_last_elapsed_sec);
                 let cp_txt = content.clone();
                 let pr_post_txt = content.clone();
-                let findings = if is_review && content != "Streaming response…" {
+                let findings = if is_review && !is_loading {
                     oxide_core::ai::parse_review_findings(&content)
                 } else {
                     Vec::new()
@@ -25963,7 +26224,7 @@ impl OxideGitApp {
                         max_height_px: max_h,
                         remember_label: None,
                         remember_checked: false,
-                        safe_label: "Close".into(),
+                        safe_label: if is_loading { "Hide".into() } else { "Close".into() },
                         primary_label: None,
                         primary_enabled: false,
                         extra_footer_left: Some(pill_badge("AI", p.accent, p.accent_bg).into_any_element()),
@@ -25977,7 +26238,7 @@ impl OxideGitApp {
                                     this.cancel_ai_request(cx);
                                 })))
                             })
-                            .when_some(pr_number, |d, pr_n| {
+                            .when_some(pr_number.filter(|_| !is_loading), |d, pr_n| {
                                 d.child(primary_btn("air_post_pr", "Post as PR comment", !self.ai_busy, &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                     let body = format!("### Automated AI Review\n\n{pr_post_txt}");
                                     this.modal = Some(Modal::AiConfirmPostPrComment { pr_number: pr_n, body });
@@ -25990,28 +26251,32 @@ impl OxideGitApp {
                                     cx.notify();
                                 })))
                             })
-                            .child(secondary_btn("air_not_helpful", "Not helpful", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                this.ai_not_helpful_count += 1;
-                                this.modal = None;
-                                this.set_toast("Marked not helpful (stored locally, nothing sent).", false);
-                                cx.notify();
-                            })))
-                            .when_some(oxide_core::ai::extract_first_code_block(&content), |d, fix_code| {
+                            .when(!is_loading, |d| {
+                                d.child(secondary_btn("air_not_helpful", "Not helpful", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.ai_not_helpful_count += 1;
+                                    this.modal = None;
+                                    this.set_toast("Marked not helpful (stored locally, nothing sent).", false);
+                                    cx.notify();
+                                })))
+                            })
+                            .when_some(if is_loading { None } else { oxide_core::ai::extract_first_code_block(&content) }, |d, fix_code| {
                                 d.child(secondary_btn("air_copy_fix", "Copy fix", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
                                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(fix_code.clone()));
                                     this.set_toast("Copied suggested code fix to clipboard", false);
                                     cx.notify();
                                 })))
                             })
-                            .child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
-                                this.set_toast("Copied AI result to clipboard", false);
-                                cx.notify();
-                            })))
-                            .child(secondary_btn("air_close", "Dismiss", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = None;
-                                cx.notify();
-                            }))))
+                            .when(!is_loading, |d| {
+                                d.child(secondary_btn("air_copy", "Copy", &p).h(px(26.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(cp_txt.clone()));
+                                    this.set_toast("Copied AI result to clipboard", false);
+                                    cx.notify();
+                                })))
+                                .child(secondary_btn("air_close", "Dismiss", &p).h(px(26.0)).on_click(cx.listener(|this, _, _, cx| {
+                                    this.modal = None;
+                                    cx.notify();
+                                })))
+                            }))
                     .when(self.ai_result_show_prompt && !self.ai_last_prompt_preview.is_empty(), |d| {
                         let prev = self.ai_last_prompt_preview.clone();
                         d.child(
@@ -26068,7 +26333,58 @@ impl OxideGitApp {
                                 })),
                         )
                     })
-                    .child(if !findings.is_empty() {
+                    .child(if is_loading && content.starts_with("__AI_LOADING__:") {
+                        let bar_pos = self.motion.busy_bar_progress(Instant::now(), self.effective_reduced_motion());
+                        div()
+                            .py(px(36.0))
+                            .px(px(20.0))
+                            .rounded(px(R_MD))
+                            .bg(rgb(p.bg_panel))
+                            .border_1()
+                            .border_color(rgb(p.border_subtle))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(12.0))
+                            .child(icon("icons/sparkles.svg", 22.0, p.accent))
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SM))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.text_pri))
+                                    .child(loading_msg),
+                            )
+                            .child(
+                                div()
+                                    .w(px(240.0))
+                                    .h(px(3.0))
+                                    .rounded(px(2.0))
+                                    .bg(rgb(p.bg_elevated))
+                                    .overflow_hidden()
+                                    .relative()
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .top_0()
+                                            .left(px(bar_pos * 180.0))
+                                            .w(px(72.0))
+                                            .h(px(3.0))
+                                            .rounded(px(2.0))
+                                            .bg(rgb(p.accent)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_XS))
+                                    .text_color(rgb(p.text_muted))
+                                    .child(format!(
+                                        "Elapsed: {}s — results will appear here automatically. Click Cancel to stop.",
+                                        elapsed_s
+                                    )),
+                            )
+                            .into_any_element()
+                    } else if !findings.is_empty() {
                         div()
                             .id("air_findings_scroll")
                             .max_h(px((max_h - 170.0).max(200.0)))
@@ -28456,7 +28772,7 @@ impl Render for OxideGitApp {
             self.motion.on_tab_switch(reduced);
             self.last_active_tab = self.active_tab;
         }
-        self.motion.sync_busy(self.busy);
+        self.motion.sync_busy(self.busy || self.initial_loading || self.ai_busy);
         self.schedule_motion_tick(cx);
 
         let pop_t = self.motion.popover.sample(now, reduced);
@@ -28468,7 +28784,67 @@ impl Render for OxideGitApp {
         let stage_move = self.motion.stage_move_progress(now, reduced);
 
         crate::diff_view::set_active_diff_highlight_style(self.config.diff_highlight_style);
-        let main_body = if self.repo_path.is_none() {
+        let main_body = if self.initial_loading {
+            let repo_label = self
+                .initial_loading_repo
+                .clone()
+                .unwrap_or_else(|| "repository".to_string());
+            div()
+                .flex_1()
+                .size_full()
+                .bg(rgb(p.bg_canvas))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .w(px(44.0))
+                        .h(px(44.0))
+                        .rounded(px(R_LG))
+                        .bg(rgb(p.accent_bg))
+                        .border_1()
+                        .border_color(rgb(p.accent))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("icons/branch.svg", 22.0, p.accent)),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_LG))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.text_pri))
+                        .child("OxideGit"),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_XS))
+                        .text_color(rgb(p.text_sec))
+                        .child(format!("Loading {repo_label}…")),
+                )
+                .child(
+                    div()
+                        .w(px(220.0))
+                        .h(px(3.0))
+                        .rounded(px(2.0))
+                        .bg(rgb(p.bg_elevated))
+                        .overflow_hidden()
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(busy_pos * 160.0))
+                                .w(px(68.0))
+                                .h(px(3.0))
+                                .rounded(px(2.0))
+                                .bg(rgb(p.accent)),
+                        ),
+                )
+                .into_any_element()
+        } else if self.repo_path.is_none() {
             self.render_dashboard(cx).into_any_element()
         } else {
             match self.active_tab {

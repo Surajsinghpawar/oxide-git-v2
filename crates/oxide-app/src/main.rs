@@ -111,6 +111,7 @@ fn main() {
             };
             let initial_repo = initial_repo.clone();
             let ipc_rx = ipc_rx.map(|r| std::sync::Arc::new(std::sync::Mutex::new(r)));
+            let app_cfg = cfg.clone();
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -123,7 +124,7 @@ fn main() {
                 },
                 move |window, cx| {
                     window.set_window_title("OxideGit");
-                    cx.new(|cx| OxideGitApp::new(initial_repo, ipc_rx, cx))
+                    cx.new(|cx| OxideGitApp::new(app_cfg, initial_repo, ipc_rx, cx))
                 },
             )
             .detach_and_log_err(cx);
