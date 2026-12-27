@@ -311,7 +311,7 @@ pub fn render_dialog_shell_w(
                 .flex()
                 .items_center()
                 .justify_center()
-                .cursor_default()
+                .cursor_pointer()
                 .on_click(move |_, window, cx| (on_close_hdr)(window, cx))
                 .child(icon("icons/x.svg", 13.0, p.text_muted)),
         );
@@ -380,13 +380,13 @@ pub fn render_dialog_shell_w(
             .id("dlg_remember_chk")
             .flex()
             .items_center()
-            .gap(px(7.0))
-            .cursor_default()
+            .gap(r(7.0))
+            .cursor_pointer()
             .child(
                 div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .rounded(px(R_SM))
+                    .w(r(14.0))
+                    .h(r(14.0))
+                    .rounded(r(R_SM))
                     .flex_shrink_0()
                     .bg(rgb(if checked { p.accent } else { p.bg_canvas }))
                     .border_1()
@@ -396,7 +396,7 @@ pub fn render_dialog_shell_w(
                     .justify_center()
                     .when(checked, |d| d.child(icon("icons/check.svg", 9.0, p.text_on_accent))),
             )
-            .child(div().text_size(px(FONT_XS)).text_color(rgb(p.text_sec)).child(rem_lbl));
+            .child(div().text_size(r(FONT_XS)).text_color(rgb(p.text_sec)).child(rem_lbl));
         if let Some(cb) = on_toggle_remember {
             row = row.on_click(move |_, window, cx| cb(window, cx));
         }
