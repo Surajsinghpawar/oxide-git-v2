@@ -276,15 +276,20 @@ pub fn get_token_for_account(account: &GitAccount) -> Option<String> {
         return read_gcm_token(&account.host, login);
     }
     if account.is_gh_cli {
+        let host = crate::github::normalize_host(&account.host);
+        let user = account.github_login.as_deref().unwrap_or("").trim();
+        if host.is_empty() || host.starts_with('-') || user.starts_with('-') {
+            return None;
+        }
         return run_capture(
             "gh",
             &[
                 "auth",
                 "token",
                 "--hostname",
-                &account.host,
+                &host,
                 "--user",
-                account.github_login.as_deref().unwrap_or(""),
+                user,
             ],
             None,
         )

@@ -1133,29 +1133,52 @@ pub fn stream_log_gix_opts(
     Ok(total)
 }
 
+/// Rejects empty values, leading `-` flags (argument injection), and control characters.
+pub fn validate_git_arg_not_flag<'a>(label: &str, value: &'a str) -> Result<&'a str, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{label} cannot be empty."));
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!("Refusing {label} starting with '-': {trimmed}"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(format!("Refusing {label} containing control characters."));
+    }
+    Ok(trimmed)
+}
+
 pub fn checkout_commit(repo: &Path, hash: &str) -> Result<(), String> {
-    run_git(repo, &["checkout", hash]).map(|_| ())
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
+    run_git(repo, &["checkout", h]).map(|_| ())
 }
 
 pub fn create_branch_at(repo: &Path, branch: &str, commit: &str) -> Result<(), String> {
-    run_git(repo, &["checkout", "-b", branch.trim(), commit]).map(|_| ())
+    let b = validate_git_arg_not_flag("branch name", branch)?;
+    let c = validate_git_arg_not_flag("commit ref", commit)?;
+    run_git(repo, &["checkout", "-b", b, c]).map(|_| ())
 }
 
 pub fn create_tag(repo: &Path, name: &str, target: &str) -> Result<(), String> {
-    run_git(repo, &["tag", name.trim(), target]).map(|_| ())
+    let n = validate_git_arg_not_flag("tag name", name)?;
+    let t = validate_git_arg_not_flag("tag target", target)?;
+    run_git(repo, &["tag", n, t]).map(|_| ())
 }
 
 pub fn cherry_pick(repo: &Path, hash: &str) -> Result<(), String> {
-    run_git(repo, &["cherry-pick", hash]).map(|_| ())
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
+    run_git(repo, &["cherry-pick", h]).map(|_| ())
 }
 
 pub fn revert_commit(repo: &Path, hash: &str) -> Result<(), String> {
-    run_git(repo, &["revert", "--no-edit", hash]).map(|_| ())
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
+    run_git(repo, &["revert", "--no-edit", h]).map(|_| ())
 }
 
 pub fn reset_to_commit(repo: &Path, hash: &str, hard: bool) -> Result<(), String> {
+    let h = validate_git_arg_not_flag("commit hash", hash)?;
     let mode = if hard { "--hard" } else { "--soft" };
-    run_git(repo, &["reset", mode, hash]).map(|_| ())
+    run_git(repo, &["reset", mode, h]).map(|_| ())
 }
 
 pub fn fetch_blame(repo: &Path, path: &str) -> Result<Vec<BlameLine>, String> {
@@ -3993,14 +4016,16 @@ pub fn create_branch(repo: &Path, name: &str) -> Result<(), String> {
 }
 
 pub fn delete_branch(repo: &Path, name: &str, force: bool) -> Result<(), String> {
-    run_git(repo, &["branch", if force { "-D" } else { "-d" }, name]).map(|_| ())
+    let n = validate_git_arg_not_flag("branch name", name)?;
+    run_git(repo, &["branch", if force { "-D" } else { "-d" }, "--", n]).map(|_| ())
 }
 
 /// Deletes a remote branch via `git push <remote> --delete <branch>`.
 pub fn delete_remote_branch_git(repo: &Path, remote: &str, branch: &str) -> Result<(), String> {
-    let rem = if remote.trim().is_empty() { "origin" } else { remote.trim() };
-    let br = branch.trim().strip_prefix(&format!("{rem}/")).unwrap_or(branch.trim());
-    run_git(repo, &["push", rem, "--delete", br]).map(|_| ())
+    let rem = if remote.trim().is_empty() { "origin" } else { validate_git_arg_not_flag("remote name", remote)? };
+    let br_raw = branch.trim().strip_prefix(&format!("{rem}/")).unwrap_or(branch.trim());
+    let br = validate_git_arg_not_flag("branch name", br_raw)?;
+    run_git(repo, &["push", rem, "--delete", "--", br]).map(|_| ())
 }
 
 /// Returns true if local branch `refs/heads/<name>` exists.
@@ -4072,7 +4097,9 @@ pub fn sync_fork_from_upstream(repo: &Path, branch: &str) -> Result<String, Stri
 }
 
 pub fn rename_branch(repo: &Path, old_name: &str, new_name: &str) -> Result<(), String> {
-    run_git(repo, &["branch", "-m", old_name.trim(), new_name.trim()]).map(|_| ())
+    let o = validate_git_arg_not_flag("branch name", old_name)?;
+    let n = validate_git_arg_not_flag("new branch name", new_name)?;
+    run_git(repo, &["branch", "-m", "--", o, n]).map(|_| ())
 }
 
 pub fn merge_branch(
@@ -4081,18 +4108,20 @@ pub fn merge_branch(
     no_ff: bool,
     squash: bool,
 ) -> Result<String, String> {
+    let b = validate_git_arg_not_flag("branch name", branch)?;
     let mut args = vec!["merge"];
     if squash {
         args.push("--squash");
     } else if no_ff {
         args.push("--no-ff");
     }
-    args.push(branch.trim());
+    args.push(b);
     run_git(repo, &args)
 }
 
 pub fn rebase_onto(repo: &Path, target: &str) -> Result<String, String> {
-    run_git(repo, &["rebase", target.trim()])
+    let t = validate_git_arg_not_flag("rebase target", target)?;
+    run_git(repo, &["rebase", t])
 }
 
 pub fn stash_single_file(repo: &Path, path: &str, message: &str) -> Result<String, String> {
@@ -4313,7 +4342,9 @@ pub fn stash_rename(repo: &Path, reference: &str, new_message: &str) -> Result<(
 }
 
 pub fn stash_branch(repo: &Path, branch_name: &str, reference: &str) -> Result<String, String> {
-    run_git(repo, &["stash", "branch", branch_name.trim(), reference])
+    let b = validate_git_arg_not_flag("branch name", branch_name)?;
+    let r = validate_git_arg_not_flag("stash ref", reference)?;
+    run_git(repo, &["stash", "branch", b, r])
 }
 
 pub fn stash_apply(repo: &Path, reference: &str, pop: bool) -> Result<String, String> {
@@ -5172,7 +5203,10 @@ pub fn clone_repo_opts_full(
 /// Applies a `.patch` file to the working tree using `git apply --3way`.
 pub fn apply_patch_file(repo: &Path, patch_path: &Path) -> Result<(), String> {
     let ps = patch_path.to_string_lossy().into_owned();
-    run_git(repo, &["apply", "--3way", &ps]).map(|_| ())
+    if ps.chars().any(char::is_control) {
+        return Err("Refusing patch path containing control characters.".to_string());
+    }
+    run_git(repo, &["apply", "--3way", "--", &ps]).map(|_| ())
 }
 
 pub fn init_repo(dir: &Path) -> Result<PathBuf, String> {
@@ -5679,9 +5713,9 @@ pub fn delete_tags_batch(repo: &Path, tags: &[String]) -> Result<usize, String> 
     if tags.is_empty() {
         return Ok(0);
     }
-    let mut args = vec!["tag", "-d"];
+    let mut args = vec!["tag", "-d", "--"];
     for t in tags {
-        args.push(t.as_str());
+        args.push(validate_git_arg_not_flag("tag name", t)?);
     }
     run_git(repo, &args)?;
     Ok(tags.len())

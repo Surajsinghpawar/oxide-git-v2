@@ -723,3 +723,22 @@ fn data_01_remove_files_preserves_worktree_on_empty_guard_and_dirty_file() {
         "dirty local edit\n"
     );
 }
+
+#[test]
+fn sec_09_git_ref_and_tag_ops_reject_leading_dash_flags() {
+    let repo = TempRepo::new("no-flags");
+    assert!(git_ops::checkout_commit(repo.path(), "--orphan").is_err());
+    assert!(git_ops::create_branch_at(repo.path(), "-bad", "HEAD").is_err());
+    assert!(git_ops::create_branch_at(repo.path(), "ok", "--all").is_err());
+    assert!(git_ops::create_tag(repo.path(), "-f", "HEAD").is_err());
+    assert!(git_ops::cherry_pick(repo.path(), "--abort").is_err());
+    assert!(git_ops::revert_commit(repo.path(), "--quit").is_err());
+    assert!(git_ops::reset_to_commit(repo.path(), "--hard", false).is_err());
+    assert!(git_ops::delete_branch(repo.path(), "-all", false).is_err());
+    assert!(git_ops::delete_remote_branch_git(repo.path(), "-origin", "main").is_err());
+    assert!(git_ops::rename_branch(repo.path(), "-old", "new").is_err());
+    assert!(git_ops::merge_branch(repo.path(), "--allow-unrelated-histories", false, false).is_err());
+    assert!(git_ops::rebase_onto(repo.path(), "--exec=calc").is_err());
+    assert!(git_ops::stash_branch(repo.path(), "-b", "stash@{0}").is_err());
+    assert!(git_ops::delete_tags_batch(repo.path(), &["--all".to_string()]).is_err());
+}

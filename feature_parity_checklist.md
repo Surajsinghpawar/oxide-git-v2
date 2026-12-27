@@ -58,19 +58,19 @@
 - [x] **PERF-01** (`d3c7467`) `crates/oxide-app/src/app.rs` — Moved `Modal::BranchDiff` Git calls off the UI thread into `open_branch_diff_modal` + `WorkerEvent::BranchDiffLoaded` with stale-gen guard and regression test.
 
 ### High (21)
-- [ ] **DATA-01** `crates/oxide-core/src/git_ops.rs:1513-1558` — `remove_files_from_commit` partial failure / empty-commit guard leaves overwritten/deleted worktree files unrestored; skips unstaged-edit, active-op, and root-commit checks
+- [x] **DATA-01** (`c28c3ec`) `crates/oxide-core/src/git_ops.rs` — `remove_files_from_commit` now refuses active ops & dirty unstaged target edits (`!keep_in_worktree`), runs index-only mutations first, checks empty-commit guard for both normal and root commits, and syncs worktree only after commit succeeds.
 - [x] **DATA-02** (`60c3802`) `crates/oxide-core/src/git_ops.rs` — `stash_rename` now rewrites only the stash reflog message field via temp file + atomic rename (never drops `refs/stash` first).
 - [ ] **DATA-03** `crates/oxide-app/src/app.rs:15179-15198, 22322-22331, 25154-25160` — Bulk stash drop, bulk tag delete, and `branch -f` force-reset execute with zero confirmation modal
 - [x] **SEC-05** (`390e372`) `crates/oxide-core/src/github.rs` — Parameterized GraphQL mutations with JSON `variables` and fixed `*.ghe.com` GraphQL URL via `graphql_url_for_host`.
 - [x] **SEC-06** (`4aea8ce`) `crates/oxide-core/src/git_ops.rs` — `git_cmd` now disables `core.fsmonitor=false`, `diff.external=`, and `core.pager=cat`; `fetch_commit_file_diff` adds `--no-ext-diff --no-textconv`.
 - [x] **SEC-07** (`f188a4d`) `crates/oxide-core/src/git_ops.rs` — `send_windows_toast` uses a constant PS script reading `$env:OXIDE_TOAST_TITLE` / `$env:OXIDE_TOAST_BODY` (zero string interpolation).
 - [x] **SEC-08** (`b39641d`) `crates/oxide-core/src/ai.rs`, `service.rs` — `is_safe_repo_relative_path` now blocks case-insensitive `.GIT`, Windows reserved names, trailing dots/spaces, and control chars; `restore_discard_backup` enforces path & canonical parent bounds.
-- [ ] **SEC-09** `crates/oxide-core/src/git_ops.rs:1148-1169, 1463, 2810, 3883-3987, 4152, 4224, 4234, 4287, 4303, 4965, 5175, 5375`, `accounts.rs:270-280` — Missing `--` and leading-`-` validation on Git refs/tags/branches/paths and `gh auth token`
+- [x] **SEC-09** `crates/oxide-core/src/git_ops.rs`, `accounts.rs` — Added `validate_git_arg_not_flag` and `--` separators across ref/branch/tag/stash/patch ops and `gh auth token`.
 - [x] **SEC-10** (`6c7c7db`) `crates/oxide-core/src/accounts.rs`, `github.rs` — `format_credential_fill_query` rejects control/newline chars in `host`/`username`; `normalize_host` strips `\r`/`\n`/`\0`.
 - [x] **SEC-11** (`696b7d6`) `crates/oxide-app/src/main.rs` — Single-instance TCP IPC now requires random auth token, caps reads at 4096 bytes, rejects UNC paths, validates `.is_dir() && .git`, and removes `.unwrap()`.
 - [ ] **RACE-01** `crates/oxide-app/src/app.rs:7709-7745, 4021-4051` — No per-repo write mutex/queue; concurrent writes and `auto_fetch` race `.git/index.lock`
 - [ ] **RACE-02** `crates/oxide-app/src/app.rs:480-645, 2584-2625, 2669-2680` — Missing `repo_gen` guard on `WorkerEvent`s lets stale repo results overwrite active repo
-- [ ] **RACE-03** `crates/oxide-core/src/watcher.rs:85, 96, 113, 119`, `crates/oxide-app/src/app.rs:3992-4006` — Watcher debounce starvation, swallowed overflow errors, case-sensitive ignores, thread-per-batch storms
+- [x] **RACE-03** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Added `max_wait` cap against debounce starvation, error-triggered `StructuralChange` rescan, 256-path `pending` cap, and `normalize_watch_rel_path` (verbatim `\\?\` + case-insensitive).
 - [ ] **PERF-02** `crates/oxide-app/src/app.rs:13753-13764, 26441, 27171, 12668` — Synchronous full-file reads, `metadata`, `detect_index_lock`, and `has_cherry_pick_in_progress` inside `render()`
 - [x] **PERF-03** (`app.rs`) — Debounced `config.save()` 500 ms off the render thread during window resize/move.
 - [ ] **PERF-04** `crates/oxide-app/src/app.rs:20198-20230, 14191-14200` — Unvirtualized `pr_diff_scroll_body` and per-frame `diff_rows.clone()` in wrapped mode
@@ -110,7 +110,7 @@
 ### Low & Tooling (14)
 - [ ] **PARSE-03** `crates/oxide-core/src/git_ops.rs:4647, 4668` — Conflict resolution converts CRLF files to LF
 - [ ] **PARSE-04** `crates/oxide-core/src/git_ops.rs:4608-4614` — Misaligned ancestor slice in `parse_conflict_file` fallback
-- [ ] **WIN-01** `crates/oxide-core/src/watcher.rs:51-53, 58, 86` — Missing `\\?\` strip and case-insensitive checks in watcher
+- [x] **WIN-01** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Strips `\\?\` extended-length prefix and performs case-insensitive comparisons on Windows.
 - [ ] **PERF-10** `crates/oxide-core/src/git_ops.rs:453-460` — Racy-git `mtime.nsecs` blind spot and `u32` file size truncation in incremental cache
 - [ ] **CORR-07** `crates/oxide-core/src/git_ops.rs:5079, 3340, 3424` — Potential multi-byte slice panic in `fetch_submodules` and `join().unwrap()` panics
 - [ ] **SEC-16** `crates/oxide-core/src/git_ops.rs:3665` — `__oxide_no_hooks__` placeholder dir instead of `NUL`/`/dev/null`
