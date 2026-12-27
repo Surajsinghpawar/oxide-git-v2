@@ -519,6 +519,10 @@ enum WorkerEvent {
     DeviceFlowStarted(Result<(String, String, String, String, String, u64), String>),
     DeviceFlowDone(Result<(String, String, String), String>),
     RepoWarningsLoaded(Vec<String>),
+    PreviewDocBadgeLoaded {
+        path: String,
+        badge: Option<(String, String, String)>,
+    },
     ExplorerStatusLoaded(bool),
     StartupRepoRootDiscovered(PathBuf),
     BranchDiffLoaded {
@@ -1224,6 +1228,7 @@ pub struct OxideGitApp {
     device_client_id_input: Entity<TextInput>,
     diff_line_ending: Option<&'static str>,
     diff_encoding: Option<&'static str>,
+    preview_doc_badge: Option<(String, String, String)>,
     repo_warnings: Vec<String>,
     explorer_enabled: bool,
     device_pending: Option<(String, String, String)>,
@@ -2071,6 +2076,7 @@ impl OxideGitApp {
             device_client_id_input,
             diff_line_ending: None,
             diff_encoding: None,
+            preview_doc_badge: None,
             repo_warnings: Vec::new(),
             explorer_enabled,
             device_pending: None,
@@ -2774,6 +2780,11 @@ impl OxideGitApp {
                 }
                 WorkerEvent::RepoWarningsLoaded(ws) => {
                     self.repo_warnings = ws;
+                }
+                WorkerEvent::PreviewDocBadgeLoaded { path, badge } => {
+                    if self.selected_file.as_ref().is_some_and(|e| e.path == path) {
+                        self.preview_doc_badge = badge;
+                    }
                 }
                 WorkerEvent::ExplorerStatusLoaded(enabled) => {
                     self.explorer_enabled = enabled;
@@ -4872,6 +4883,7 @@ impl OxideGitApp {
         self.image_diff_cache.clear();
         self.diff_line_ending = None;
         self.diff_encoding = None;
+        self.preview_doc_badge = None;
         self.repo_warnings.clear();
         let rw_repo = root.clone();
         let rw_tx = self.tx.clone();
@@ -5060,6 +5072,35 @@ impl OxideGitApp {
         self.conflict_error = None;
         let key = format!("{}:{}:{}:{}", if entry.staged { "S" } else { "U" }, if self.ignore_whitespace { "W" } else { "N" }, self.diff_context_lines, entry.path);
         self.selected_file = Some(entry.clone());
+        self.preview_doc_badge = None;
+        if let Some(kind) = oxide_core::service::detect_preview_kind(&entry.path) {
+            let p_badge = entry.path.clone();
+            let repo_badge = repo.clone();
+            let tx_badge = self.tx.clone();
+            std::thread::spawn(move || {
+                let full = repo_badge.join(&p_badge);
+                let badge = match kind {
+                    oxide_core::service::PreviewKind::Pdf => {
+                        let bytes = std::fs::metadata(&full).ok().map(|m| m.len()).unwrap_or(0);
+                        Some((p_badge.clone(), oxide_core::service::format_bytes_human(bytes), String::new()))
+                    }
+                    oxide_core::service::PreviewKind::Markdown | oxide_core::service::PreviewKind::Csv => {
+                        // Cap preview read at 2 MB so huge CSV/MD files never stall or spike RAM.
+                        let len = std::fs::metadata(&full).ok().map(|m| m.len()).unwrap_or(u64::MAX);
+                        if len <= 2 * 1024 * 1024 {
+                            std::fs::read_to_string(&full).ok().and_then(|txt| {
+                                oxide_core::service::summarize_preview_doc(&p_badge, &txt)
+                                    .map(|sum| (p_badge.clone(), sum, txt))
+                            })
+                        } else {
+                            Some((p_badge.clone(), oxide_core::service::format_bytes_human(len), String::new()))
+                        }
+                    }
+                    _ => None,
+                };
+                let _ = tx_badge.send(WorkerEvent::PreviewDocBadgeLoaded { path: p_badge, badge });
+            });
+        }
         if let Some(cached) = self.diff_cache.get(&key).cloned() {
             self.timing.record("file_diff", cached.backend, 0.01, cached.lines.len(), false, true, entry.path);
             self.set_current_diff(cached);
@@ -12772,7 +12813,7 @@ impl OxideGitApp {
             )
             .when(op != ActiveGitOp::None, |d| {
                 let sf = staged_files.clone();
-                let is_cp = self.repo_path.as_ref().is_some_and(|r| git_ops::has_cherry_pick_in_progress(r));
+                let is_cp = op == ActiveGitOp::CherryPick;
                 d.child(
                     div()
                         .flex()
@@ -13853,23 +13894,7 @@ impl OxideGitApp {
                                 d.child(pill_badge(enc, p.mod_fg, p.mod_bg))
                             })
                             .when_some(
-                                self.repo_path.as_ref().and_then(|repo| {
-                                    let sel = self.selected_file.as_ref()?;
-                                    match oxide_core::service::detect_preview_kind(&sel.path) {
-                                        Some(oxide_core::service::PreviewKind::Pdf) => {
-                                            let bytes = std::fs::metadata(repo.join(&sel.path)).ok().map(|m| m.len()).unwrap_or(0);
-                                            let sum = oxide_core::service::format_bytes_human(bytes);
-                                            Some((sel.path.clone(), sum, String::new()))
-                                        }
-                                        Some(oxide_core::service::PreviewKind::Markdown)
-                                        | Some(oxide_core::service::PreviewKind::Csv) => {
-                                            let txt = std::fs::read_to_string(repo.join(&sel.path)).ok()?;
-                                            let sum = oxide_core::service::summarize_preview_doc(&sel.path, &txt)?;
-                                            Some((sel.path.clone(), sum, txt))
-                                        }
-                                        _ => None,
-                                    }
-                                }),
+                                self.preview_doc_badge.clone(),
                                 |d, (rp, summary, txt)| {
                                     d.child(
                                         div().id("diff_preview_btn").px(px(6.0)).py(px(2.0)).rounded(px(R_SM))
@@ -27344,7 +27369,7 @@ impl OxideGitApp {
                     vec![
                         div().flex().flex_col().gap(px(SPACE_3))
                             .child({
-                                let lock_age = self.repo_path.as_ref().and_then(|r| git_ops::detect_index_lock(r)).map(|(_, age)| age);
+                                let lock_age = self.index_lock_age_secs;
                         div().px(px(10.0)).py(px(6.0)).rounded(px(R_MD)).bg(rgb(if lock_age.is_some() { p.mod_bg } else { p.bg_panel })).border_1().border_color(rgb(if lock_age.is_some() { p.mod_fg } else { p.border_subtle }))
                             .flex().items_center().justify_between().gap(px(8.0))
                             .child(div().text_size(px(11.0)).text_color(rgb(if lock_age.is_some() { p.mod_fg } else { p.text_muted })).child(match lock_age {
@@ -29715,5 +29740,16 @@ mod pr_markdown_tests {
                 "DATA-03: {id} must open Modal::ConfirmBulkAction before mutating"
             );
         }
+    }
+
+    #[test]
+    fn perf_02_render_removes_sync_file_read_and_lock_checks() {
+        let src = include_str!("app.rs");
+        let needle_cp = concat!("git_ops::", "has_cherry_pick_in_progress(");
+        let needle_lock = concat!("let lock_age = self.repo_path.as_ref().and_then(|r| ", "git_ops::detect_index_lock(r))");
+        let needle_read = concat!("let txt = std::fs::", "read_to_string(repo.join(&sel.path))");
+        assert!(!src.contains(needle_cp));
+        assert!(!src.contains(needle_lock));
+        assert!(!src.contains(needle_read));
     }
 }
