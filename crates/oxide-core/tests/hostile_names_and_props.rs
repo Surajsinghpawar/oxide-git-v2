@@ -769,3 +769,22 @@ fn batch_m1_url_encoding_html_escape_and_bulk_discard_safety() {
     );
     assert!(err.is_err());
 }
+
+#[test]
+fn batch_m2_extreme_timestamp_and_bounded_sniffer() {
+    // CORR-03: i64::MAX must not panic or wrap in format_local_date.
+    let s = oxide_core::models::format_local_date(i64::MAX);
+    assert!(!s.is_empty());
+
+    // PARSE-02: detect_index_lock works in linked worktrees (uses resolve_git_dir).
+    let tmp = std::env::temp_dir().join(format!("oxide-wt-lock-{}", std::process::id()));
+    let real_gd = tmp.join("gd");
+    let wt = tmp.join("wt");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&real_gd).unwrap();
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(real_gd.join("index.lock"), "").unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", real_gd.display())).unwrap();
+    assert!(git_ops::detect_index_lock(&wt).is_some());
+    let _ = std::fs::remove_dir_all(&tmp);
+}

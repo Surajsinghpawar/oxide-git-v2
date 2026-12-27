@@ -37,7 +37,8 @@ fn base64_encode(input: &[u8]) -> String {
 fn git_cmd(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(repo)
-        .args(["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat"])
+        .args(["-c", "core.fsmonitor=false", "-c", "diff.external=", "-c", "core.pager=cat", "-c", "core.quotepath=false"])
+        .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -372,7 +373,7 @@ pub fn fetch_status_incremental_gix(
     let cache_mutex = INCR_CACHE.get_or_init(|| Mutex::new(None));
     let mut guard = cache_mutex.lock().unwrap_or_else(|e| e.into_inner());
 
-    let idx_path = repo.join(".git").join("index");
+    let idx_path = resolve_git_dir(repo).join("index");
     let (cur_mtime, cur_len) = stat_file_sig(&idx_path);
     let need_reload = match guard.as_ref() {
         Some(c) => {
@@ -2705,7 +2706,7 @@ fn parse_hunk_starts(header: &str) -> Option<(u32, u32)> {
 
 /// Detects whether `.git/index.lock` exists and returns `(path, age_secs)`.
 pub fn detect_index_lock(repo: &Path) -> Option<(PathBuf, u64)> {
-    let lock = repo.join(".git").join("index.lock");
+    let lock = resolve_git_dir(repo).join("index.lock");
     let meta = std::fs::metadata(&lock).ok()?;
     let age_secs = meta
         .modified()
@@ -2718,7 +2719,7 @@ pub fn detect_index_lock(repo: &Path) -> Option<(PathBuf, u64)> {
 
 /// Removes a stale `.git/index.lock` file after explicit user confirmation.
 pub fn remove_index_lock(repo: &Path) -> Result<(), String> {
-    let lock = repo.join(".git").join("index.lock");
+    let lock = resolve_git_dir(repo).join("index.lock");
     if !lock.exists() {
         return Ok(());
     }
@@ -2908,9 +2909,15 @@ pub fn delete_branches_safe(repo: &Path, branches: &[String]) -> (Vec<String>, V
 
 /// Detects dominant line ending style of a working-tree text file (`"CRLF"`, `"LF"`, or `"Mixed"`).
 pub fn detect_line_endings(repo: &Path, rel_path: &str) -> Option<&'static str> {
+    use std::io::Read;
     let full = repo.join(rel_path);
-    let data = std::fs::read(&full).ok()?;
-    let sample = &data[..data.len().min(65_536)];
+    let mut data = Vec::new();
+    std::fs::File::open(&full)
+        .ok()?
+        .take(65_536)
+        .read_to_end(&mut data)
+        .ok()?;
+    let sample = &data[..];
     if sample.contains(&0) {
         return None;
     }
@@ -3497,7 +3504,10 @@ pub fn load_cherry_pick_compare_fast(
     let (src_res, tgt_res) = std::thread::scope(|s| {
         let h1 = s.spawn(|| load_branch_commits_gix(repo, source_branch, lim, now_secs));
         let h2 = s.spawn(|| load_branch_commits_gix(repo, target_branch, lim, now_secs));
-        (h1.join().unwrap(), h2.join().unwrap())
+        (
+            h1.join().unwrap_or_else(|_| Err("Source branch walk panicked".to_string())),
+            h2.join().unwrap_or_else(|_| Err("Target branch walk panicked".to_string())),
+        )
     });
     let mut source_commits = src_res?;
     let target_commits = tgt_res?;
@@ -3581,7 +3591,10 @@ pub fn load_cherry_pick_compare(
     let (fast_res, meta) = std::thread::scope(|s| {
         let h_fast = s.spawn(|| load_cherry_pick_compare_fast(repo, source_branch, target_branch, max_commits));
         let h_meta = s.spawn(|| compute_cherry_pick_meta(repo, source_branch, target_branch, max_commits));
-        (h_fast.join().unwrap(), h_meta.join().unwrap())
+        (
+            h_fast.join().unwrap_or_else(|_| Err("Fast compare worker panicked".to_string())),
+            h_meta.join().unwrap_or_else(|_| (0, 0, std::collections::HashSet::new())),
+        )
     });
     let mut data = fast_res?;
     data.ahead = meta.0;
@@ -3603,7 +3616,7 @@ pub fn load_cherry_pick_compare(
 /// - If `target_branch` IS the current branch, requires a clean working tree.
 /// Returns `(applied_new_shas, original_target_sha)`.
 pub fn has_cherry_pick_in_progress(repo: &Path) -> bool {
-    repo.join(".git").join("CHERRY_PICK_HEAD").exists()
+    resolve_git_dir(repo).join("CHERRY_PICK_HEAD").exists()
 }
 
 pub fn cherry_pick_continue(repo: &Path) -> Result<String, String> {
@@ -5458,7 +5471,7 @@ pub fn fetch_submodules(repo: &Path) -> Vec<SubmoduleInfo> {
             continue;
         }
         let state = line.chars().next().unwrap_or(' ');
-        let rest = line[1..].trim();
+        let rest = line.chars().next().map(|c| &line[c.len_utf8()..]).unwrap_or("").trim();
         let mut parts = rest.split_whitespace();
         if let (Some(sha), Some(name)) = (parts.next(), parts.next()) {
             list.push(SubmoduleInfo {

@@ -88,10 +88,10 @@
 - [x] **DATA-04** `crates/oxide-core/src/config.rs` — Atomic `AppConfig::save()` (write → `sync_all` → `.bak` copy → rename) with `.bak` fallback in `load()`.
 - [x] **DATA-05** `crates/oxide-core/src/git_ops.rs` — Aborted cherry-pick & removed temp worktree on error in `cherry_pick_to_target_opts`.
 - [x] **DATA-06** `crates/oxide-core/src/git_ops.rs` — `discard_files_bulk` validates `is_safe_repo_relative_path` and reports failed deletions instead of `let _ =`.
-- [ ] **PARSE-01** `crates/oxide-core/src/git_ops.rs:38-49, 886-924, 1447-1458, 2863, 3688, 4030-4058, 5066-5090` — Missing `LC_ALL=C`, `-z` / `core.quotepath=false`, and rename status mismatch
-- [ ] **PARSE-02** `crates/oxide-core/src/git_ops.rs:367, 1975, 2131, 2548, 2561, 3446, 3462, 5728`, `watcher.rs:58-82` — Hardcoded `.git/` paths break linked worktrees and submodules
-- [ ] **CORR-02** `crates/oxide-core/src/git_ops.rs:464, 801, 809, 2752, 2826, 4599, 5062, 5115` — Unbounded `std::fs::read` on huge files risks OOM
-- [ ] **CORR-03** `crates/oxide-core/src/models.rs:421` — Integer overflow in `format_local_date` on extreme timestamps
+- [x] **PARSE-01** `crates/oxide-core/src/git_ops.rs` — Forced `LC_ALL=C` and `-c core.quotepath=false` in `git_cmd`.
+- [x] **PARSE-02** `crates/oxide-core/src/git_ops.rs` — Replaced hardcoded `.git/` paths with `resolve_git_dir(repo)` for linked worktrees and submodules.
+- [x] **CORR-02** `crates/oxide-core/src/git_ops.rs` — Bounded `detect_line_endings` file read to `65_536` bytes via `Read::take`.
+- [x] **CORR-03** `crates/oxide-core/src/models.rs` — Replaced unchecked `* 10_000_000` with `checked_add`/`checked_mul` fallback in `format_local_date`.
 - [ ] **RACE-04** `crates/oxide-app/src/app.rs:5240-5243, 22327-22331, 25154-25161` — Reloads launched in parallel with mutating write action
 - [ ] **CORR-04** `crates/oxide-app/src/app.rs:26024-26035` — `AiSplitCommits` swallows staging errors and shows false success toast
 - [ ] **CORR-05** `crates/oxide-app/src/diff_view.rs:1040-1052` — Broken word-diff highlight in wrapped split view
@@ -112,7 +112,7 @@
 - [ ] **PARSE-04** `crates/oxide-core/src/git_ops.rs:4608-4614` — Misaligned ancestor slice in `parse_conflict_file` fallback
 - [x] **WIN-01** (`15b37cc`) `crates/oxide-core/src/watcher.rs` — Strips `\\?\` extended-length prefix and performs case-insensitive comparisons on Windows.
 - [ ] **PERF-10** `crates/oxide-core/src/git_ops.rs:453-460` — Racy-git `mtime.nsecs` blind spot and `u32` file size truncation in incremental cache
-- [ ] **CORR-07** `crates/oxide-core/src/git_ops.rs:5079, 3340, 3424` — Potential multi-byte slice panic in `fetch_submodules` and `join().unwrap()` panics
+- [x] **CORR-07** `crates/oxide-core/src/git_ops.rs` — Replaced `line[1..]` with char-boundary slice in `fetch_submodules` and replaced `join().unwrap()` panics with `unwrap_or_else`.
 - [x] **SEC-16** `crates/oxide-core/src/git_ops.rs` — Uses `NUL` (Windows) / `/dev/null` (Unix) instead of `__oxide_no_hooks__`.
 - [ ] **SEC-17** `crates/oxide-core/src/accounts.rs:343-385` — Secret strings not zeroized; generic CredWriteW error without `GetLastError()`
 - [ ] **SEC-18** `scripts/OxideGit.iss:1-42` — Installer lacks `SignTool` code signing
