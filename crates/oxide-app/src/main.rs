@@ -112,7 +112,7 @@ fn start_single_instance_listener(tx: std::sync::mpsc::Sender<PathBuf>) {
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
             let mut buf = String::new();
-            let mut c = conn;
+            let c = conn;
             let _ = c.set_read_timeout(Some(Duration::from_millis(200)));
             let _ = c.take(4096).read_to_string(&mut buf);
             if let Some(p) = parse_ipc_message(&buf, &token) {
