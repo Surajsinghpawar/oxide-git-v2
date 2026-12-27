@@ -1,4 +1,4 @@
-use crate::theme::Palette;
+use crate::theme::{r, Palette};
 use gpui::{
     div, prelude::*, px, rgb, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
     KeyDownEvent, Render, Window,
@@ -22,6 +22,8 @@ pub struct TextInput {
     password: bool,
     multiline: bool,
     mono: bool,
+    disabled: bool,
+    error: bool,
     min_height_override: Option<f32>,
     palette: Palette,
     undo_stack: Vec<(String, usize)>,
@@ -51,6 +53,8 @@ impl TextInput {
             password: false,
             multiline: false,
             mono: false,
+            disabled: false,
+            error: false,
             min_height_override: None,
             palette,
             undo_stack: Vec::new(),
@@ -76,6 +80,30 @@ impl TextInput {
     pub fn with_min_height(mut self, min_h: f32) -> Self {
         self.min_height_override = Some(min_h);
         self
+    }
+
+    #[allow(dead_code)]
+    pub fn with_disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        self.disabled = disabled;
+        cx.notify();
+    }
+
+    #[allow(dead_code)]
+    pub fn with_error(mut self, error: bool) -> Self {
+        self.error = error;
+        self
+    }
+
+    #[allow(dead_code)]
+    pub fn set_error(&mut self, error: bool, cx: &mut Context<Self>) {
+        self.error = error;
+        cx.notify();
     }
 
     pub fn set_palette(&mut self, palette: Palette) {
@@ -174,6 +202,12 @@ impl TextInput {
     }
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.disabled {
+            if ev.keystroke.key.as_str() == "escape" {
+                cx.emit(TextInputEvent::Escape);
+            }
+            return;
+        }
         let ks = &ev.keystroke;
         let ctrl = ks.modifiers.control || ks.modifiers.platform;
         let mut changed = false;
@@ -346,7 +380,7 @@ impl TextInput {
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let focused = self.focus_handle.is_focused(window);
+        let focused = !self.disabled && self.focus_handle.is_focused(window);
         let is_empty = self.value.is_empty();
         let display_text = if is_empty {
             self.placeholder.clone()
@@ -368,17 +402,22 @@ impl Render for TextInput {
             (display_text, String::new())
         };
 
-        let min_h = px(self.min_height_override.unwrap_or(if self.multiline { 64.0 } else { 32.0 }));
+        let min_h = r(self.min_height_override.unwrap_or(if self.multiline { 64.0 } else { 32.0 }));
 
         div()
             .id(&self.focus_handle)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_click(cx.listener(|this, _, window, cx| {
-                this.focus_handle.focus(window, cx);
-                cx.notify();
+                if !this.disabled {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
             }))
             .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, _, window, cx| {
+                if this.disabled {
+                    return;
+                }
                 this.focus_handle.focus(window, cx);
                 if this.value.is_empty() {
                     if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
@@ -400,17 +439,26 @@ impl Render for TextInput {
             }))
             .w_full()
             .min_h(min_h)
-            .px(px(if self.mono { 8.0 } else { 10.0 }))
-            .py(px(6.0))
-            .rounded(px(6.0))
-            .bg(rgb(p.bg_input))
+            .px(r(if self.mono { 8.0 } else { 10.0 }))
+            .py(r(6.0))
+            .rounded(r(6.0))
+            .bg(rgb(if self.disabled { p.bg_panel } else { p.bg_input }))
             .border_1()
-            .border_color(rgb(if focused { p.accent } else { p.border }))
+            .border_color(rgb(if self.error {
+                p.del_fg
+            } else if focused {
+                p.accent
+            } else if self.disabled {
+                p.border_subtle
+            } else {
+                p.border
+            }))
+            .when(self.disabled, |d| d.opacity(0.65))
             .when(self.mono, |d| d.font_family("Cascadia Mono"))
             .flex()
             .items_start()
             .overflow_hidden()
-            .cursor_text()
+            .when(!self.disabled, |d| d.cursor_text())
             .text_xs()
             .child(if is_empty {
                 div()

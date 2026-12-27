@@ -159,7 +159,7 @@ impl OxideGitApp {
                 .text_size(px(11.0))
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.tm_filter = ix;
                     cx.notify();
@@ -385,7 +385,7 @@ impl OxideGitApp {
             .into_any_element();
         let ent_c = cx.entity().clone();
         let ent_s = cx.entity().clone();
-        render_dialog_shell(
+        render_dialog_shell_with_focus(
             DialogShellProps {
                 size: DialogSize::Large,
                 kind: DialogKind::Picker,
@@ -405,6 +405,8 @@ impl OxideGitApp {
             },
             body,
             &p,
+            Some(&self.dlg_safe_focus),
+            Some(&self.dlg_primary_focus),
             move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
             move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
             |_, _| {},
@@ -497,7 +499,7 @@ impl OxideGitApp {
                 .text_size(px(11.0))
                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                 .text_color(rgb(if active { p.accent } else { col }))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.mc_filter = ix;
                     cx.notify();
@@ -557,7 +559,7 @@ impl OxideGitApp {
                     .py(px(9.0))
                     .border_b_1()
                     .border_color(rgb(p.border_subtle))
-                    .bg(if is_active { rgb(p.accent_bg) } else { rgba(0x00000000) })
+                    .bg(if is_active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
                     .hover(|s| s.bg(rgb(p.bg_hover)))
                     .flex()
                     .items_center()
@@ -633,7 +635,7 @@ impl OxideGitApp {
         let ent_c = cx.entity().clone();
         let ent_s = cx.entity().clone();
         let ent_all = cx.entity().clone();
-        render_dialog_shell(
+        render_dialog_shell_with_focus(
             DialogShellProps {
                 size: DialogSize::Large,
                 kind: DialogKind::Picker,
@@ -653,6 +655,8 @@ impl OxideGitApp {
             },
             body,
             &p,
+            Some(&self.dlg_safe_focus),
+            Some(&self.dlg_primary_focus),
             move |_, cx| { let _ = ent_c.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
             move |_, cx| { let _ = ent_s.update(cx, |this, cx| { this.modal = None; this.pending_root_focus = true; cx.notify(); }); },
             move |_, cx| { let _ = ent_all.update(cx, |this, cx| this.do_mission_control_fetch_all(cx)); },

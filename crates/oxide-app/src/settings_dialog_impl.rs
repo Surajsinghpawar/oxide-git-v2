@@ -13,7 +13,7 @@ impl OxideGitApp {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        use crate::dialog::{render_dialog_shell, DialogKind, DialogShellProps, DialogSize, DialogTone};
+        use crate::dialog::{DialogKind, DialogShellProps, DialogSize, DialogTone};
         use crate::settings_registry::{
             count_matches_in_category, setting_matches_query, validate_optional_file_path,
             validate_proxy_url, validate_tool_command,
@@ -38,7 +38,7 @@ impl OxideGitApp {
                 .hover(|s| s.bg(rgb(p.bg_hover)))
                 .text_size(px(10.0))
                 .text_color(rgb(p.accent))
-                .cursor_pointer()
+                .cursor_default()
                 .on_click(move |_, window, cx| cb(window, cx))
                 .child("Reset to default")
                 .into_any_element()
@@ -76,7 +76,7 @@ impl OxideGitApp {
                             .bg(if active {
                                 rgb(p.accent_bg)
                             } else {
-                                rgba(0x00000000)
+                                rgba(TRANSPARENT)
                             })
                             .hover(|s| if active { s } else { s.bg(rgb(p.bg_hover)) })
                             .when(dimmed, |d| d.opacity(0.45))
@@ -84,7 +84,7 @@ impl OxideGitApp {
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
@@ -186,7 +186,7 @@ impl OxideGitApp {
                             .items_center()
                             .justify_between()
                             .gap(px(10.0))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
@@ -413,7 +413,7 @@ impl OxideGitApp {
                                         .child(
                                             div()
                                                 .id(("pbt_x", ix))
-                                                .cursor_pointer()
+                                                .cursor_default()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.config.protected_branches.retain(|x| x != &b_rm);
                                                     this.config.save();
@@ -846,7 +846,7 @@ impl OxideGitApp {
                                 .text_size(px(10.5))
                                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.config.ai.provider = kind;
                                     this.config.ai.base_url.clear();
@@ -878,7 +878,7 @@ impl OxideGitApp {
                             .border_color(rgb(p.border_subtle))
                             .text_size(px(10.5))
                             .text_color(rgb(p.accent))
-                            .cursor_pointer()
+                            .cursor_default()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.settings_ai_show_advanced = !this.settings_ai_show_advanced;
                                 cx.notify();
@@ -1015,7 +1015,7 @@ impl OxideGitApp {
                                         .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                         .text_size(px(10.5))
                                         .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                        .cursor_pointer()
+                                        .cursor_default()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.config.ai.cli_tool = v_own.clone();
                                             this.config.save();
@@ -1104,7 +1104,7 @@ impl OxideGitApp {
                                                     cx.notify();
                                                 }))
                                                 .child(icon("icons/external.svg", 10.5, p.accent))
-                                                .child(key_link_lbl),
+                                                .child(div().underline().child(key_link_lbl)),
                                         )
                                     })
                                     .into_any_element(),
@@ -1261,7 +1261,7 @@ impl OxideGitApp {
                                 .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                 .text_size(px(10.5))
                                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_pointer()
+                                .cursor_default()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.config.ai.monthly_budget_usd = amt;
                                     this.config.save();
@@ -1412,8 +1412,8 @@ impl OxideGitApp {
                                         .child(div().id(("s_ai_mf", ix)).px(px(4.0)).rounded(px(2.0))
                                             .bg(rgb(if is_fast { p.accent } else { p.accent_bg }))
                                             .text_size(px(9.5))
-                                            .text_color(rgb(if is_fast { 0xFFFFFF } else { p.accent }))
-                                            .cursor_pointer()
+                                            .text_color(rgb(if is_fast { p.text_on_accent } else { p.accent }))
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let v = m_fast.clone();
                                                 this.config.ai.fast_model = v.clone();
@@ -1426,8 +1426,8 @@ impl OxideGitApp {
                                         .child(div().id(("s_ai_ms", ix)).px(px(4.0)).rounded(px(2.0))
                                             .bg(rgb(if is_smart { p.mod_fg } else { p.mod_bg }))
                                             .text_size(px(9.5))
-                                            .text_color(rgb(if is_smart { 0x111111 } else { p.mod_fg }))
-                                            .cursor_pointer()
+                                            .text_color(rgb(if is_smart { p.text_on_warn } else { p.mod_fg }))
+                                            .cursor_default()
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let v = m_smart.clone();
                                                 this.config.ai.smart_model = v.clone();
@@ -1775,7 +1775,7 @@ impl OxideGitApp {
         let ent_close = cx.entity().clone();
         let ent_safe = cx.entity().clone();
         let ent_save = cx.entity().clone();
-        render_dialog_shell(
+        render_dialog_shell_with_focus(
             DialogShellProps {
                 size: DialogSize::Large,
                 kind: DialogKind::Form,
@@ -1795,10 +1795,13 @@ impl OxideGitApp {
             },
             vec![body_split],
             &p_copy,
+            Some(&self.dlg_safe_focus),
+            Some(&self.dlg_primary_focus),
             move |_, cx| {
                 let _ = ent_close.update(cx, |this, cx| {
                     this.settings_confirm_reset_all = false;
                     this.modal = None;
+                    this.pending_root_focus = true;
                     cx.notify();
                 });
             },
@@ -1806,6 +1809,7 @@ impl OxideGitApp {
                 let _ = ent_safe.update(cx, |this, cx| {
                     this.settings_confirm_reset_all = false;
                     this.modal = None;
+                    this.pending_root_focus = true;
                     cx.notify();
                 });
             },

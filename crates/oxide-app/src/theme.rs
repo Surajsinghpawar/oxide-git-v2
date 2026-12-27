@@ -80,6 +80,23 @@ pub struct Palette {
     pub syn_cmt: u32,
     pub syn_num: u32,
     pub syn_type: u32,
+    // Semantic overlay, contrast & window chrome tokens
+    pub text_on_accent: u32,
+    pub text_on_warn: u32,
+    pub scrim_modal: u32,
+    pub scrim_palette: u32,
+    pub win_close_hover: u32,
+    pub win_close_active: u32,
+    pub diff_filler_bg: u32,
+}
+
+/// Transparent RGBA token for clearing backgrounds/borders without raw hex literals at call sites.
+pub const TRANSPARENT: u32 = 0x00000000;
+
+/// Converts a base-16px design value into GPUI `Rems` so it scales with `window.set_rem_size(...)`.
+#[inline]
+pub const fn r(base_px: f32) -> gpui::Rems {
+    gpui::Rems(base_px / 16.0)
 }
 
 impl Palette {
@@ -118,6 +135,13 @@ impl Palette {
             syn_cmt: 0x6a7382,
             syn_num: 0xe6a870,
             syn_type: 0x78b7f5,
+            text_on_accent: 0xffffff,
+            text_on_warn: 0x111111,
+            scrim_modal: 0x090b0eb0,
+            scrim_palette: 0x090b0e90,
+            win_close_hover: 0xe81123,
+            win_close_active: 0xc50f1f,
+            diff_filler_bg: 0xffffff0a,
         }
     }
 
@@ -156,6 +180,13 @@ impl Palette {
             syn_cmt: 0x86909e,
             syn_num: 0xb45309,
             syn_type: 0x1d4ed8,
+            text_on_accent: 0xffffff,
+            text_on_warn: 0x111111,
+            scrim_modal: 0x090b0eb0,
+            scrim_palette: 0x090b0e90,
+            win_close_hover: 0xe81123,
+            win_close_active: 0xc50f1f,
+            diff_filler_bg: 0x0000000a,
         }
     }
 
