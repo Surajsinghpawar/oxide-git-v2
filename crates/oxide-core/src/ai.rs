@@ -1382,6 +1382,43 @@ pub fn build_bisect_rebase_prompt(
     (sys, user)
 }
 
+/// Validates an AI endpoint URL against unsafe schemes (`file://`), cloud metadata SSRF,
+/// and plaintext HTTP for non-loopback endpoints.
+pub fn validate_ai_endpoint_url(url: &str, allow_http_local: bool) -> Result<String, String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("AI endpoint URL cannot be empty.".to_string());
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(char::is_control) {
+        return Err("Refusing AI endpoint URL containing leading '-' or control characters.".to_string());
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let is_https = low.starts_with("https://");
+    let is_http = low.starts_with("http://");
+    if !is_https && !is_http {
+        return Err("AI endpoint URL must use https:// (or http://localhost for local servers).".to_string());
+    }
+    let after_scheme = if is_https { &low[8..] } else { &low[7..] };
+    let host_port = after_scheme.split('/').next().unwrap_or(after_scheme);
+    let host = host_port
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(host_port);
+    let host_only = if host.starts_with('[') {
+        host.split(']').next().unwrap_or(host).trim_start_matches('[')
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    if host_only == "169.254.169.254" || host_only == "metadata.google.internal" {
+        return Err("Refusing cloud metadata endpoint URL.".to_string());
+    }
+    let is_loopback = matches!(host_only, "localhost" | "127.0.0.1" | "::1");
+    if is_http && !(allow_http_local || is_loopback) {
+        return Err("Non-local AI endpoints must use https://.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Fetches available model IDs from the active provider (`/v1/models` or Ollama `/api/tags`).
 pub fn fetch_available_models(cfg: &AiConfig, auth_token: Option<&str>) -> Result<Vec<String>, String> {
     if cfg.provider == AiProviderKind::Off {
@@ -1416,10 +1453,16 @@ pub fn fetch_available_models(cfg: &AiConfig, auth_token: Option<&str>) -> Resul
     } else {
         return Err("Cannot derive models URL from this endpoint.".to_string());
     };
+    let safe_models_url = validate_ai_endpoint_url(&models_url, cfg.provider.is_local())?;
+    let proto_line = if safe_models_url.to_ascii_lowercase().starts_with("https://") {
+        "proto = \"=https\"\n"
+    } else {
+        "proto = \"=http\"\n"
+    };
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cfg_txt = format!(
-        "url = \"{}\"\nsilent\nshow-error\nlocation\nconnect-timeout = 8\nmax-time = 15\n",
-        escape_curl_val(&models_url)
+        "url = \"{}\"\n{proto_line}silent\nshow-error\nmax-redirs = 0\nconnect-timeout = 8\nmax-time = 15\n",
+        escape_curl_val(&safe_models_url)
     );
     if let Some(tok) = auth_token.filter(|t| !t.trim().is_empty()) {
         cfg_txt.push_str(&format!("header = \"Authorization: Bearer {}\"\n", escape_curl_val(tok.trim())));
@@ -1645,11 +1688,17 @@ fn invoke_ai_chat_streaming_single(
     ));
     std::fs::write(&tmp_body, &body).map_err(|e| e.to_string())?;
     let _stream_body_guard = TempFileGuard(tmp_body.clone());
+    let safe_endpoint = validate_ai_endpoint_url(&endpoint, cfg.provider.is_local())?;
+    let proto_line = if safe_endpoint.to_ascii_lowercase().starts_with("https://") {
+        "proto = \"=https\"\n"
+    } else {
+        "proto = \"=http\"\n"
+    };
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cfg_txt = format!(
-        "url = \"{}\"\nrequest = \"POST\"\nsilent\nshow-error\nlocation\nno-buffer\nconnect-timeout = 8\nmax-time = 20\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\ndata-binary = \"@{}\"\n",
-        escape_curl_val(&endpoint),
-        tmp_body.to_string_lossy().replace('\\', "/")
+        "url = \"{}\"\n{proto_line}request = \"POST\"\nsilent\nshow-error\nmax-redirs = 0\nno-buffer\nconnect-timeout = 8\nmax-time = 20\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\ndata-binary = \"@{}\"\n",
+        escape_curl_val(&safe_endpoint),
+        escape_curl_val(&tmp_body.to_string_lossy().replace('\\', "/"))
     );
     if let Some(tok) = auth_token.filter(|t| !t.trim().is_empty()) {
         cfg_txt.push_str(&format!("header = \"Authorization: Bearer {}\"\n", escape_curl_val(tok.trim())));
@@ -2043,10 +2092,16 @@ fn curl_post_json(
     json_body: &str,
     timeout_secs: u64,
 ) -> Result<(u16, String), String> {
+    let safe_url = validate_ai_endpoint_url(url, false)?;
+    let proto_line = if safe_url.to_ascii_lowercase().starts_with("https://") {
+        "proto = \"=https\"\n"
+    } else {
+        "proto = \"=http\"\n"
+    };
     let curl_bin = if cfg!(target_os = "windows") { "curl.exe" } else { "curl" };
     let mut cfg = format!(
-        "url = \"{}\"\nrequest = \"POST\"\nsilent\nshow-error\nlocation\nconnect-timeout = 10\nmax-time = {timeout_secs}\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\n",
-        escape_curl_val(url)
+        "url = \"{}\"\n{proto_line}request = \"POST\"\nsilent\nshow-error\nmax-redirs = 0\nconnect-timeout = 10\nmax-time = {timeout_secs}\nheader = \"Content-Type: application/json\"\nheader = \"User-Agent: OxideGit/1.0\"\n",
+        escape_curl_val(&safe_url)
     );
     let (proxy, ca) = current_network_options();
     if !proxy.is_empty() {

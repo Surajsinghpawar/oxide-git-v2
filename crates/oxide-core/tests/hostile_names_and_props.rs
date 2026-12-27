@@ -655,3 +655,24 @@ fn sec_06_git_cmd_neutralizes_untrusted_fsmonitor_and_ext_diff() {
 
     assert!(!marker.exists(), "SEC-06: untrusted .git/config executed command!");
 }
+
+#[test]
+fn ai_03_endpoint_validator_blocks_file_ssrf_and_plaintext_cloud() {
+    use oxide_core::ai::validate_ai_endpoint_url;
+    for bad in [
+        "file:///etc/passwd",
+        "http://api.openai.com/v1/chat/completions",
+        "http://169.254.169.254/latest/meta-data/",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "-https://api.openai.com/v1/chat/completions",
+        "https://api.openai.com/v1\n/chat",
+    ] {
+        assert!(
+            validate_ai_endpoint_url(bad, false).is_err(),
+            "AI-03: expected {bad:?} to be rejected"
+        );
+    }
+    assert!(validate_ai_endpoint_url("https://api.openai.com/v1/chat/completions", false).is_ok());
+    assert!(validate_ai_endpoint_url("http://localhost:11434/v1/chat/completions", true).is_ok());
+    assert!(validate_ai_endpoint_url("http://127.0.0.1:1234/v1/chat/completions", false).is_ok());
+}
