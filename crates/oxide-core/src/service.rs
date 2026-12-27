@@ -223,9 +223,17 @@ pub fn restore_discard_backup(
     rel_path: &str,
     backup_path: &std::path::Path,
 ) -> Result<(), String> {
+    if !crate::ai::is_safe_repo_relative_path(rel_path) {
+        return Err(format!("Refusing unsafe restore path: {rel_path}"));
+    }
     let dst = repo.join(rel_path);
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
+        if let (Ok(canon_repo), Ok(canon_parent)) = (repo.canonicalize(), parent.canonicalize()) {
+            if !canon_parent.starts_with(&canon_repo) {
+                return Err(format!("Refusing restore path outside repository: {rel_path}"));
+            }
+        }
     }
     std::fs::copy(backup_path, &dst).map_err(|e| format!("Failed to restore backup: {e}"))?;
     let _ = std::fs::remove_file(backup_path);

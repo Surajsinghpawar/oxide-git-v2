@@ -275,7 +275,6 @@ fn safe_repo_path_validator_blocks_classic_traversal() {
 }
 
 #[test]
-#[ignore = "Known finding SEC-08: is_safe_repo_relative_path is case-sensitive and misses Windows reserved names / trailing dots"]
 fn safe_repo_path_validator_blocks_windows_edge_cases() {
     for bad in [
         ".GIT/config",
