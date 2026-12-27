@@ -591,3 +591,29 @@ fn sec_10_credential_fill_rejects_newline_injection() {
     assert_eq!(ok, "protocol=https\nhost=github.com\nusername=alice\n\n");
     assert!(!normalize_host("github.com\r\nevil").contains('\n'));
 }
+
+#[test]
+fn sec_05_graphql_payloads_use_variables_and_support_ghe_hosts() {
+    use oxide_core::github::{
+        build_enable_auto_merge_payload, build_resolve_thread_payload, build_set_pr_draft_payload,
+        graphql_url_for_host, MergeMethod,
+    };
+    let evil = r#"PR_1" }) { __typename } x: deleteBranch(input: { a: ""#;
+    let p1: serde_json::Value =
+        serde_json::from_str(&build_enable_auto_merge_payload(evil, MergeMethod::Squash)).unwrap();
+    assert!(!p1["query"].as_str().unwrap().contains("deleteBranch"));
+    assert_eq!(p1["variables"]["id"].as_str().unwrap(), evil);
+
+    let p2: serde_json::Value =
+        serde_json::from_str(&build_resolve_thread_payload(evil, true)).unwrap();
+    assert!(!p2["query"].as_str().unwrap().contains("deleteBranch"));
+    assert_eq!(p2["variables"]["id"].as_str().unwrap(), evil);
+
+    let p3: serde_json::Value = serde_json::from_str(&build_set_pr_draft_payload(evil, true)).unwrap();
+    assert!(!p3["query"].as_str().unwrap().contains("deleteBranch"));
+    assert_eq!(p3["variables"]["id"].as_str().unwrap(), evil);
+
+    assert_eq!(graphql_url_for_host("github.com"), "https://api.github.com/graphql");
+    assert_eq!(graphql_url_for_host("corp.ghe.com"), "https://api.corp.ghe.com/graphql");
+    assert_eq!(graphql_url_for_host("git.acme.internal"), "https://git.acme.internal/api/graphql");
+}

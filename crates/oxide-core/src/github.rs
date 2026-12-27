@@ -972,27 +972,68 @@ pub fn reply_to_pr_review_comment(
     curl_json("POST", &url, Some(token), Some(&payload)).map(|_| ())
 }
 
+/// Computes the GraphQL endpoint URL for github.com, `*.ghe.com`, and GHES hosts.
+pub fn graphql_url_for_host(raw_host: &str) -> String {
+    let h = normalize_host(raw_host);
+    if h.is_empty() || h == "github.com" {
+        "https://api.github.com/graphql".to_string()
+    } else if h.ends_with(".ghe.com") {
+        format!("https://api.{h}/graphql")
+    } else {
+        format!("https://{h}/api/graphql")
+    }
+}
+
+/// Builds a parameterized JSON payload for enabling PR auto-merge (no string interpolation).
+pub fn build_enable_auto_merge_payload(node_id: &str, merge_method: MergeMethod) -> String {
+    let m = match merge_method {
+        MergeMethod::Merge => "MERGE",
+        MergeMethod::Squash => "SQUASH",
+        MergeMethod::Rebase => "REBASE",
+    };
+    serde_json::json!({
+        "query": "mutation($id: ID!, $method: PullRequestMergeMethod!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) { pullRequest { number } } }",
+        "variables": { "id": node_id.trim(), "method": m }
+    })
+    .to_string()
+}
+
+/// Builds a parameterized JSON payload for resolving/unresolving a PR review thread.
+pub fn build_resolve_thread_payload(thread_id: &str, resolved: bool) -> String {
+    let query = if resolved {
+        "mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"
+    } else {
+        "mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"
+    };
+    serde_json::json!({
+        "query": query,
+        "variables": { "id": thread_id.trim() }
+    })
+    .to_string()
+}
+
+/// Builds a parameterized JSON payload for converting a PR to draft or marking ready.
+pub fn build_set_pr_draft_payload(node_id: &str, to_draft: bool) -> String {
+    let query = if to_draft {
+        "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
+    } else {
+        "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }"
+    };
+    serde_json::json!({
+        "query": query,
+        "variables": { "id": node_id.trim() }
+    })
+    .to_string()
+}
+
 pub fn enable_pr_auto_merge(
     remote: &GitHubRemote,
     token: &str,
     node_id: &str,
     merge_method: MergeMethod,
 ) -> Result<(), String> {
-    let m = match merge_method {
-        MergeMethod::Merge => "MERGE",
-        MergeMethod::Squash => "SQUASH",
-        MergeMethod::Rebase => "REBASE",
-    };
-    let mutation = format!(
-        "mutation {{ enablePullRequestAutoMerge(input: {{ pullRequestId: \"{}\", mergeMethod: {m} }}) {{ pullRequest {{ number }} }} }}",
-        node_id.trim()
-    );
-    let graphql_url = if remote.host.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com/graphql".to_string()
-    } else {
-        format!("https://{}/api/graphql", remote.host)
-    };
-    let payload = serde_json::json!({ "query": mutation }).to_string();
+    let graphql_url = graphql_url_for_host(&remote.host);
+    let payload = build_enable_auto_merge_payload(node_id, merge_method);
     let resp = curl_json("POST", &graphql_url, Some(token), Some(&payload))?;
     if resp.contains("\"errors\"") {
         return Err(format!("GitHub GraphQL error: {}", resp.chars().take(240).collect::<String>()));
@@ -1006,17 +1047,8 @@ pub fn resolve_pr_review_thread(
     thread_id: &str,
     resolved: bool,
 ) -> Result<(), String> {
-    let op = if resolved { "resolveReviewThread" } else { "unresolveReviewThread" };
-    let mutation = format!(
-        "mutation {{ {op}(input: {{ threadId: \"{}\" }}) {{ thread {{ isResolved }} }} }}",
-        thread_id.trim()
-    );
-    let graphql_url = if remote.host.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com/graphql".to_string()
-    } else {
-        format!("https://{}/api/graphql", remote.host)
-    };
-    let payload = serde_json::json!({ "query": mutation }).to_string();
+    let graphql_url = graphql_url_for_host(&remote.host);
+    let payload = build_resolve_thread_payload(thread_id, resolved);
     let resp = curl_json("POST", &graphql_url, Some(token), Some(&payload))?;
     if resp.contains("\"errors\"") {
         return Err(format!("GitHub GraphQL error: {}", resp.chars().take(240).collect::<String>()));
@@ -1206,23 +1238,8 @@ pub fn set_pr_draft(
     if node_id.trim().is_empty() {
         return Err("PR node_id unavailable — click Refresh and try again.".to_string());
     }
-    let mutation = if to_draft {
-        format!(
-            "mutation {{ convertPullRequestToDraft(input: {{ pullRequestId: \"{}\" }}) {{ pullRequest {{ isDraft }} }} }}",
-            node_id.trim()
-        )
-    } else {
-        format!(
-            "mutation {{ markPullRequestReadyForReview(input: {{ pullRequestId: \"{}\" }}) {{ pullRequest {{ isDraft }} }} }}",
-            node_id.trim()
-        )
-    };
-    let graphql_url = if remote.host.eq_ignore_ascii_case("github.com") {
-        "https://api.github.com/graphql".to_string()
-    } else {
-        format!("https://{}/api/graphql", remote.host)
-    };
-    let payload = serde_json::json!({ "query": mutation }).to_string();
+    let graphql_url = graphql_url_for_host(&remote.host);
+    let payload = build_set_pr_draft_payload(node_id, to_draft);
     let resp = curl_json("POST", &graphql_url, Some(token), Some(&payload))?;
     if resp.contains("\"errors\"") {
         return Err(format!("GitHub GraphQL error: {}", resp.chars().take(240).collect::<String>()));
