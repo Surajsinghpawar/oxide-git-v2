@@ -294,30 +294,35 @@ fn safe_repo_path_validator_blocks_windows_edge_cases() {
 }
 
 #[test]
-#[ignore = "Known finding SEC-09: clone_repo_opts_full does not validate leading '-' or ext:: URLs or pass '--'"]
-fn clone_rejects_argument_injection_and_ext_urls() {
+fn sec_04_clone_and_submodule_reject_argument_injection_and_ext_urls() {
     let tmp = std::env::temp_dir().join(format!("oxide-clone-inj-{}", std::process::id()));
     let marker = tmp.join("pwned.txt");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let dest = tmp.join("dest");
 
-    let evil = format!("ext::sh -c 'echo pwn > {}'", marker.display());
-    let res = git_ops::clone_repo_opts_full(
-        &evil,
-        &tmp,
-        "dest",
-        None,
-        false,
-        false,
-        None,
-        None,
-    );
-    let _ = &dest;
+    for evil in [
+        format!("ext::sh -c 'echo pwn > {}'", marker.display()),
+        "--upload-pack=calc".to_string(),
+        "--config=core.sshCommand=calc".to_string(),
+        "-c".to_string(),
+        "https://example.com/a\nrepo.git".to_string(),
+    ] {
+        let res = git_ops::clone_repo_opts_full(&evil, &tmp, "dest", None, false, false, None, None);
+        assert!(res.is_err(), "SEC-04: expected clone({evil:?}) to be rejected");
+        assert!(
+            git_ops::submodule_add(&tmp, &evil, "sub").is_err(),
+            "SEC-04: expected submodule_add({evil:?}) to be rejected"
+        );
+    }
+    assert!(git_ops::submodule_add(&tmp, "https://example.com/a.git", "-bad").is_err());
+    assert!(git_ops::validate_git_remote_url("https://github.com/owner/repo.git").is_ok());
+    assert!(git_ops::validate_git_remote_url("git@github.com:owner/repo.git").is_ok());
+
     let pwned = marker.exists();
     let _ = std::fs::remove_dir_all(&tmp);
+    let _ = &dest;
     assert!(!pwned, "ext:: URL executed code during clone!");
-    assert!(res.is_err(), "expected ext:: URL to be rejected");
 }
 
 #[test]

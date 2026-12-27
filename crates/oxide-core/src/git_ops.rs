@@ -4968,6 +4968,50 @@ pub fn clone_repo_opts_ext(
     clone_repo_opts_full(url, parent_dir, folder_name, shallow_depth, partial_blobless, false, auth_host, auth_token)
 }
 
+/// Validates a Git clone/submodule remote URL or local repo path against argument injection
+/// (leading `-`) and unsafe `ext::` transport helpers.
+pub fn validate_git_remote_url(url: &str) -> Result<String, String> {
+    let u = url.trim();
+    if u.is_empty() {
+        return Err("Repository URL cannot be empty.".to_string());
+    }
+    if u.starts_with('-') {
+        return Err("Refusing repository URL starting with '-'.".to_string());
+    }
+    if u.chars().any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n')) {
+        return Err("Refusing repository URL containing control characters.".to_string());
+    }
+    let low = u.to_ascii_lowercase();
+    if low.starts_with("ext::") {
+        return Err("Refusing unsafe ext:: Git transport URL.".to_string());
+    }
+    if low.starts_with("https://")
+        || low.starts_with("http://")
+        || low.starts_with("ssh://")
+        || low.starts_with("git://")
+        || low.starts_with("file://")
+    {
+        return Ok(u.to_string());
+    }
+    // Allow SCP-style git URLs (e.g. git@github.com:owner/repo.git)
+    if let Some((user_host, path)) = u.split_once(':') {
+        if user_host.contains('@')
+            && !user_host.chars().any(char::is_whitespace)
+            && !path.is_empty()
+        {
+            return Ok(u.to_string());
+        }
+    }
+    // Allow local bare/repo filesystem paths (e.g. C:\repos\origin.git or /tmp/origin.git)
+    let p = Path::new(u);
+    if p.exists() {
+        return Ok(u.to_string());
+    }
+    Err(format!(
+        "Unsupported repository URL scheme: {u}. Use https://, http://, ssh://, git@, file://, or an existing local repository path."
+    ))
+}
+
 pub fn clone_repo_opts_full(
     url: &str,
     parent_dir: &Path,
@@ -4978,8 +5022,9 @@ pub fn clone_repo_opts_full(
     auth_host: Option<&str>,
     auth_token: Option<&str>,
 ) -> Result<PathBuf, String> {
+    let safe_url = validate_git_remote_url(url)?;
     let target = if folder_name.trim().is_empty() {
-        let name = url
+        let name = safe_url
             .trim_end_matches('/')
             .rsplit('/')
             .next()
@@ -4990,7 +5035,7 @@ pub fn clone_repo_opts_full(
         parent_dir.join(folder_name.trim())
     };
     let mut cmd = Command::new("git");
-    cmd.arg("clone");
+    cmd.args(["-c", "protocol.ext.allow=never", "clone"]);
     let depth_s = shallow_depth.map(|d| d.max(1).to_string());
     if let Some(ref ds) = depth_s {
         cmd.args(["--depth", ds]);
@@ -5001,7 +5046,7 @@ pub fn clone_repo_opts_full(
     if sparse {
         cmd.arg("--sparse");
     }
-    cmd.args([url, &target.to_string_lossy()])
+    cmd.args(["--", &safe_url, &target.to_string_lossy()])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .stdout(Stdio::piped())
@@ -5294,15 +5339,15 @@ pub fn open_external_mergetool(repo: &Path, rel_path: &str) -> Result<(), String
 }
 
 pub fn submodule_add(repo: &Path, url: &str, path: &str) -> Result<String, String> {
-    let u = url.trim();
+    let u = validate_git_remote_url(url)?;
     let p = path.trim();
-    if u.is_empty() {
-        return Err("Submodule URL cannot be empty.".to_string());
+    if p.starts_with('-') {
+        return Err("Refusing submodule path starting with '-'.".to_string());
     }
     if p.is_empty() {
-        run_git(repo, &["submodule", "add", u])
+        run_git(repo, &["-c", "protocol.ext.allow=never", "submodule", "add", "--", &u])
     } else {
-        run_git(repo, &["submodule", "add", u, p])
+        run_git(repo, &["-c", "protocol.ext.allow=never", "submodule", "add", "--", &u, p])
     }
 }
 
