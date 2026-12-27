@@ -1101,6 +1101,8 @@ pub struct OxideGitApp {
     show_timings: bool,
     busy: bool,
     busy_label: String,
+    write_lock: Arc<std::sync::Mutex<()>>,
+    in_flight_writes: usize,
     // toast_stack replaces legacy single toast field
     ram_mb: f64,
     last_ram_check: Instant,
@@ -1940,6 +1942,8 @@ impl OxideGitApp {
             show_timings: false,
             busy: false,
             busy_label: String::new(),
+            write_lock: Arc::new(std::sync::Mutex::new(())),
+            in_flight_writes: 0,
             // toast_stack initialized above
             ram_mb: process_memory_mb(),
             last_ram_check: Instant::now(),
@@ -3892,8 +3896,11 @@ impl OxideGitApp {
                     clear_commit,
                     open_path,
                 } => {
-                    self.busy = false;
-                    self.busy_label.clear();
+                    self.in_flight_writes = self.in_flight_writes.saturating_sub(1);
+                    self.busy = self.in_flight_writes > 0;
+                    if !self.busy {
+                        self.busy_label.clear();
+                    }
                     self.is_offline = false;
                     if let Some(oid) = optimistic_id {
                         self.optimistic_rollbacks.remove(&oid);
@@ -3963,8 +3970,11 @@ impl OxideGitApp {
                     );
                 }
                 WorkerEvent::ActionError { error, optimistic_id } => {
-                    self.busy = false;
-                    self.busy_label.clear();
+                    self.in_flight_writes = self.in_flight_writes.saturating_sub(1);
+                    self.busy = self.in_flight_writes > 0;
+                    if !self.busy {
+                        self.busy_label.clear();
+                    }
                     self.gh_rate_limit.on_error(&error, Instant::now());
                     if let Some(oid) = optimistic_id {
                         if let Some(rb) = self.optimistic_rollbacks.remove(&oid) {
@@ -4050,8 +4060,10 @@ impl OxideGitApp {
                 let (host, tok) = self.active_auth();
                 let gh_bg = self.github_remote.clone();
                 let prev_behind = self.status.behind;
+                let lock = self.write_lock.clone();
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
+                    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
                     if let (Some(_gh), Some(tk)) = (gh_bg, &tok) {
                         let h = host.as_deref().unwrap_or("github.com");
                         if let Ok(items) = github::list_user_notifications(h, tk) {
@@ -4824,6 +4836,8 @@ impl OxideGitApp {
         }
         self.config.save();
         self.repo_path = Some(root.clone());
+        self.write_lock = Arc::new(std::sync::Mutex::new(()));
+        self.in_flight_writes = 0;
         self.pending_root_focus = true;
         self.has_fetched_repo = false;
         self.preflight_cache.clear();
@@ -7787,24 +7801,29 @@ impl OxideGitApp {
             self.optimistic_rollbacks.insert(id, rb);
             id
         });
+        self.in_flight_writes += 1;
         self.busy = true;
         self.busy_label = label.to_string();
+        let lock = self.write_lock.clone();
         let tx = self.tx.clone();
-        std::thread::spawn(move || match f() {
-            Ok(msg) => {
-                let _ = tx.send(WorkerEvent::ActionDone {
-                    message: msg,
-                    refresh,
-                    optimistic_id,
-                    clear_commit,
-                    open_path: None,
-                });
-            }
-            Err(e) => {
-                let _ = tx.send(WorkerEvent::ActionError {
-                    error: e,
-                    optimistic_id,
-                });
+        std::thread::spawn(move || {
+            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            match f() {
+                Ok(msg) => {
+                    let _ = tx.send(WorkerEvent::ActionDone {
+                        message: msg,
+                        refresh,
+                        optimistic_id,
+                        clear_commit,
+                        open_path: None,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::ActionError {
+                        error: e,
+                        optimistic_id,
+                    });
+                }
             }
         });
     }
@@ -29545,5 +29564,17 @@ mod pr_markdown_tests {
             "PERF-03: render() must not call self.config.save() synchronously on resize/move"
         );
         assert!(slice.contains("config_dirty_since"));
+    }
+
+    #[test]
+    fn race_01_write_actions_serialize_with_lock_and_counter() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("fn run_write_action_optimistic(")
+            .expect("run_write_action_optimistic exists");
+        let body = &src[start..start + 950];
+        assert!(body.contains("in_flight_writes += 1"));
+        assert!(body.contains("self.write_lock.clone()"));
+        assert!(body.contains("lock.lock()"));
     }
 }
