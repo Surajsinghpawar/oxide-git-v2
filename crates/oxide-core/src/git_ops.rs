@@ -5609,24 +5609,27 @@ pub fn fetch_single_commit_diff_preview(repo: &Path, sha: &str) -> Result<String
     Ok(lines.join("\n"))
 }
 
+/// Constant PowerShell script for native Windows toast notifications.
+/// Text is read from `$env:OXIDE_TOAST_TITLE` and `$env:OXIDE_TOAST_BODY` (never interpolated).
+pub const WINDOWS_TOAST_PS_SCRIPT: &str = "\
+    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
+    $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
+    $n = $x.GetElementsByTagName('text'); \
+    $n.Item(0).AppendChild($x.CreateTextNode($env:OXIDE_TOAST_TITLE)) > $null; \
+    $n.Item(1).AppendChild($x.CreateTextNode($env:OXIDE_TOAST_BODY)) > $null; \
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('OxideGit').Show([Windows.UI.Notifications.ToastNotification]::new($x))";
+
 /// Fires a best-effort native Windows toast notification (non-blocking, no extra dependencies).
 pub fn send_windows_toast(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     {
-        let esc = |s: &str| s.replace('\'', "''").replace(['<', '>', '&', '"'], " ");
-        let t = esc(title);
-        let b = esc(body);
-        let ps = format!(
-            "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null; \
-             $x = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); \
-             $n = $x.GetElementsByTagName('text'); \
-             $n.Item(0).AppendChild($x.CreateTextNode('{t}')) > $null; \
-             $n.Item(1).AppendChild($x.CreateTextNode('{b}')) > $null; \
-             [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('OxideGit').Show([Windows.UI.Notifications.ToastNotification]::new($x))"
-        );
+        let t = title.replace(['\0', '\r', '\n'], " ");
+        let b = body.replace(['\0', '\r', '\n'], " ");
         std::thread::spawn(move || {
             let _ = Command::new("powershell.exe")
-                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", WINDOWS_TOAST_PS_SCRIPT])
+                .env("OXIDE_TOAST_TITLE", t)
+                .env("OXIDE_TOAST_BODY", b)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
         });

@@ -560,3 +560,22 @@ fn data_02_stash_rename_stores_before_drop_and_preserves_on_bad_ref() {
         orig_oid
     );
 }
+
+#[test]
+fn sec_07_windows_toast_script_uses_env_vars_not_interpolation() {
+    let ps = git_ops::WINDOWS_TOAST_PS_SCRIPT;
+    assert!(ps.contains("$env:OXIDE_TOAST_TITLE"));
+    assert!(ps.contains("$env:OXIDE_TOAST_BODY"));
+    assert!(!ps.contains("'{t}'") && !ps.contains("'{b}'"));
+    #[cfg(target_os = "windows")]
+    {
+        let check = format!(
+            "$t=$null;$e=$null;$a=[System.Management.Automation.Language.Parser]::ParseInput(@'\n{ps}\n'@,[ref]$t,[ref]$e);$e.Count"
+        );
+        let out = Command::new("pwsh")
+            .args(["-NoProfile", "-Command", &check])
+            .output()
+            .expect("pwsh available");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+    }
+}
