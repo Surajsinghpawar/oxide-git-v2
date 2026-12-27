@@ -6311,14 +6311,26 @@ impl OxideGitApp {
     /// Guards every AI feature so unconfigured / unauthenticated users always get a clear
     /// prompt to connect an AI provider (with one-click Open AI Settings & Browser Sign-In).
     fn ensure_ai_ready_or_prompt(&mut self, feature: &str, cx: &mut Context<Self>) -> bool {
-        if self.is_ai_menu_visible() {
-            return true;
+        if !self.is_ai_menu_visible() {
+            self.modal = Some(Modal::AiSetupRequired {
+                feature: feature.to_string(),
+            });
+            cx.notify();
+            return false;
         }
-        self.modal = Some(Modal::AiSetupRequired {
-            feature: feature.to_string(),
-        });
-        cx.notify();
-        false
+        if self.config.ai.needs_cloud_consent() {
+            self.settings_category = SettingsCategory::Ai;
+            self.open_settings_modal(cx);
+            self.set_toast(
+                format!(
+                    "Review and accept the Cloud Data Notice in Settings → AI assistant before using {feature}."
+                ),
+                false,
+            );
+            cx.notify();
+            return false;
+        }
+        true
     }
 
     /// Returns `true` only when AI is configured and authenticated/ready — controls the top-level `AI ▾` menu.
@@ -29492,6 +29504,23 @@ mod pr_markdown_tests {
         assert!(
             !body.contains("list_changed_paths_between"),
             "PERF-01: Modal::BranchDiff must not call list_changed_paths_between during render"
+        );
+    }
+
+    #[test]
+    fn ai_gate_enforces_cloud_consent() {
+        let src = include_str!("app.rs");
+        let start = src
+            .find("fn ensure_ai_ready_or_prompt(")
+            .expect("ensure_ai_ready_or_prompt exists");
+        let end = src[start..]
+            .find("fn is_ai_menu_visible(")
+            .map(|rel| start + rel)
+            .expect("is_ai_menu_visible exists");
+        let body = &src[start..end];
+        assert!(
+            body.contains("needs_cloud_consent()"),
+            "AI-04: ensure_ai_ready_or_prompt must enforce needs_cloud_consent()"
         );
     }
 }

@@ -59,14 +59,14 @@
 
 ### High (21)
 - [ ] **DATA-01** `crates/oxide-core/src/git_ops.rs:1513-1558` — `remove_files_from_commit` partial failure / empty-commit guard leaves overwritten/deleted worktree files unrestored; skips unstaged-edit, active-op, and root-commit checks
-- [ ] **DATA-02** `crates/oxide-core/src/git_ops.rs:4140-4150` — `stash_rename` drops stash before `stash store` (non-atomic data loss window)
+- [x] **DATA-02** (`60c3802`) `crates/oxide-core/src/git_ops.rs` — `stash_rename` now rewrites only the stash reflog message field via temp file + atomic rename (never drops `refs/stash` first).
 - [ ] **DATA-03** `crates/oxide-app/src/app.rs:15179-15198, 22322-22331, 25154-25160` — Bulk stash drop, bulk tag delete, and `branch -f` force-reset execute with zero confirmation modal
-- [ ] **SEC-05** `crates/oxide-core/src/github.rs:981-984, 1005-1008, 1205-1214` — Unescaped GraphQL string interpolation for `node_id`/`thread_id` (plus `/api/graphql` host bug on `*.ghe.com`)
+- [x] **SEC-05** (`390e372`) `crates/oxide-core/src/github.rs` — Parameterized GraphQL mutations with JSON `variables` and fixed `*.ghe.com` GraphQL URL via `graphql_url_for_host`.
 - [ ] **SEC-06** `crates/oxide-core/src/git_ops.rs:38-49, 856-858, 949, 1804, 3215, 3250, 3611, 5220, 5330` — Untrusted `.git/config` execution (`core.fsmonitor`, `diff.external`, `textconv`)
-- [ ] **SEC-07** `crates/oxide-core/src/git_ops.rs:5350-5363` — `send_windows_toast` vulnerable to PowerShell Unicode smart-quote (`’`) injection in AST (latent: both current callers at `app.rs:4032, 4047` only pass numeric counts, so not currently reachable from a cloned repo)
+- [x] **SEC-07** (`f188a4d`) `crates/oxide-core/src/git_ops.rs` — `send_windows_toast` uses a constant PS script reading `$env:OXIDE_TOAST_TITLE` / `$env:OXIDE_TOAST_BODY` (zero string interpolation).
 - [ ] **SEC-08** `crates/oxide-core/src/ai.rs:890-901`, `git_ops.rs:1349-1354, 1389-1392, 2608-2635, 4132-4137, 4647, 4668`, `service.rs:205-233` — Missing path traversal / symlink / case-insensitive `.GIT` checks on direct FS ops
 - [ ] **SEC-09** `crates/oxide-core/src/git_ops.rs:1148-1169, 1463, 2810, 3883-3987, 4152, 4224, 4234, 4287, 4303, 4965, 5175, 5375`, `accounts.rs:270-280` — Missing `--` and leading-`-` validation on Git refs/tags/branches/paths and `gh auth token`
-- [ ] **SEC-10** `crates/oxide-core/src/accounts.rs:183-185` — Newline injection into `git credential fill` stdin (`normalize_host` / `username`)
+- [x] **SEC-10** (`6c7c7db`) `crates/oxide-core/src/accounts.rs`, `github.rs` — `format_credential_fill_query` rejects control/newline chars in `host`/`username`; `normalize_host` strips `\r`/`\n`/`\0`.
 - [ ] **SEC-11** `crates/oxide-app/src/main.rs:38-75` — Unauthenticated, unbounded-read single-instance TCP IPC allowing UNC path NTLM probing
 - [ ] **RACE-01** `crates/oxide-app/src/app.rs:7709-7745, 4021-4051` — No per-repo write mutex/queue; concurrent writes and `auto_fetch` race `.git/index.lock`
 - [ ] **RACE-02** `crates/oxide-app/src/app.rs:480-645, 2584-2625, 2669-2680` — Missing `repo_gen` guard on `WorkerEvent`s lets stale repo results overwrite active repo
@@ -75,10 +75,10 @@
 - [ ] **PERF-03** `crates/oxide-app/src/app.rs:28700-28721` — Synchronous `config.save()` inside `render()` on window resize/move
 - [ ] **PERF-04** `crates/oxide-app/src/app.rs:20198-20230, 14191-14200` — Unvirtualized `pr_diff_scroll_body` and per-frame `diff_rows.clone()` in wrapped mode
 - [ ] **ARCH-01** `crates/oxide-app/src/app.rs` — 29,433-line god-file (32,075 effective lines with `include!`) and 7,242-line `render_modal`
-- [ ] **AI-01** `crates/oxide-core/src/ai.rs:649-676, 568-578, 681-696` — Redaction bypass on JSON quoted keys (`"password":`), 2nd+ `Bearer` token per line, and truncated PEM blocks
-- [ ] **AI-02** `crates/oxide-core/src/ai.rs:887-894, 946, 965, 989, 1016, 1034, 1044, 1060, 1066, 1254, 1664` — Case-sensitive XML tag escaping and unwrapped untrusted fields in prompts
+- [x] **AI-01** (`aadc1d6`) `crates/oxide-core/src/ai.rs` — Trims quotes on JSON/YAML keys, redacts all `Bearer ` tokens per line, adds `TOKEN`, and resets truncated PEM skipping at 100 lines / `diff --git `.
+- [x] **AI-02** (`82e0f36`) `crates/oxide-core/src/ai.rs` — Case-insensitive & cross-tag XML delimiter neutralization (`neutralize_delimiter_tags`), wrapped all untrusted repo fields in prompt builders, hardened `build_nl_history_prompt`.
 - [ ] **AI-03** `crates/oxide-core/src/ai.rs:1318-1325, 1519-1525, 1865-1870` — AI `curl` calls follow redirects without `--proto =https` / SSRF validation
-- [ ] **AI-04** `crates/oxide-app/src/app.rs:6267-6276` — `needs_cloud_consent()` banner never enforced before sending data to cloud AI
+- [x] **AI-04** (`app.rs`) — `ensure_ai_ready_or_prompt` now enforces `needs_cloud_consent()` and routes to `Settings → AI assistant` before any cloud AI call.
 
 ### Medium (25)
 - [ ] **SEC-12** `crates/oxide-core/src/git_ops.rs:3800-3809` — Single-quote shell breakout & predictable temp filename in `run_interactive_rebase`
