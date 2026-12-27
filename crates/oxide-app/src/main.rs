@@ -17,7 +17,7 @@ mod tooltips;
 mod ui_kit;
 
 use app::OxideGitApp;
-use gpui::{prelude::*, point, px, size, App, Bounds, WindowBounds, WindowOptions};
+use gpui::{App, Bounds, WindowBounds, WindowOptions, point, prelude::*, px, size};
 use gpui_platform::application;
 use icons::OxideIcons;
 use std::io::{Read, Write};
@@ -85,8 +85,12 @@ fn parse_ipc_message(buf: &str, expected_token: &str) -> Option<PathBuf> {
 
 fn try_forward_to_running_instance(repo_arg: Option<&PathBuf>) -> bool {
     let port_file = instance_port_file();
-    let Ok(s) = std::fs::read_to_string(&port_file) else { return false };
-    let Some((port, token)) = parse_port_token(&s) else { return false };
+    let Ok(s) = std::fs::read_to_string(&port_file) else {
+        return false;
+    };
+    let Some((port, token)) = parse_port_token(&s) else {
+        return false;
+    };
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(120)) else {
         return false;
@@ -101,8 +105,12 @@ fn try_forward_to_running_instance(repo_arg: Option<&PathBuf>) -> bool {
 }
 
 fn start_single_instance_listener(tx: std::sync::mpsc::Sender<PathBuf>) {
-    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else { return };
-    let Ok(addr) = listener.local_addr() else { return };
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
     let token = generate_ipc_token();
     let port_file = instance_port_file();
     if let Some(dir) = port_file.parent() {
@@ -134,7 +142,8 @@ fn main() {
         && (std::env::var_os("OXIDE_PREVIEW_AFTER_MERGE").is_some()
             || std::env::var_os("OXIDE_PREVIEW_DIALOG").is_some()
             || std::env::var_os("OXIDE_PREVIEW_SETTINGS").is_some());
-    if cfg.single_instance && !skip_single && try_forward_to_running_instance(initial_repo.as_ref()) {
+    if cfg.single_instance && !skip_single && try_forward_to_running_instance(initial_repo.as_ref())
+    {
         return;
     }
     let ipc_rx = if cfg.single_instance && !skip_single {
@@ -151,7 +160,9 @@ fn main() {
             let w = cfg.window_width.clamp(780.0, 2560.0);
             let h = cfg.window_height.clamp(560.0, 1600.0);
             let bounds = match (cfg.window_x, cfg.window_y) {
-                (Some(x), Some(y)) if (-400.0..=3800.0).contains(&x) && (-200.0..=2100.0).contains(&y) => {
+                (Some(x), Some(y))
+                    if (-400.0..=3800.0).contains(&x) && (-200.0..=2100.0).contains(&y) =>
+                {
                     Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
                 }
                 _ => Bounds::centered(None, size(px(w), px(h)), cx),
@@ -185,7 +196,10 @@ mod ipc_tests {
     #[test]
     fn sec_11_ipc_requires_token_and_blocks_unc_paths() {
         let tok = "0123456789abcdef0123456789abcdef";
-        assert_eq!(parse_port_token(&format!("54321 {tok}")), Some((54321, tok)));
+        assert_eq!(
+            parse_port_token(&format!("54321 {tok}")),
+            Some((54321, tok))
+        );
         assert_eq!(parse_port_token("54321"), None);
         assert_eq!(parse_port_token("54321 short"), None);
 

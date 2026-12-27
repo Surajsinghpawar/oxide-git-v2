@@ -51,8 +51,14 @@ fn odd_unicode_names_and_encodings_and_eol() {
 
     let latin1 = repo.join("legacy.txt");
     std::fs::write(&latin1, [0x63, 0x61, 0x66, 0xe9, 0x0a]).unwrap();
-    assert_eq!(git_ops::detect_text_encoding(&repo, "legacy.txt"), Some("Non-UTF-8"));
-    assert_eq!(git_ops::detect_line_endings(&repo, "legacy.txt"), Some("LF"));
+    assert_eq!(
+        git_ops::detect_text_encoding(&repo, "legacy.txt"),
+        Some("Non-UTF-8")
+    );
+    assert_eq!(
+        git_ops::detect_line_endings(&repo, "legacy.txt"),
+        Some("LF")
+    );
 
     let _ = std::fs::remove_dir_all(&repo);
 }
@@ -111,13 +117,48 @@ fn single_line_patch_applies_cleanly_in_git() {
     let diff = FileDiff {
         path: "a.txt".to_string(),
         lines: vec![
-            DiffLine { kind: DiffLineKind::Hunk, old_line: 1, new_line: 1, text: "@@ -1,4 +1,6 @@".to_string() },
-            DiffLine { kind: DiffLineKind::Context, old_line: 1, new_line: 1, text: "1".to_string() },
-            DiffLine { kind: DiffLineKind::Context, old_line: 2, new_line: 2, text: "2".to_string() },
-            DiffLine { kind: DiffLineKind::Add, old_line: 0, new_line: 3, text: "ADDED_A".to_string() },
-            DiffLine { kind: DiffLineKind::Context, old_line: 3, new_line: 4, text: "3".to_string() },
-            DiffLine { kind: DiffLineKind::Add, old_line: 0, new_line: 5, text: "ADDED_B".to_string() },
-            DiffLine { kind: DiffLineKind::Context, old_line: 4, new_line: 6, text: "4".to_string() },
+            DiffLine {
+                kind: DiffLineKind::Hunk,
+                old_line: 1,
+                new_line: 1,
+                text: "@@ -1,4 +1,6 @@".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: 1,
+                new_line: 1,
+                text: "1".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: 2,
+                new_line: 2,
+                text: "2".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Add,
+                old_line: 0,
+                new_line: 3,
+                text: "ADDED_A".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: 3,
+                new_line: 4,
+                text: "3".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Add,
+                old_line: 0,
+                new_line: 5,
+                text: "ADDED_B".to_string(),
+            },
+            DiffLine {
+                kind: DiffLineKind::Context,
+                old_line: 4,
+                new_line: 6,
+                text: "4".to_string(),
+            },
         ],
         additions: 2,
         deletions: 0,
@@ -140,7 +181,11 @@ fn bare_repo_warning_and_cleanup_branches() {
     let bare = temp_dir("bare");
     git(&bare, &["init", "--bare"]);
     let warns = git_ops::detect_repo_warnings(&bare);
-    assert!(warns.iter().any(|w| w.to_ascii_lowercase().contains("bare")));
+    assert!(
+        warns
+            .iter()
+            .any(|w| w.to_ascii_lowercase().contains("bare"))
+    );
     let _ = std::fs::remove_dir_all(&bare);
 
     let repo = temp_dir("cleanup");
@@ -195,7 +240,9 @@ fn interactive_rebase_fixup_drop_and_reorder() {
     assert_eq!(subjects, vec!["first", "base"]);
     assert!(!repo.join("b.txt").exists());
     assert_eq!(
-        std::fs::read_to_string(repo.join("a.txt")).unwrap().replace("\r\n", "\n"),
+        std::fs::read_to_string(repo.join("a.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "base\none\ntwo\n"
     );
 
@@ -237,22 +284,31 @@ fn side_by_side_cherry_pick_patch_id_and_temp_worktree() {
     std::fs::write(repo.join("dirty.txt"), "keep me\n").unwrap();
 
     // Cherry-pick feat: one onto "release" via temporary worktree
-    let (applied, _orig) = git_ops::cherry_pick_to_target(&repo, "release", &[sha1.clone()], true, true)
-        .expect("cherry-pick to release");
+    let (applied, _orig) =
+        git_ops::cherry_pick_to_target(&repo, "release", &[sha1.clone()], true, true)
+            .expect("cherry-pick to release");
     assert_eq!(applied.len(), 1);
     assert!(repo.join("dirty.txt").exists());
-    assert_eq!(git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(), "main");
+    assert_eq!(
+        git(&repo, &["rev-parse", "--abbrev-ref", "HEAD"]).trim(),
+        "main"
+    );
 
     // Now compare main -> release: feat: one MUST be marked already_applied by patch-id, feat: two MUST NOT!
     let cmp = git_ops::load_cherry_pick_compare(&repo, "main", "release", 100).expect("compare");
     let c1 = cmp.source_commits.iter().find(|c| c.hash == sha1).unwrap();
     let c2 = cmp.source_commits.iter().find(|c| c.hash == sha2).unwrap();
-    assert!(c1.already_applied, "expected sha1 to be detected as already applied via patch-id");
-    assert!(!c2.already_applied, "expected sha2 to still be missing in release");
+    assert!(
+        c1.already_applied,
+        "expected sha1 to be detected as already applied via patch-id"
+    );
+    assert!(
+        !c2.already_applied,
+        "expected sha2 to still be missing in release"
+    );
 
     let _ = std::fs::remove_dir_all(&repo);
 }
-
 
 #[test]
 fn clean_preview_restore_file_pickaxe_and_editor_args() {
@@ -277,7 +333,9 @@ fn clean_preview_restore_file_pickaxe_and_editor_args() {
     // Restore single file from v1
     git_ops::restore_file_from_commit(&repo, &v1_sha, "notes.txt").unwrap();
     assert_eq!(
-        std::fs::read_to_string(repo.join("notes.txt")).unwrap().replace("\r\n", "\n"),
+        std::fs::read_to_string(repo.join("notes.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "alpha_token_v1\n"
     );
 
@@ -307,7 +365,6 @@ fn clean_preview_restore_file_pickaxe_and_editor_args() {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
-
 #[test]
 fn insights_bisect_and_export_patch_zip() {
     let repo = temp_dir("p8-p2");
@@ -329,7 +386,10 @@ fn insights_bisect_and_export_patch_zip() {
     // Insights
     let ins = git_ops::fetch_repo_insights(&repo).expect("insights");
     assert_eq!(ins.total_commits, 3);
-    assert_eq!(ins.contributors.first().map(|c| c.name.as_str()), Some("Suite Bot"));
+    assert_eq!(
+        ins.contributors.first().map(|c| c.name.as_str()),
+        Some("Suite Bot")
+    );
 
     // Export patch & zip
     let out_dir = temp_dir("p8-export");
@@ -351,14 +411,17 @@ fn insights_bisect_and_export_patch_zip() {
     let _ = std::fs::remove_dir_all(&repo);
 }
 
-
 #[test]
 fn code_search_and_commit_signing_config() {
     let repo = temp_dir("p10-search-sign");
     git_ops::init_repo_with_options(&repo, None, false).unwrap();
     git_ops::set_local_identity(&repo, "Suite Bot", "suite@oxide.local").unwrap();
 
-    std::fs::write(repo.join("lib.rs"), "pub fn oxide_needle_99() -> u32 {\n    99\n}\n").unwrap();
+    std::fs::write(
+        repo.join("lib.rs"),
+        "pub fn oxide_needle_99() -> u32 {\n    99\n}\n",
+    )
+    .unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "add needle"]);
 
@@ -370,7 +433,8 @@ fn code_search_and_commit_signing_config() {
     let miss = git_ops::search_repo_code(&repo, "definitely_absent_xyz", 50).expect("empty search");
     assert!(miss.is_empty());
 
-    git_ops::set_commit_signing(&repo, true, "ssh", "C:/keys/id_ed25519.pub").expect("enable signing");
+    git_ops::set_commit_signing(&repo, true, "ssh", "C:/keys/id_ed25519.pub")
+        .expect("enable signing");
     let st = git_ops::fetch_ssh_signing_status(Some(&repo));
     assert!(st.signing_enabled);
     assert_eq!(st.signing_format, "ssh");
@@ -378,7 +442,6 @@ fn code_search_and_commit_signing_config() {
 
     let _ = std::fs::remove_dir_all(&repo);
 }
-
 
 #[test]
 fn git_config_aliases_and_annotated_tags() {
@@ -395,9 +458,14 @@ fn git_config_aliases_and_annotated_tags() {
     let local = git_ops::list_local_git_config(&repo);
     assert!(local.iter().any(|(k, _)| k == "alias.st"));
     git_ops::remove_git_alias(&repo, "st").expect("remove alias");
-    assert!(!git_ops::list_git_aliases(&repo).iter().any(|(k, _)| k == "st"));
+    assert!(
+        !git_ops::list_git_aliases(&repo)
+            .iter()
+            .any(|(k, _)| k == "st")
+    );
 
-    git_ops::create_annotated_tag(&repo, "v1.0.0", "HEAD", "First RC release").expect("annotated tag");
+    git_ops::create_annotated_tag(&repo, "v1.0.0", "HEAD", "First RC release")
+        .expect("annotated tag");
     let tags = git_ops::fetch_tags(&repo).expect("fetch tags");
     let t = tags.iter().find(|t| t.name == "v1.0.0").expect("tag found");
     assert!(t.is_annotated);
@@ -405,7 +473,6 @@ fn git_config_aliases_and_annotated_tags() {
 
     let _ = std::fs::remove_dir_all(&repo);
 }
-
 
 #[test]
 fn intent_to_add_shows_untracked_file_in_diff() {
@@ -423,7 +490,6 @@ fn intent_to_add_shows_untracked_file_in_diff() {
 
     let _ = std::fs::remove_dir_all(&repo);
 }
-
 
 #[test]
 fn blame_ignore_revs_and_apply_patch_file() {
@@ -464,7 +530,6 @@ fn blame_ignore_revs_and_apply_patch_file() {
     let _ = std::fs::remove_dir_all(&patch_dir);
     let _ = std::fs::remove_dir_all(&repo);
 }
-
 
 #[test]
 fn bulk_stage_unstage_and_discard_single_command() {
@@ -573,7 +638,8 @@ fn restore_branch_at_sha_and_search_code_in_ref() {
     git(&repo, &["commit", "-am", "add beta_marker"]);
     let sha = git_ops::rev_parse_branch_sha(&repo, "feat/temp").expect("branch sha");
 
-    let hits = git_ops::search_code_in_ref(&repo, "feat/temp", "beta_marker", 20).expect("grep ref");
+    let hits =
+        git_ops::search_code_in_ref(&repo, "feat/temp", "beta_marker", 20).expect("grep ref");
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].path, "main.rs");
 
@@ -591,7 +657,8 @@ fn restore_branch_at_sha_and_search_code_in_ref() {
 fn set_upstream_remote_and_verify() {
     let repo = temp_dir("set-upstream-remote");
     git_ops::init_repo_with_options(&repo, None, false).unwrap();
-    git_ops::set_remote(&repo, "upstream", "https://github.com/org/repo.git").expect("set upstream");
+    git_ops::set_remote(&repo, "upstream", "https://github.com/org/repo.git")
+        .expect("set upstream");
     let out = git(&repo, &["remote", "get-url", "upstream"]);
     assert_eq!(out.trim(), "https://github.com/org/repo.git");
     let _ = std::fs::remove_dir_all(&repo);
@@ -612,7 +679,8 @@ fn compare_refs_and_rtl_and_cherry_pick_state() {
 
     let paths = git_ops::list_changed_paths_between(&repo, "main", "feat/cmp").expect("paths");
     assert_eq!(paths, vec!["b.txt".to_string()]);
-    let subjs = git_ops::fetch_commit_subjects_between(&repo, "main", "feat/cmp", 10).expect("subjs");
+    let subjs =
+        git_ops::fetch_commit_subjects_between(&repo, "main", "feat/cmp", 10).expect("subjs");
     assert_eq!(subjs.len(), 1);
     assert_eq!(subjs[0].1, "feat commit");
     assert!(!git_ops::has_cherry_pick_in_progress(&repo));
@@ -663,10 +731,20 @@ fn rebase_merge_helpers_and_conflict_list() {
 
     assert!(!git_ops::has_rebase_in_progress(&repo));
     assert_eq!(git_ops::count_repo_commits(&repo).expect("count"), 2);
-    assert!(git_ops::list_conflicted_files(&repo).expect("conflicts").is_empty());
-    assert!(git_ops::is_binary_diff_bytes(&[0x89, 0x50, 0x4E, 0x47, 0x00]));
+    assert!(
+        git_ops::list_conflicted_files(&repo)
+            .expect("conflicts")
+            .is_empty()
+    );
+    assert!(git_ops::is_binary_diff_bytes(&[
+        0x89, 0x50, 0x4E, 0x47, 0x00
+    ]));
     assert!(!git_ops::is_binary_diff_bytes(b"plain utf8 text"));
-    assert!(git_ops::list_submodule_status_lines(&repo).expect("submod").is_empty());
+    assert!(
+        git_ops::list_submodule_status_lines(&repo)
+            .expect("submod")
+            .is_empty()
+    );
 
     let _ = std::fs::remove_dir_all(&repo);
 }
@@ -696,7 +774,10 @@ fn cherry_pick_renames_binary_and_empty_commits() {
     git(&repo, &["commit", "-m", "add binary icon"]);
     let bin_sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
 
-    git(&repo, &["commit", "--allow-empty", "-m", "empty marker commit"]);
+    git(
+        &repo,
+        &["commit", "--allow-empty", "-m", "empty marker commit"],
+    );
     let empty_sha = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
 
     // Switch back to main and cherry-pick all 3 with skip_empty = true
@@ -710,9 +791,20 @@ fn cherry_pick_renames_binary_and_empty_commits() {
     )
     .expect("cherry-pick edge cases");
 
-    assert!(applied.len() >= 2, "expected rename + binary commits applied, got {applied:?}");
-    assert!(!repo.join("old_name.txt").exists(), "old file should be renamed away");
-    assert_eq!(std::fs::read_to_string(repo.join("new_name.txt")).unwrap().replace("\r\n", "\n"), "hello world\n");
+    assert!(
+        applied.len() >= 2,
+        "expected rename + binary commits applied, got {applied:?}"
+    );
+    assert!(
+        !repo.join("old_name.txt").exists(),
+        "old file should be renamed away"
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("new_name.txt"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        "hello world\n"
+    );
     assert_eq!(std::fs::read(repo.join("icon.bin")).unwrap(), bin_bytes);
 
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;

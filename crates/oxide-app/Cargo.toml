@@ -8,5 +8,5 @@ description = "OxideGit native desktop Git client built with GPUI 0.3.0 + oxide-
 
 [dependencies]
 oxide-core = { path = "../oxide-core" }
-gpui = "0.3.0"
-gpui_platform = "0.3.0"
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"

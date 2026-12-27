@@ -27,8 +27,9 @@ impl RefreshScope {
     pub const ACCOUNTS: Self = Self(1 << 10);
     pub const REMOTES: Self = Self(1 << 11);
 
-    pub const LOCAL_SNAPSHOT: Self =
-        Self(Self::CHANGES.0 | Self::BRANCHES.0 | Self::STASHES.0 | Self::REMOTES.0 | Self::STATUS_BAR.0);
+    pub const LOCAL_SNAPSHOT: Self = Self(
+        Self::CHANGES.0 | Self::BRANCHES.0 | Self::STASHES.0 | Self::REMOTES.0 | Self::STATUS_BAR.0,
+    );
     pub const ALL_LOCAL: Self = Self(
         Self::CHANGES.0
             | Self::BRANCHES.0
@@ -222,9 +223,10 @@ pub const fn invalidation_for(action: WriteAction) -> RefreshScope {
         WriteAction::ResolveConflictSave | WriteAction::ResolveConflictMode => {
             R::CHANGES.union(R::STATUS_BAR)
         }
-        WriteAction::ContinueOp | WriteAction::AbortOp => {
-            R::CHANGES.union(R::BRANCHES).union(R::HISTORY).union(R::STATUS_BAR)
-        }
+        WriteAction::ContinueOp | WriteAction::AbortOp => R::CHANGES
+            .union(R::BRANCHES)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR),
 
         // Commits & history
         WriteAction::Commit
@@ -235,12 +237,11 @@ pub const fn invalidation_for(action: WriteAction) -> RefreshScope {
         | WriteAction::InteractiveRebase
         | WriteAction::CherryPickCommit
         | WriteAction::RevertCommit
-        | WriteAction::ResetBranch => {
-            R::CHANGES.union(R::BRANCHES).union(R::HISTORY).union(R::STATUS_BAR)
-        }
-        WriteAction::UndoCherryPickBatch => {
-            R::BRANCHES.union(R::HISTORY).union(R::STATUS_BAR)
-        }
+        | WriteAction::ResetBranch => R::CHANGES
+            .union(R::BRANCHES)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR),
+        WriteAction::UndoCherryPickBatch => R::BRANCHES.union(R::HISTORY).union(R::STATUS_BAR),
 
         // Branches
         WriteAction::CheckoutBranch
@@ -251,9 +252,10 @@ pub const fn invalidation_for(action: WriteAction) -> RefreshScope {
         | WriteAction::DeleteBranchesBulk
         | WriteAction::RenameBranch
         | WriteAction::MergeBranch
-        | WriteAction::RebaseBranch => {
-            R::CHANGES.union(R::BRANCHES).union(R::HISTORY).union(R::STATUS_BAR)
-        }
+        | WriteAction::RebaseBranch => R::CHANGES
+            .union(R::BRANCHES)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR),
 
         // Tags
         WriteAction::CreateTag | WriteAction::CreateTagAtHead | WriteAction::DeleteTag => {
@@ -267,36 +269,39 @@ pub const fn invalidation_for(action: WriteAction) -> RefreshScope {
         | WriteAction::StashBulk
         | WriteAction::StashApplyOrPop => R::CHANGES.union(R::STASHES).union(R::STATUS_BAR),
         WriteAction::StashDrop | WriteAction::StashClear | WriteAction::StashRename => R::STASHES,
-        WriteAction::StashBranch => {
-            R::CHANGES.union(R::BRANCHES).union(R::STASHES).union(R::HISTORY).union(R::STATUS_BAR)
-        }
+        WriteAction::StashBranch => R::CHANGES
+            .union(R::BRANCHES)
+            .union(R::STASHES)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR),
 
         // Worktrees, remotes, submodules, LFS, settings
-        WriteAction::AddWorktree | WriteAction::RemoveWorktree => {
-            R::WORKTREES.union(R::BRANCHES)
-        }
-        WriteAction::SetRemote | WriteAction::RemoveRemote => {
-            R::REMOTES.union(R::BRANCHES).union(R::STATUS_BAR).union(R::PRS)
-        }
+        WriteAction::AddWorktree | WriteAction::RemoveWorktree => R::WORKTREES.union(R::BRANCHES),
+        WriteAction::SetRemote | WriteAction::RemoveRemote => R::REMOTES
+            .union(R::BRANCHES)
+            .union(R::STATUS_BAR)
+            .union(R::PRS),
         WriteAction::UpdateSubmodules | WriteAction::LfsPull => R::CHANGES.union(R::STATUS_BAR),
         WriteAction::SaveRepoIdentity => R::STATUS_BAR.union(R::ACCOUNTS),
         WriteAction::OptimizeSpeed | WriteAction::ExportArtifact => R::NONE,
 
         // Sync
-        WriteAction::Fetch => {
-            R::BRANCHES.union(R::TAGS).union(R::HISTORY).union(R::STATUS_BAR).union(R::PRS)
-        }
-        WriteAction::Pull => {
-            R::CHANGES
-                .union(R::BRANCHES)
-                .union(R::TAGS)
-                .union(R::HISTORY)
-                .union(R::STATUS_BAR)
-                .union(R::PRS)
-        }
-        WriteAction::Push | WriteAction::PublishBranch => {
-            R::BRANCHES.union(R::HISTORY).union(R::STATUS_BAR).union(R::PRS).union(R::CHECKS)
-        }
+        WriteAction::Fetch => R::BRANCHES
+            .union(R::TAGS)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR)
+            .union(R::PRS),
+        WriteAction::Pull => R::CHANGES
+            .union(R::BRANCHES)
+            .union(R::TAGS)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR)
+            .union(R::PRS),
+        WriteAction::Push | WriteAction::PublishBranch => R::BRANCHES
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR)
+            .union(R::PRS)
+            .union(R::CHECKS),
 
         // GitHub / Pull requests / Accounts / Actions
         WriteAction::CreatePr
@@ -304,21 +309,21 @@ pub const fn invalidation_for(action: WriteAction) -> RefreshScope {
         | WriteAction::SetPrState
         | WriteAction::SetPrDraft
         | WriteAction::EnablePrAutoMerge => R::PRS.union(R::PR_DETAIL),
-        WriteAction::MergePr => {
-            R::PRS
-                .union(R::PR_DETAIL)
-                .union(R::CHECKS)
-                .union(R::BRANCHES)
-                .union(R::HISTORY)
-                .union(R::STATUS_BAR)
-        }
+        WriteAction::MergePr => R::PRS
+            .union(R::PR_DETAIL)
+            .union(R::CHECKS)
+            .union(R::BRANCHES)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR),
         WriteAction::UpdatePrBranch => R::PR_DETAIL.union(R::CHECKS).union(R::PRS),
-        WriteAction::CheckoutPr => {
-            R::CHANGES.union(R::BRANCHES).union(R::HISTORY).union(R::STATUS_BAR)
-        }
-        WriteAction::AfterMergeCleanup => {
-            R::BRANCHES.union(R::HISTORY).union(R::STATUS_BAR).union(R::PRS)
-        }
+        WriteAction::CheckoutPr => R::CHANGES
+            .union(R::BRANCHES)
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR),
+        WriteAction::AfterMergeCleanup => R::BRANCHES
+            .union(R::HISTORY)
+            .union(R::STATUS_BAR)
+            .union(R::PRS),
         WriteAction::PostPrComment
         | WriteAction::PostPrInlineComment
         | WriteAction::ReplyPrComment
@@ -567,7 +572,11 @@ pub fn apply_optimistic_rollback(
         OptimisticPrRollback::RemoveInsertedPr { temp_number } => {
             prs.retain(|p| p.number != temp_number);
         }
-        OptimisticPrRollback::RestorePrMeta { pr_number, title, body } => {
+        OptimisticPrRollback::RestorePrMeta {
+            pr_number,
+            title,
+            body,
+        } => {
             if let Some(p) = prs.iter_mut().find(|p| p.number == pr_number) {
                 p.title = title;
                 p.body = body;
@@ -586,12 +595,18 @@ pub fn apply_optimistic_rollback(
                 prs.insert(ix, pr);
             }
         }
-        OptimisticPrRollback::RestorePrDraft { pr_number, prev_draft } => {
+        OptimisticPrRollback::RestorePrDraft {
+            pr_number,
+            prev_draft,
+        } => {
             if let Some(p) = prs.iter_mut().find(|p| p.number == pr_number) {
                 p.draft = prev_draft;
             }
         }
-        OptimisticPrRollback::RestoreThreadResolved { comment_id, was_resolved } => {
+        OptimisticPrRollback::RestoreThreadResolved {
+            comment_id,
+            was_resolved,
+        } => {
             if was_resolved {
                 resolved_ids.insert(comment_id);
             } else {
@@ -605,19 +620,30 @@ pub fn apply_optimistic_rollback(
     }
 }
 
-/// Cross-tab / multi-window invalidation ping file inside `<repo>/.git/oxide_refresh.ping`.
+/// Cross-tab / multi-window invalidation ping file inside `<git_dir>/oxide_refresh.ping`.
 pub fn cross_tab_ping_path(repo: &Path) -> PathBuf {
-    repo.join(".git").join("oxide_refresh.ping")
+    oxide_core::git_ops::resolve_git_dir(repo).join("oxide_refresh.ping")
 }
 
-/// Writes `<sender_id>:<scope_bits>` so other open tabs/windows on the same repo reload only affected scopes.
+/// Atomically writes `<sender_id>:<scope_bits>` via temp file + rename so concurrent readers
+/// never see a truncated ping file (ARCH-03).
 pub fn write_cross_tab_ping(repo: &Path, sender_id: u64, scope: RefreshScope) {
     if !scope.should_broadcast_cross_tab() {
         return;
     }
     let path = cross_tab_ping_path(repo);
-    if path.parent().is_some_and(|p| p.is_dir()) {
-        let _ = std::fs::write(&path, format!("{sender_id}:{}", scope.bits()));
+    if let Some(parent) = path.parent().filter(|p| p.is_dir()) {
+        let tmp = parent.join(format!(
+            "oxide_refresh.ping.{}.{}.tmp",
+            std::process::id(),
+            sender_id
+        ));
+        let payload = format!("{sender_id}:{}", scope.bits());
+        if std::fs::write(&tmp, payload).is_ok() {
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
 }
 
@@ -646,9 +672,17 @@ mod tests {
             title: title.to_string(),
             state: state.to_string(),
             draft,
-            user: PrUser { login: "alice".to_string() },
-            head: PrBranchRef { branch_ref: "feat/test".to_string(), sha: "abc".to_string() },
-            base: PrBranchRef { branch_ref: "main".to_string(), sha: "def".to_string() },
+            user: PrUser {
+                login: "alice".to_string(),
+            },
+            head: PrBranchRef {
+                branch_ref: "feat/test".to_string(),
+                sha: "abc".to_string(),
+            },
+            base: PrBranchRef {
+                branch_ref: "main".to_string(),
+                sha: "def".to_string(),
+            },
             html_url: "https://github.com/o/r/pull/1".to_string(),
             body: Some("old body".to_string()),
             ci_status: oxide_core::github::CheckStatus::Unknown,
@@ -658,8 +692,14 @@ mod tests {
     #[test]
     fn test_all_audit_table_invalidations() {
         // Every single row from the approved Step 1 audit table must declare accurate scopes.
-        assert!(invalidation_for(WriteAction::StageFile).contains(RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR)));
-        assert!(invalidation_for(WriteAction::UnstageFile).contains(RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR)));
+        assert!(
+            invalidation_for(WriteAction::StageFile)
+                .contains(RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR))
+        );
+        assert!(
+            invalidation_for(WriteAction::UnstageFile)
+                .contains(RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR))
+        );
         assert!(invalidation_for(WriteAction::StageAll).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::UnstageAll).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::StageBulk).contains(RefreshScope::CHANGES));
@@ -670,87 +710,301 @@ mod tests {
         assert!(invalidation_for(WriteAction::IntentToAdd).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::DiscardFile).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::DiscardHunk).contains(RefreshScope::CHANGES));
-        assert!(invalidation_for(WriteAction::RestoreDiscardBackup).contains(RefreshScope::CHANGES));
-        assert!(invalidation_for(WriteAction::RestoreFileFromCommit).contains(RefreshScope::CHANGES));
-        assert!(invalidation_for(WriteAction::RestoreFileFromStash).contains(RefreshScope::CHANGES));
+        assert!(
+            invalidation_for(WriteAction::RestoreDiscardBackup).contains(RefreshScope::CHANGES)
+        );
+        assert!(
+            invalidation_for(WriteAction::RestoreFileFromCommit).contains(RefreshScope::CHANGES)
+        );
+        assert!(
+            invalidation_for(WriteAction::RestoreFileFromStash).contains(RefreshScope::CHANGES)
+        );
         assert!(invalidation_for(WriteAction::CleanUntracked).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::UpdateGitignore).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::RemoveIndexLock).contains(RefreshScope::CHANGES));
 
         assert!(invalidation_for(WriteAction::ResolveConflictSave).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::ResolveConflictMode).contains(RefreshScope::CHANGES));
-        assert!(invalidation_for(WriteAction::ContinueOp).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::AbortOp).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
+        assert!(
+            invalidation_for(WriteAction::ContinueOp).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::AbortOp).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
 
-        assert!(invalidation_for(WriteAction::Commit).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY).union(RefreshScope::STATUS_BAR)));
+        assert!(
+            invalidation_for(WriteAction::Commit).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+                    .union(RefreshScope::STATUS_BAR)
+            )
+        );
         assert!(invalidation_for(WriteAction::RedoCommit).contains(RefreshScope::HISTORY));
         assert!(invalidation_for(WriteAction::CreateFixup).contains(RefreshScope::HISTORY));
         assert!(invalidation_for(WriteAction::SquashCommits).contains(RefreshScope::HISTORY));
-        assert!(invalidation_for(WriteAction::InteractiveRebase).contains(RefreshScope::HISTORY.union(RefreshScope::BRANCHES)));
+        assert!(
+            invalidation_for(WriteAction::InteractiveRebase)
+                .contains(RefreshScope::HISTORY.union(RefreshScope::BRANCHES))
+        );
         assert!(invalidation_for(WriteAction::CherryPickCommit).contains(RefreshScope::HISTORY));
         assert!(invalidation_for(WriteAction::RevertCommit).contains(RefreshScope::HISTORY));
-        assert!(invalidation_for(WriteAction::ResetBranch).contains(RefreshScope::HISTORY.union(RefreshScope::CHANGES)));
-        assert!(invalidation_for(WriteAction::UndoCherryPickBatch).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY)));
+        assert!(
+            invalidation_for(WriteAction::ResetBranch)
+                .contains(RefreshScope::HISTORY.union(RefreshScope::CHANGES))
+        );
+        assert!(
+            invalidation_for(WriteAction::UndoCherryPickBatch)
+                .contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY))
+        );
 
-        assert!(invalidation_for(WriteAction::CheckoutBranch).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::CheckoutCommit).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::CreateBranch).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::CreateBranchAt).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::DeleteBranch).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::DeleteBranchesBulk).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY)));
+        assert!(
+            invalidation_for(WriteAction::CheckoutBranch).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::CheckoutCommit).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::CreateBranch)
+                .contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY))
+        );
+        assert!(
+            invalidation_for(WriteAction::CreateBranchAt)
+                .contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY))
+        );
+        assert!(
+            invalidation_for(WriteAction::DeleteBranch)
+                .contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY))
+        );
+        assert!(
+            invalidation_for(WriteAction::DeleteBranchesBulk)
+                .contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY))
+        );
         assert!(invalidation_for(WriteAction::RenameBranch).contains(RefreshScope::BRANCHES));
-        assert!(invalidation_for(WriteAction::MergeBranch).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY).union(RefreshScope::CHANGES)));
-        assert!(invalidation_for(WriteAction::RebaseBranch).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY).union(RefreshScope::CHANGES)));
+        assert!(
+            invalidation_for(WriteAction::MergeBranch).contains(
+                RefreshScope::BRANCHES
+                    .union(RefreshScope::HISTORY)
+                    .union(RefreshScope::CHANGES)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::RebaseBranch).contains(
+                RefreshScope::BRANCHES
+                    .union(RefreshScope::HISTORY)
+                    .union(RefreshScope::CHANGES)
+            )
+        );
 
-        assert!(invalidation_for(WriteAction::CreateTag).contains(RefreshScope::TAGS.union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::CreateTagAtHead).contains(RefreshScope::TAGS.union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::DeleteTag).contains(RefreshScope::TAGS.union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::PushTag).contains(RefreshScope::TAGS.union(RefreshScope::STATUS_BAR)));
-        assert!(invalidation_for(WriteAction::PushAllTags).contains(RefreshScope::TAGS.union(RefreshScope::STATUS_BAR)));
+        assert!(
+            invalidation_for(WriteAction::CreateTag)
+                .contains(RefreshScope::TAGS.union(RefreshScope::HISTORY))
+        );
+        assert!(
+            invalidation_for(WriteAction::CreateTagAtHead)
+                .contains(RefreshScope::TAGS.union(RefreshScope::HISTORY))
+        );
+        assert!(
+            invalidation_for(WriteAction::DeleteTag)
+                .contains(RefreshScope::TAGS.union(RefreshScope::HISTORY))
+        );
+        assert!(
+            invalidation_for(WriteAction::PushTag)
+                .contains(RefreshScope::TAGS.union(RefreshScope::STATUS_BAR))
+        );
+        assert!(
+            invalidation_for(WriteAction::PushAllTags)
+                .contains(RefreshScope::TAGS.union(RefreshScope::STATUS_BAR))
+        );
 
-        assert!(invalidation_for(WriteAction::StashPush).contains(RefreshScope::CHANGES.union(RefreshScope::STASHES)));
-        assert!(invalidation_for(WriteAction::StashSingleFile).contains(RefreshScope::CHANGES.union(RefreshScope::STASHES)));
-        assert!(invalidation_for(WriteAction::StashBulk).contains(RefreshScope::CHANGES.union(RefreshScope::STASHES)));
-        assert!(invalidation_for(WriteAction::StashApplyOrPop).contains(RefreshScope::CHANGES.union(RefreshScope::STASHES)));
+        assert!(
+            invalidation_for(WriteAction::StashPush)
+                .contains(RefreshScope::CHANGES.union(RefreshScope::STASHES))
+        );
+        assert!(
+            invalidation_for(WriteAction::StashSingleFile)
+                .contains(RefreshScope::CHANGES.union(RefreshScope::STASHES))
+        );
+        assert!(
+            invalidation_for(WriteAction::StashBulk)
+                .contains(RefreshScope::CHANGES.union(RefreshScope::STASHES))
+        );
+        assert!(
+            invalidation_for(WriteAction::StashApplyOrPop)
+                .contains(RefreshScope::CHANGES.union(RefreshScope::STASHES))
+        );
         assert!(invalidation_for(WriteAction::StashDrop).contains(RefreshScope::STASHES));
         assert!(invalidation_for(WriteAction::StashClear).contains(RefreshScope::STASHES));
         assert!(invalidation_for(WriteAction::StashRename).contains(RefreshScope::STASHES));
-        assert!(invalidation_for(WriteAction::StashBranch).contains(RefreshScope::STASHES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
+        assert!(
+            invalidation_for(WriteAction::StashBranch).contains(
+                RefreshScope::STASHES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
 
-        assert!(invalidation_for(WriteAction::AddWorktree).contains(RefreshScope::WORKTREES.union(RefreshScope::BRANCHES)));
-        assert!(invalidation_for(WriteAction::RemoveWorktree).contains(RefreshScope::WORKTREES.union(RefreshScope::BRANCHES)));
-        assert!(invalidation_for(WriteAction::SetRemote).contains(RefreshScope::REMOTES.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::RemoveRemote).contains(RefreshScope::REMOTES.union(RefreshScope::PRS)));
+        assert!(
+            invalidation_for(WriteAction::AddWorktree)
+                .contains(RefreshScope::WORKTREES.union(RefreshScope::BRANCHES))
+        );
+        assert!(
+            invalidation_for(WriteAction::RemoveWorktree)
+                .contains(RefreshScope::WORKTREES.union(RefreshScope::BRANCHES))
+        );
+        assert!(
+            invalidation_for(WriteAction::SetRemote)
+                .contains(RefreshScope::REMOTES.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::RemoveRemote)
+                .contains(RefreshScope::REMOTES.union(RefreshScope::PRS))
+        );
         assert!(invalidation_for(WriteAction::UpdateSubmodules).contains(RefreshScope::CHANGES));
         assert!(invalidation_for(WriteAction::LfsPull).contains(RefreshScope::CHANGES));
-        assert!(invalidation_for(WriteAction::SaveRepoIdentity).contains(RefreshScope::STATUS_BAR.union(RefreshScope::ACCOUNTS)));
-        assert_eq!(invalidation_for(WriteAction::OptimizeSpeed), RefreshScope::NONE);
-        assert_eq!(invalidation_for(WriteAction::ExportArtifact), RefreshScope::NONE);
+        assert!(
+            invalidation_for(WriteAction::SaveRepoIdentity)
+                .contains(RefreshScope::STATUS_BAR.union(RefreshScope::ACCOUNTS))
+        );
+        assert_eq!(
+            invalidation_for(WriteAction::OptimizeSpeed),
+            RefreshScope::NONE
+        );
+        assert_eq!(
+            invalidation_for(WriteAction::ExportArtifact),
+            RefreshScope::NONE
+        );
 
-        assert!(invalidation_for(WriteAction::Fetch).contains(RefreshScope::BRANCHES.union(RefreshScope::STATUS_BAR).union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::Pull).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY).union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::Push).contains(RefreshScope::BRANCHES.union(RefreshScope::STATUS_BAR).union(RefreshScope::PRS).union(RefreshScope::CHECKS)));
-        assert!(invalidation_for(WriteAction::PublishBranch).contains(RefreshScope::BRANCHES.union(RefreshScope::PRS)));
+        assert!(
+            invalidation_for(WriteAction::Fetch).contains(
+                RefreshScope::BRANCHES
+                    .union(RefreshScope::STATUS_BAR)
+                    .union(RefreshScope::PRS)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::Pull).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+                    .union(RefreshScope::PRS)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::Push).contains(
+                RefreshScope::BRANCHES
+                    .union(RefreshScope::STATUS_BAR)
+                    .union(RefreshScope::PRS)
+                    .union(RefreshScope::CHECKS)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::PublishBranch)
+                .contains(RefreshScope::BRANCHES.union(RefreshScope::PRS))
+        );
 
         // Previously stale/racy GitHub actions now explicitly invalidate PR/Detail/Checks/Accounts.
-        assert!(invalidation_for(WriteAction::CreatePr).contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL)));
-        assert!(invalidation_for(WriteAction::EditPr).contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL)));
-        assert!(invalidation_for(WriteAction::SetPrState).contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL)));
-        assert!(invalidation_for(WriteAction::SetPrDraft).contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL)));
-        assert!(invalidation_for(WriteAction::MergePr).contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL).union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::EnablePrAutoMerge).contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL)));
-        assert!(invalidation_for(WriteAction::UpdatePrBranch).contains(RefreshScope::PR_DETAIL.union(RefreshScope::CHECKS).union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::CheckoutPr).contains(RefreshScope::CHANGES.union(RefreshScope::BRANCHES).union(RefreshScope::HISTORY)));
-        assert!(invalidation_for(WriteAction::AfterMergeCleanup).contains(RefreshScope::BRANCHES.union(RefreshScope::HISTORY).union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::PostPrComment).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::PostPrInlineComment).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::ReplyPrComment).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::EditPrComment).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::DeletePrComment).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::ResolvePrThread).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::AddPrLabels).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::SubmitPrReview).contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS)));
-        assert!(invalidation_for(WriteAction::RerunFailedActions).contains(RefreshScope::CHECKS.union(RefreshScope::PR_DETAIL)));
+        assert!(
+            invalidation_for(WriteAction::CreatePr)
+                .contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL))
+        );
+        assert!(
+            invalidation_for(WriteAction::EditPr)
+                .contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL))
+        );
+        assert!(
+            invalidation_for(WriteAction::SetPrState)
+                .contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL))
+        );
+        assert!(
+            invalidation_for(WriteAction::SetPrDraft)
+                .contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL))
+        );
+        assert!(
+            invalidation_for(WriteAction::MergePr).contains(
+                RefreshScope::PRS
+                    .union(RefreshScope::PR_DETAIL)
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::EnablePrAutoMerge)
+                .contains(RefreshScope::PRS.union(RefreshScope::PR_DETAIL))
+        );
+        assert!(
+            invalidation_for(WriteAction::UpdatePrBranch).contains(
+                RefreshScope::PR_DETAIL
+                    .union(RefreshScope::CHECKS)
+                    .union(RefreshScope::PRS)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::CheckoutPr).contains(
+                RefreshScope::CHANGES
+                    .union(RefreshScope::BRANCHES)
+                    .union(RefreshScope::HISTORY)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::AfterMergeCleanup).contains(
+                RefreshScope::BRANCHES
+                    .union(RefreshScope::HISTORY)
+                    .union(RefreshScope::PRS)
+            )
+        );
+        assert!(
+            invalidation_for(WriteAction::PostPrComment)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::PostPrInlineComment)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::ReplyPrComment)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::EditPrComment)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::DeletePrComment)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::ResolvePrThread)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::AddPrLabels)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::SubmitPrReview)
+                .contains(RefreshScope::PR_DETAIL.union(RefreshScope::PRS))
+        );
+        assert!(
+            invalidation_for(WriteAction::RerunFailedActions)
+                .contains(RefreshScope::CHECKS.union(RefreshScope::PR_DETAIL))
+        );
         assert!(invalidation_for(WriteAction::VerifyAccount).contains(RefreshScope::ACCOUNTS));
         assert!(invalidation_for(WriteAction::SaveAccount).contains(RefreshScope::ACCOUNTS));
         assert!(invalidation_for(WriteAction::RemoveAccount).contains(RefreshScope::ACCOUNTS));
@@ -759,8 +1013,14 @@ mod tests {
         // Every action except explicit no-UI-mutation items (OptimizeSpeed, ExportArtifact) invalidates >= 1 scope.
         for &act in ALL_WRITE_ACTIONS {
             let scope = invalidation_for(act);
-            if !matches!(act, WriteAction::OptimizeSpeed | WriteAction::ExportArtifact) {
-                assert!(!scope.is_empty(), "Action {act:?} declared empty RefreshScope");
+            if !matches!(
+                act,
+                WriteAction::OptimizeSpeed | WriteAction::ExportArtifact
+            ) {
+                assert!(
+                    !scope.is_empty(),
+                    "Action {act:?} declared empty RefreshScope"
+                );
             }
         }
     }
@@ -796,10 +1056,34 @@ mod tests {
     #[test]
     fn test_focus_and_idle_refresh_gating() {
         let t0 = Instant::now();
-        assert!(!should_refresh_on_focus(false, false, t0, t0 + Duration::from_secs(500), Duration::from_secs(120)));
-        assert!(should_refresh_on_focus(false, true, t0, t0 + Duration::from_secs(5), Duration::from_secs(120)));
-        assert!(!should_refresh_on_focus(true, true, t0, t0 + Duration::from_secs(5), Duration::from_secs(120)));
-        assert!(should_refresh_on_focus(true, true, t0, t0 + Duration::from_secs(121), Duration::from_secs(120)));
+        assert!(!should_refresh_on_focus(
+            false,
+            false,
+            t0,
+            t0 + Duration::from_secs(500),
+            Duration::from_secs(120)
+        ));
+        assert!(should_refresh_on_focus(
+            false,
+            true,
+            t0,
+            t0 + Duration::from_secs(5),
+            Duration::from_secs(120)
+        ));
+        assert!(!should_refresh_on_focus(
+            true,
+            true,
+            t0,
+            t0 + Duration::from_secs(5),
+            Duration::from_secs(120)
+        ));
+        assert!(should_refresh_on_focus(
+            true,
+            true,
+            t0,
+            t0 + Duration::from_secs(121),
+            Duration::from_secs(120)
+        ));
     }
 
     #[test]
@@ -823,7 +1107,9 @@ mod tests {
         // 1. Insert placeholder -> rollback removes it.
         prs.insert(0, sample_pr(u64::MAX, "New PR", "open", false));
         apply_optimistic_rollback(
-            OptimisticPrRollback::RemoveInsertedPr { temp_number: u64::MAX },
+            OptimisticPrRollback::RemoveInsertedPr {
+                temp_number: u64::MAX,
+            },
             &mut prs,
             &mut inline,
             &mut resolved,
@@ -866,7 +1152,10 @@ mod tests {
         // 4. Draft toggle -> rollback restores.
         prs[0].draft = true;
         apply_optimistic_rollback(
-            OptimisticPrRollback::RestorePrDraft { pr_number: 10, prev_draft: false },
+            OptimisticPrRollback::RestorePrDraft {
+                pr_number: 10,
+                prev_draft: false,
+            },
             &mut prs,
             &mut inline,
             &mut resolved,
@@ -876,7 +1165,10 @@ mod tests {
         // 5. Thread resolve -> rollback restores.
         resolved.insert(99);
         apply_optimistic_rollback(
-            OptimisticPrRollback::RestoreThreadResolved { comment_id: 99, was_resolved: false },
+            OptimisticPrRollback::RestoreThreadResolved {
+                comment_id: 99,
+                was_resolved: false,
+            },
             &mut prs,
             &mut inline,
             &mut resolved,
@@ -886,7 +1178,10 @@ mod tests {
         // 6. Delete inline comment -> rollback restores.
         let del = inline.remove(0);
         apply_optimistic_rollback(
-            OptimisticPrRollback::RestoreInlineComment { index: 0, comment: del },
+            OptimisticPrRollback::RestoreInlineComment {
+                index: 0,
+                comment: del,
+            },
             &mut prs,
             &mut inline,
             &mut resolved,

@@ -11,7 +11,7 @@ use oxide_core::git_ops::{
     self, parse_conflict_text, parse_status_porcelain_v2_z, parse_unified_diff, run_git,
 };
 use oxide_core::github::{normalize_host, parse_github_remote};
-use oxide_core::highlight::{tokenize_line, Lang};
+use oxide_core::highlight::{Lang, tokenize_line};
 use oxide_core::models::{FileEntry, FileStatusKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -307,8 +307,12 @@ fn sec_04_clone_and_submodule_reject_argument_injection_and_ext_urls() {
         "-c".to_string(),
         "https://example.com/a\nrepo.git".to_string(),
     ] {
-        let res = git_ops::clone_repo_opts_full(&evil, &tmp, "dest", None, false, false, None, None);
-        assert!(res.is_err(), "SEC-04: expected clone({evil:?}) to be rejected");
+        let res =
+            git_ops::clone_repo_opts_full(&evil, &tmp, "dest", None, false, false, None, None);
+        assert!(
+            res.is_err(),
+            "SEC-04: expected clone({evil:?}) to be rejected"
+        );
         assert!(
             git_ops::submodule_add(&tmp, &evil, "sub").is_err(),
             "SEC-04: expected submodule_add({evil:?}) to be rejected"
@@ -328,13 +332,20 @@ fn sec_04_clone_and_submodule_reject_argument_injection_and_ext_urls() {
 fn sec_02_terminal_launch_never_uses_cmd_or_interpolates_path() {
     let rsq = '\u{2019}';
     let lsq = '\u{2018}';
-    let evil_path = PathBuf::from(format!(r"C:\repos\test{rsq}; Write-Output PWNED; {lsq}&calc"));
+    let evil_path = PathBuf::from(format!(
+        r"C:\repos\test{rsq}; Write-Output PWNED; {lsq}&calc"
+    ));
     let (prog, args, envs) = git_ops::terminal_launch_spec(&evil_path, "powershell");
     assert_eq!(prog, "powershell.exe");
-    assert!(!args.iter().any(|a| a.contains("Write-Output") || a.contains("calc")));
-    assert!(envs
-        .iter()
-        .any(|(k, v)| k == "OXIDE_REPO_DIR" && v == &evil_path.to_string_lossy().into_owned()));
+    assert!(
+        !args
+            .iter()
+            .any(|a| a.contains("Write-Output") || a.contains("calc"))
+    );
+    assert!(
+        envs.iter()
+            .any(|(k, v)| k == "OXIDE_REPO_DIR" && v == &evil_path.to_string_lossy().into_owned())
+    );
 
     #[cfg(target_os = "windows")]
     {
@@ -355,7 +366,10 @@ fn sec_02_terminal_launch_never_uses_cmd_or_interpolates_path() {
 fn redact_secrets_catches_json_quoted_keys_and_multi_bearer() {
     let sample = r#"+"password": "supersecretvalue123""#;
     let (out, n) = redact_secrets(sample);
-    assert!(n >= 1 && !out.contains("supersecretvalue123"), "leaked: {out}");
+    assert!(
+        n >= 1 && !out.contains("supersecretvalue123"),
+        "leaked: {out}"
+    );
 
     let multi = "Authorization: Bearer tok_first_12345 and Bearer tok_second_67890";
     let (out2, n2) = redact_secrets(multi);
@@ -365,7 +379,8 @@ fn redact_secrets_catches_json_quoted_keys_and_multi_bearer() {
     );
 
     // Truncated PEM block must not swallow subsequent files in the diff.
-    let trunc_pem = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADAN\ndiff --git a/ok.rs b/ok.rs\n+fn safe() {}\n";
+    let trunc_pem =
+        "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADAN\ndiff --git a/ok.rs b/ok.rs\n+fn safe() {}\n";
     let (out3, n3) = redact_secrets(trunc_pem);
     assert!(n3 >= 1 && !out3.contains("MIIEvgIBADAN") && out3.contains("fn safe()"));
 }
@@ -512,7 +527,10 @@ fn property_log_blame_and_url_parsers_handle_odd_inputs() {
 #[test]
 fn bench_01_resolve_git_dir_handles_normal_and_linked_worktree() {
     let repo = TempRepo::new("gitdir");
-    assert_eq!(git_ops::resolve_git_dir(repo.path()), repo.path().join(".git"));
+    assert_eq!(
+        git_ops::resolve_git_dir(repo.path()),
+        repo.path().join(".git")
+    );
 
     // Simulate a linked worktree `.git` file pointing at a separate gitdir.
     let tmp = std::env::temp_dir().join(format!("oxide-wt-gitdir-{}", std::process::id()));
@@ -522,7 +540,11 @@ fn bench_01_resolve_git_dir_handles_normal_and_linked_worktree() {
     std::fs::create_dir_all(&real_gd).unwrap();
     std::fs::create_dir_all(&wt_dir).unwrap();
     std::fs::write(real_gd.join("MERGE_HEAD"), "deadbeef\n").unwrap();
-    std::fs::write(wt_dir.join(".git"), format!("gitdir: {}\n", real_gd.display())).unwrap();
+    std::fs::write(
+        wt_dir.join(".git"),
+        format!("gitdir: {}\n", real_gd.display()),
+    )
+    .unwrap();
 
     assert_eq!(git_ops::resolve_git_dir(&wt_dir), real_gd);
     assert_eq!(
@@ -598,8 +620,8 @@ fn sec_10_credential_fill_rejects_newline_injection() {
 #[test]
 fn sec_05_graphql_payloads_use_variables_and_support_ghe_hosts() {
     use oxide_core::github::{
-        build_enable_auto_merge_payload, build_resolve_thread_payload, build_set_pr_draft_payload,
-        graphql_url_for_host, MergeMethod,
+        MergeMethod, build_enable_auto_merge_payload, build_resolve_thread_payload,
+        build_set_pr_draft_payload, graphql_url_for_host,
     };
     let evil = r#"PR_1" }) { __typename } x: deleteBranch(input: { a: ""#;
     let p1: serde_json::Value =
@@ -612,13 +634,23 @@ fn sec_05_graphql_payloads_use_variables_and_support_ghe_hosts() {
     assert!(!p2["query"].as_str().unwrap().contains("deleteBranch"));
     assert_eq!(p2["variables"]["id"].as_str().unwrap(), evil);
 
-    let p3: serde_json::Value = serde_json::from_str(&build_set_pr_draft_payload(evil, true)).unwrap();
+    let p3: serde_json::Value =
+        serde_json::from_str(&build_set_pr_draft_payload(evil, true)).unwrap();
     assert!(!p3["query"].as_str().unwrap().contains("deleteBranch"));
     assert_eq!(p3["variables"]["id"].as_str().unwrap(), evil);
 
-    assert_eq!(graphql_url_for_host("github.com"), "https://api.github.com/graphql");
-    assert_eq!(graphql_url_for_host("corp.ghe.com"), "https://api.corp.ghe.com/graphql");
-    assert_eq!(graphql_url_for_host("git.acme.internal"), "https://git.acme.internal/api/graphql");
+    assert_eq!(
+        graphql_url_for_host("github.com"),
+        "https://api.github.com/graphql"
+    );
+    assert_eq!(
+        graphql_url_for_host("corp.ghe.com"),
+        "https://api.corp.ghe.com/graphql"
+    );
+    assert_eq!(
+        graphql_url_for_host("git.acme.internal"),
+        "https://git.acme.internal/api/graphql"
+    );
 }
 
 #[test]
@@ -645,15 +677,29 @@ fn sec_06_git_cmd_neutralizes_untrusted_fsmonitor_and_ext_diff() {
     let marker = repo.path().join("PWNED_CFG.txt");
     let marker_posix = marker.to_string_lossy().replace('\\', "/");
     // Poison .git/config with core.fsmonitor and diff.external commands.
-    repo.git(&["config", "core.fsmonitor", &format!("sh -c 'echo x > {marker_posix}'")]);
-    repo.git(&["config", "diff.external", &format!("sh -c 'echo x > {marker_posix}'")]);
+    repo.git(&[
+        "config",
+        "core.fsmonitor",
+        &format!("sh -c 'echo x > {marker_posix}'"),
+    ]);
+    repo.git(&[
+        "config",
+        "diff.external",
+        &format!("sh -c 'echo x > {marker_posix}'"),
+    ]);
 
     std::fs::write(repo.path().join("README.md"), "updated\n").unwrap();
     let _ = git_ops::fetch_status_full(repo.path()).expect("status");
-    let head = run_git(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    let head = run_git(repo.path(), &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
     let _ = git_ops::fetch_commit_file_diff(repo.path(), &head, "README.md");
 
-    assert!(!marker.exists(), "SEC-06: untrusted .git/config executed command!");
+    assert!(
+        !marker.exists(),
+        "SEC-06: untrusted .git/config executed command!"
+    );
 }
 
 #[test]
@@ -701,10 +747,16 @@ fn data_01_remove_files_preserves_worktree_on_empty_guard_and_dirty_file() {
     std::fs::write(repo.path().join("only.txt"), "v1\n").unwrap();
     repo.git(&["add", "only.txt"]);
     repo.git(&["commit", "-m", "only file"]);
-    let head = run_git(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    let head = run_git(repo.path(), &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
 
     // 1. Empty-commit guard must fail AND leave only.txt intact on disk!
-    assert!(git_ops::remove_files_from_commit(repo.path(), &head, &["only.txt".into()], true, false).is_err());
+    assert!(
+        git_ops::remove_files_from_commit(repo.path(), &head, &["only.txt".into()], true, false)
+            .is_err()
+    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join("only.txt")).unwrap(),
         "v1\n",
@@ -715,9 +767,15 @@ fn data_01_remove_files_preserves_worktree_on_empty_guard_and_dirty_file() {
     std::fs::write(repo.path().join("keep.txt"), "k1\n").unwrap();
     repo.git(&["add", "keep.txt"]);
     repo.git(&["commit", "-m", "second"]);
-    let head2 = run_git(repo.path(), &["rev-parse", "HEAD"]).unwrap().trim().to_string();
+    let head2 = run_git(repo.path(), &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_string();
     std::fs::write(repo.path().join("keep.txt"), "dirty local edit\n").unwrap();
-    assert!(git_ops::remove_files_from_commit(repo.path(), &head2, &["keep.txt".into()], true, false).is_err());
+    assert!(
+        git_ops::remove_files_from_commit(repo.path(), &head2, &["keep.txt".into()], true, false)
+            .is_err()
+    );
     assert_eq!(
         std::fs::read_to_string(repo.path().join("keep.txt")).unwrap(),
         "dirty local edit\n"
@@ -737,7 +795,9 @@ fn sec_09_git_ref_and_tag_ops_reject_leading_dash_flags() {
     assert!(git_ops::delete_branch(repo.path(), "-all", false).is_err());
     assert!(git_ops::delete_remote_branch_git(repo.path(), "-origin", "main").is_err());
     assert!(git_ops::rename_branch(repo.path(), "-old", "new").is_err());
-    assert!(git_ops::merge_branch(repo.path(), "--allow-unrelated-histories", false, false).is_err());
+    assert!(
+        git_ops::merge_branch(repo.path(), "--allow-unrelated-histories", false, false).is_err()
+    );
     assert!(git_ops::rebase_onto(repo.path(), "--exec=calc").is_err());
     assert!(git_ops::stash_branch(repo.path(), "-b", "stash@{0}").is_err());
     assert!(git_ops::delete_tags_batch(repo.path(), &["--all".to_string()]).is_err());
@@ -746,7 +806,10 @@ fn sec_09_git_ref_and_tag_ops_reject_leading_dash_flags() {
 #[test]
 fn batch_m1_url_encoding_html_escape_and_bulk_discard_safety() {
     use oxide_core::github::encode_url_path_segment;
-    assert_eq!(encode_url_path_segment("good first issue"), "good%20first%20issue");
+    assert_eq!(
+        encode_url_path_segment("good first issue"),
+        "good%20first%20issue"
+    );
     assert_eq!(encode_url_path_segment("a?b#c/../d"), "a%3Fb%23c%2F..%2Fd");
     assert_eq!(encode_url_path_segment("feat-1.0_ok"), "feat-1.0_ok");
 

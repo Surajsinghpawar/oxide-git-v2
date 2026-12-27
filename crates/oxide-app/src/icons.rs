@@ -1,4 +1,4 @@
-use gpui::{px, rgb, svg, AssetSource, Result, SharedString, Styled, Svg};
+use gpui::{AssetSource, Result, SharedString, Styled, Svg, px, rgb, svg};
 use std::borrow::Cow;
 
 /// Embedded Lucide-style 24×24 stroke SVG icons (single binary, zero disk I/O).

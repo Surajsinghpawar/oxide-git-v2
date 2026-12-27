@@ -78,7 +78,11 @@ impl GraphBuilder {
             let prev_len = self.active.len();
             for (idx, slot) in self.active.iter().enumerate() {
                 if let Some((_, col)) = slot {
-                    let to_lane = if matching_lanes.contains(&idx) { lane } else { idx };
+                    let to_lane = if matching_lanes.contains(&idx) {
+                        lane
+                    } else {
+                        idx
+                    };
                     edges_buf.push(GraphEdge {
                         from_lane: idx.min(u16::MAX as usize) as u16,
                         to_lane: to_lane.min(u16::MAX as usize) as u16,

@@ -5,11 +5,15 @@
 //! options, number steppers for sizes, inline validation, and `"Reset to default"`.
 
 use crate::icons::icon;
-use crate::theme::{r, Palette, FONT_SM, FONT_XS, R_MD, R_SM, SPACE_2, SPACE_3, TRANSPARENT};
-use gpui::{div, prelude::*, rgb, rgba, AnyElement, FontWeight, SharedString};
+use crate::theme::{FONT_SM, FONT_XS, Palette, R_MD, R_SM, SPACE_2, SPACE_3, TRANSPARENT, r};
+use gpui::{AnyElement, FontWeight, SharedString, div, prelude::*, rgb, rgba};
 
 /// Pill toggle switch (no text like `"Telemetry: Off"` inside buttons).
-pub fn settings_toggle(id: impl Into<gpui::ElementId>, on: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+pub fn settings_toggle(
+    id: impl Into<gpui::ElementId>,
+    on: bool,
+    p: &Palette,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .w(r(36.0))
@@ -25,13 +29,11 @@ pub fn settings_toggle(id: impl Into<gpui::ElementId>, on: bool, p: &Palette) ->
         .when(on, |d| d.justify_end())
         .when(!on, |d| d.justify_start())
         .cursor_default()
-        .child(
-            div()
-                .w(r(14.0))
-                .h(r(14.0))
-                .rounded(r(999.0))
-                .bg(rgb(if on { p.text_on_accent } else { p.text_muted })),
-        )
+        .child(div().w(r(14.0)).h(r(14.0)).rounded(r(999.0)).bg(rgb(if on {
+            p.text_on_accent
+        } else {
+            p.text_muted
+        })))
 }
 
 /// Standard Settings row: label + optional badges on the left, one dim explanation
@@ -208,7 +210,11 @@ pub fn segmented_opt(
         .h(r(24.0))
         .px(r(9.0))
         .rounded(r(R_SM))
-        .bg(if active { rgb(p.accent_bg) } else { rgba(TRANSPARENT) })
+        .bg(if active {
+            rgb(p.accent_bg)
+        } else {
+            rgba(TRANSPARENT)
+        })
         .border_1()
         .border_color(rgba(TRANSPARENT))
         .hover(|s| if active { s } else { s.bg(rgb(p.bg_hover)) })
@@ -217,7 +223,11 @@ pub fn segmented_opt(
         .items_center()
         .justify_center()
         .text_size(r(11.0))
-        .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
         .text_color(rgb(if active { p.accent } else { p.text_sec }))
         .cursor_default()
         .child(label.into())

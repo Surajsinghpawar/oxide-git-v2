@@ -7,11 +7,7 @@ pub const PARALLEL_FILTER_THRESHOLD: usize = 10_000;
 
 /// Filters changed files using sequential scan for small repos and `rayon` parallel scan
 /// above `PARALLEL_FILTER_THRESHOLD` (measured 4.3–5.7× faster at 50,000 files).
-pub fn filter_files_smart(
-    files: &[FileEntry],
-    query: &str,
-    timing: &TimingLog,
-) -> Vec<usize> {
+pub fn filter_files_smart(files: &[FileEntry], query: &str, timing: &TimingLog) -> Vec<usize> {
     if query.trim().is_empty() {
         return (0..files.len()).collect();
     }
@@ -113,7 +109,10 @@ pub fn check_commit_typos(summary: &str) -> Vec<(&'static str, &'static str)> {
 /// Derives a conventional commit summary prefix from a branch name (e.g. `feat/user-login` -> `feat: user login`).
 pub fn prefill_summary_from_branch(branch: &str) -> Option<String> {
     let b = branch.trim();
-    if b.is_empty() || matches!(b, "main" | "master" | "develop" | "dev" | "HEAD") || b.starts_with("HEAD ") {
+    if b.is_empty()
+        || matches!(b, "main" | "master" | "develop" | "dev" | "HEAD")
+        || b.starts_with("HEAD ")
+    {
         return None;
     }
     let (prefix, rest) = if let Some((p, r)) = b.split_once('/') {
@@ -150,12 +149,22 @@ pub fn detect_likely_secret_paths(paths: &[String]) -> Vec<String> {
         let lower = p.to_ascii_lowercase();
         let name = lower.rsplit('/').next().unwrap_or(&lower);
         let is_env = name == ".env"
-            || (name.starts_with(".env.") && !name.ends_with(".example") && !name.ends_with(".sample"));
+            || (name.starts_with(".env.")
+                && !name.ends_with(".example")
+                && !name.ends_with(".sample"));
         let is_key = name.ends_with(".pem")
             || name.ends_with(".key")
             || name.ends_with(".p12")
             || name.ends_with(".pfx")
-            || matches!(name, "id_rsa" | "id_ed25519" | "credentials.json" | "secrets.json" | "secrets.yaml" | "secrets.yml");
+            || matches!(
+                name,
+                "id_rsa"
+                    | "id_ed25519"
+                    | "credentials.json"
+                    | "secrets.json"
+                    | "secrets.yaml"
+                    | "secrets.yml"
+            );
         if is_env || is_key {
             hits.push(p.clone());
         }
@@ -172,7 +181,10 @@ pub fn detect_likely_secret_labels(text: &str) -> Vec<&'static str> {
         }
     };
     for line in text.lines() {
-        if line.contains("BEGIN PRIVATE KEY") || line.contains("BEGIN RSA PRIVATE KEY") || line.contains("BEGIN OPENSSH PRIVATE KEY") {
+        if line.contains("BEGIN PRIVATE KEY")
+            || line.contains("BEGIN RSA PRIVATE KEY")
+            || line.contains("BEGIN OPENSSH PRIVATE KEY")
+        {
             push("Private key");
         }
         if line.contains("AKIA") && line.len() >= 20 {
@@ -185,7 +197,10 @@ pub fn detect_likely_secret_labels(text: &str) -> Vec<&'static str> {
             push("API key");
         }
         let low = line.to_ascii_lowercase();
-        if (low.contains("\"password\"") || low.contains("password=") || low.contains("api_key=") || low.contains("client_secret="))
+        if (low.contains("\"password\"")
+            || low.contains("password=")
+            || low.contains("api_key=")
+            || low.contains("client_secret="))
             && !low.contains("example")
             && !low.contains("placeholder")
             && !low.contains("changeme")
@@ -210,7 +225,13 @@ pub fn save_discard_backup(repo: &std::path::Path, rel_path: &str) -> Option<std
         .unwrap_or(0);
     let safe_name: String = rel_path
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let dst = dir.join(format!("{ts}-{safe_name}"));
     std::fs::copy(&src, &dst).ok()?;
@@ -231,7 +252,9 @@ pub fn restore_discard_backup(
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
         if let (Ok(canon_repo), Ok(canon_parent)) = (repo.canonicalize(), parent.canonicalize()) {
             if !canon_parent.starts_with(&canon_repo) {
-                return Err(format!("Refusing restore path outside repository: {rel_path}"));
+                return Err(format!(
+                    "Refusing restore path outside repository: {rel_path}"
+                ));
             }
         }
     }
@@ -244,19 +267,36 @@ pub fn restore_discard_backup(
 pub fn explain_git_error(raw: &str) -> Option<&'static str> {
     let l = raw.to_ascii_lowercase();
     if l.contains("index.lock") {
-        Some("Next step: wait for any running Git command to finish, or remove the stale .git/index.lock file.")
-    } else if l.contains("non-fast-forward") || l.contains("fetch first") || l.contains("[rejected]") {
+        Some(
+            "Next step: wait for any running Git command to finish, or remove the stale .git/index.lock file.",
+        )
+    } else if l.contains("non-fast-forward")
+        || l.contains("fetch first")
+        || l.contains("[rejected]")
+    {
         Some("Next step: Pull (or Pull with Rebase) to integrate remote commits, then Push again.")
-    } else if l.contains("conflict (") || l.contains("merge conflict") || l.contains("fix conflicts") {
-        Some("Next step: open the conflicted files in Changes, resolve each block, then click Continue.")
+    } else if l.contains("conflict (")
+        || l.contains("merge conflict")
+        || l.contains("fix conflicts")
+    {
+        Some(
+            "Next step: open the conflicted files in Changes, resolve each block, then click Continue.",
+        )
     } else if l.contains("would be overwritten") {
         Some("Next step: commit, stash, or discard your local changes before switching or pulling.")
     } else if l.contains("not fully merged") {
-        Some("Next step: merge this branch first, or use Force Delete (-D) only if you intentionally want to discard it.")
-    } else if l.contains("could not resolve host") || l.contains("timed out") || l.contains("failed to connect") {
+        Some(
+            "Next step: merge this branch first, or use Force Delete (-D) only if you intentionally want to discard it.",
+        )
+    } else if l.contains("could not resolve host")
+        || l.contains("timed out")
+        || l.contains("failed to connect")
+    {
         Some("Next step: check your network connection, VPN, or proxy settings and retry.")
     } else if l.contains("rate limit") || l.contains("api rate limit") {
-        Some("Next step: sign in with a GitHub token in Accounts for higher API limits, or retry shortly.")
+        Some(
+            "Next step: sign in with a GitHub token in Accounts for higher API limits, or retry shortly.",
+        )
     } else if l.contains("detached head") {
         Some("Next step: create a new branch from this commit before committing changes.")
     } else if l.contains("permission denied") || l.contains("returned error: 403") {
@@ -269,7 +309,11 @@ pub fn explain_git_error(raw: &str) -> Option<&'static str> {
 }
 
 /// Returns staged files larger than `threshold_bytes` (e.g. 5 MB) with their size in MB.
-pub fn detect_large_staged_files(repo: &std::path::Path, paths: &[String], threshold_bytes: u64) -> Vec<(String, f64)> {
+pub fn detect_large_staged_files(
+    repo: &std::path::Path,
+    paths: &[String],
+    threshold_bytes: u64,
+) -> Vec<(String, f64)> {
     let mut out = Vec::new();
     for p in paths {
         if let Ok(meta) = std::fs::metadata(repo.join(p)) {
@@ -291,7 +335,14 @@ pub fn redact_secrets(input: &str) -> String {
 pub fn parse_pr_linked_issues(body: &str) -> Vec<u64> {
     let mut out = Vec::new();
     let lower = body.to_ascii_lowercase();
-    for kw in ["fixes #", "closes #", "resolves #", "fix #", "close #", "resolve #"] {
+    for kw in [
+        "fixes #",
+        "closes #",
+        "resolves #",
+        "fix #",
+        "close #",
+        "resolve #",
+    ] {
         let mut rest = lower.as_str();
         while let Some(pos) = rest.find(kw) {
             let after = &rest[pos + kw.len()..];
@@ -332,7 +383,12 @@ pub fn suggest_commit_message(staged_paths: &[String]) -> Option<String> {
     });
     let all_cfg = staged_paths.iter().all(|p| {
         let low = p.to_ascii_lowercase();
-        low.ends_with(".toml") || low.ends_with(".json") || low.ends_with(".yml") || low.ends_with(".yaml") || low.ends_with(".gitattributes") || low.ends_with(".gitignore")
+        low.ends_with(".toml")
+            || low.ends_with(".json")
+            || low.ends_with(".yml")
+            || low.ends_with(".yaml")
+            || low.ends_with(".gitattributes")
+            || low.ends_with(".gitignore")
     });
     let prefix = if all_docs {
         "docs"
@@ -344,11 +400,20 @@ pub fn suggest_commit_message(staged_paths: &[String]) -> Option<String> {
         "feat"
     };
     if staged_paths.len() == 1 {
-        let name = staged_paths[0].rsplit('/').next().unwrap_or(&staged_paths[0]);
+        let name = staged_paths[0]
+            .rsplit('/')
+            .next()
+            .unwrap_or(&staged_paths[0]);
         Some(format!("{prefix}: update {name}"))
     } else {
-        let first = staged_paths[0].rsplit('/').next().unwrap_or(&staged_paths[0]);
-        Some(format!("{prefix}: update {first} and {} more", staged_paths.len() - 1))
+        let first = staged_paths[0]
+            .rsplit('/')
+            .next()
+            .unwrap_or(&staged_paths[0]);
+        Some(format!(
+            "{prefix}: update {first} and {} more",
+            staged_paths.len() - 1
+        ))
     }
 }
 
@@ -385,12 +450,19 @@ pub fn format_commit_range_summary(items: &[(String, String)]) -> String {
 pub fn summarize_preview_doc(rel_path: &str, text: &str) -> Option<String> {
     let low = rel_path.to_ascii_lowercase();
     if low.ends_with(".md") || low.ends_with(".markdown") {
-        let headings = text.lines().filter(|l| l.trim_start().starts_with('#')).count();
+        let headings = text
+            .lines()
+            .filter(|l| l.trim_start().starts_with('#'))
+            .count();
         let lines = text.lines().count();
         Some(format!("Markdown · {lines} lines · {headings} headings"))
     } else if low.ends_with(".csv") {
         let rows = text.lines().count();
-        let cols = text.lines().next().map(|h| h.split(',').count()).unwrap_or(0);
+        let cols = text
+            .lines()
+            .next()
+            .map(|h| h.split(',').count())
+            .unwrap_or(0);
         Some(format!("CSV · {rows} rows × {cols} cols"))
     } else {
         None
@@ -403,7 +475,10 @@ pub fn extract_ticket_id(text: &str) -> Option<String> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'#' {
-            let digits: String = text[i + 1..].chars().take_while(|c| c.is_ascii_digit()).collect();
+            let digits: String = text[i + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
             if !digits.is_empty() {
                 return Some(format!("#{digits}"));
             }
@@ -415,7 +490,10 @@ pub fn extract_ticket_id(text: &str) -> Option<String> {
             }
             if i - start >= 2 && i < bytes.len() && bytes[i] == b'-' {
                 let dstart = i + 1;
-                let digits: String = text[dstart..].chars().take_while(|c| c.is_ascii_digit()).collect();
+                let digits: String = text[dstart..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
                 if !digits.is_empty() {
                     return Some(format!("{}-{digits}", &text[start..i]));
                 }
@@ -428,7 +506,11 @@ pub fn extract_ticket_id(text: &str) -> Option<String> {
 
 /// Formats a concise title for comparing two branches/refs.
 pub fn format_branch_compare_title(base: &str, head: &str, commit_count: usize) -> String {
-    let noun = if commit_count == 1 { "commit" } else { "commits" };
+    let noun = if commit_count == 1 {
+        "commit"
+    } else {
+        "commits"
+    };
     format!("{base}..{head} ({commit_count} {noun})")
 }
 
@@ -470,7 +552,10 @@ pub fn detect_image_paste_ext(mime_or_name: &str) -> Option<&'static str> {
 
 /// Autocompletes `@` mentions or `#` issue references by prefix.
 pub fn autocomplete_mentions(candidates: &[String], prefix: &str) -> Vec<String> {
-    let q = prefix.trim().trim_start_matches(['@', '#']).to_ascii_lowercase();
+    let q = prefix
+        .trim()
+        .trim_start_matches(['@', '#'])
+        .to_ascii_lowercase();
     if q.is_empty() {
         return candidates.iter().take(8).cloned().collect();
     }
@@ -570,7 +655,12 @@ pub fn detect_preview_kind(rel_path: &str) -> Option<PreviewKind> {
         Some(PreviewKind::Csv)
     } else if low.ends_with(".pdf") {
         Some(PreviewKind::Pdf)
-    } else if low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp") || low.ends_with(".gif") {
+    } else if low.ends_with(".png")
+        || low.ends_with(".jpg")
+        || low.ends_with(".jpeg")
+        || low.ends_with(".webp")
+        || low.ends_with(".gif")
+    {
         Some(PreviewKind::Image)
     } else {
         None
@@ -707,13 +797,25 @@ mod tests {
     };
     use crate::git_ops::parse_status_porcelain_v2_z;
     use crate::github::{api_base_for_host, normalize_host, parse_github_remote};
-    use crate::models::{branch_sort_key, FileStatusKind};
+    use crate::models::{FileStatusKind, branch_sort_key};
 
     #[test]
     fn explains_common_git_errors_with_next_step() {
-        assert!(explain_git_error("fatal: Unable to create '.git/index.lock'").unwrap().contains("index.lock"));
-        assert!(explain_git_error("! [rejected] main -> main (non-fast-forward)").unwrap().contains("Pull"));
-        assert!(explain_git_error("Could not resolve host: github.com").unwrap().contains("network"));
+        assert!(
+            explain_git_error("fatal: Unable to create '.git/index.lock'")
+                .unwrap()
+                .contains("index.lock")
+        );
+        assert!(
+            explain_git_error("! [rejected] main -> main (non-fast-forward)")
+                .unwrap()
+                .contains("Pull")
+        );
+        assert!(
+            explain_git_error("Could not resolve host: github.com")
+                .unwrap()
+                .contains("network")
+        );
         assert_eq!(explain_git_error("totally unknown xyz"), None);
     }
 
@@ -734,24 +836,41 @@ mod tests {
 
     #[test]
     fn prefills_summary_from_branch_name() {
-        assert_eq!(prefill_summary_from_branch("feat/user-login"), Some("feat: user login".to_string()));
-        assert_eq!(prefill_summary_from_branch("bugfix/450253_dropdown_lag"), Some("fix: 450253 dropdown lag".to_string()));
+        assert_eq!(
+            prefill_summary_from_branch("feat/user-login"),
+            Some("feat: user login".to_string())
+        );
+        assert_eq!(
+            prefill_summary_from_branch("bugfix/450253_dropdown_lag"),
+            Some("fix: 450253 dropdown lag".to_string())
+        );
         assert_eq!(prefill_summary_from_branch("main"), None);
         assert_eq!(prefill_summary_from_branch("master"), None);
     }
 
     #[test]
     fn detects_likely_secrets_without_leaking_values() {
-        let paths = vec![".env".to_string(), ".env.example".to_string(), "src/app.rs".to_string(), "keys/id_rsa".to_string()];
-        assert_eq!(detect_likely_secret_paths(&paths), vec![".env".to_string(), "keys/id_rsa".to_string()]);
-        let labels = detect_likely_secret_labels("-----BEGIN OPENSSH PRIVATE KEY-----\ntoken=ghp_abc1234567890");
+        let paths = vec![
+            ".env".to_string(),
+            ".env.example".to_string(),
+            "src/app.rs".to_string(),
+            "keys/id_rsa".to_string(),
+        ];
+        assert_eq!(
+            detect_likely_secret_paths(&paths),
+            vec![".env".to_string(), "keys/id_rsa".to_string()]
+        );
+        let labels = detect_likely_secret_labels(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\ntoken=ghp_abc1234567890",
+        );
         assert!(labels.contains(&"Private key"));
         assert!(labels.contains(&"GitHub token"));
     }
 
     #[test]
     fn parses_linked_issues_and_cherry_pick_origin() {
-        let issues = super::parse_pr_linked_issues("Summary\nFixes #42 and closes #108. Also resolves #42.");
+        let issues =
+            super::parse_pr_linked_issues("Summary\nFixes #42 and closes #108. Also resolves #42.");
         assert_eq!(issues, vec![42, 108]);
         assert_eq!(
             super::parse_cherry_pick_origin("msg\n\n(cherry picked from commit abcdef1234567890)"),
@@ -762,7 +881,10 @@ mod tests {
 
     #[test]
     fn branch_sanitize_url_bytes_and_preview() {
-        assert_eq!(super::sanitize_branch_name(" feat/my new branch! "), "feat/my-new-branch");
+        assert_eq!(
+            super::sanitize_branch_name(" feat/my new branch! "),
+            "feat/my-new-branch"
+        );
         assert!(super::is_valid_git_remote_url("https://github.com/o/r.git"));
         assert!(super::is_valid_git_remote_url("git@github.com:o/r.git"));
         assert!(!super::is_valid_git_remote_url("not a url"));
@@ -770,8 +892,14 @@ mod tests {
         assert_eq!(super::format_bytes_human(2048), "2.0 KB");
         assert_eq!(super::format_bytes_human(2 * 1024 * 1024), "2.0 MB");
         assert_eq!(super::format_conflict_progress(3, 12), "3 of 12");
-        assert_eq!(super::detect_preview_kind("docs/spec.PDF"), Some(super::PreviewKind::Pdf));
-        assert_eq!(super::detect_preview_kind("img/a.png"), Some(super::PreviewKind::Image));
+        assert_eq!(
+            super::detect_preview_kind("docs/spec.PDF"),
+            Some(super::PreviewKind::Pdf)
+        );
+        assert_eq!(
+            super::detect_preview_kind("img/a.png"),
+            Some(super::PreviewKind::Image)
+        );
         assert_eq!(super::detect_preview_kind("src/main.rs"), None);
     }
 
@@ -791,20 +919,36 @@ mod tests {
         let (rows, cols) = super::count_csv_columns_and_rows("id,name\n1,a\n2,b\n");
         assert_eq!(rows, 2);
         assert_eq!(cols, vec!["id".to_string(), "name".to_string()]);
-        assert!(super::format_error_with_next_step("fatal: Unable to create '.git/index.lock'").contains("Next step:"));
+        assert!(
+            super::format_error_with_next_step("fatal: Unable to create '.git/index.lock'")
+                .contains("Next step:")
+        );
     }
 
     #[test]
     fn ticket_type_to_find_and_mentions() {
-        assert_eq!(super::extract_ticket_id("feat(ui): OX-42 add tabs"), Some("OX-42".to_string()));
-        assert_eq!(super::extract_ticket_id("fix #109 crash"), Some("#109".to_string()));
+        assert_eq!(
+            super::extract_ticket_id("feat(ui): OX-42 add tabs"),
+            Some("OX-42".to_string())
+        );
+        assert_eq!(
+            super::extract_ticket_id("fix #109 crash"),
+            Some("#109".to_string())
+        );
         assert_eq!(super::extract_ticket_id("plain message"), None);
 
-        let items = vec!["beta.rs".to_string(), "alpha.rs".to_string(), "my_alpha.rs".to_string()];
+        let items = vec![
+            "beta.rs".to_string(),
+            "alpha.rs".to_string(),
+            "my_alpha.rs".to_string(),
+        ];
         assert_eq!(super::filter_type_to_find(&items, "alp"), vec![1, 2]);
 
         let ppl = vec!["alice".to_string(), "alex".to_string(), "bob".to_string()];
-        assert_eq!(super::autocomplete_mentions(&ppl, "@al"), vec!["alice".to_string(), "alex".to_string()]);
+        assert_eq!(
+            super::autocomplete_mentions(&ppl, "@al"),
+            vec!["alice".to_string(), "alex".to_string()]
+        );
     }
 
     #[test]
@@ -812,8 +956,14 @@ mod tests {
         assert_eq!(super::detect_image_paste_ext("image/png"), Some("png"));
         assert_eq!(super::detect_image_paste_ext("shot.JPEG"), Some("jpg"));
         assert_eq!(super::detect_image_paste_ext("notes.txt"), None);
-        assert_eq!(super::format_branch_compare_title("main", "feat", 1), "main..feat (1 commit)");
-        assert_eq!(super::format_branch_compare_title("main", "feat", 4), "main..feat (4 commits)");
+        assert_eq!(
+            super::format_branch_compare_title("main", "feat", 1),
+            "main..feat (1 commit)"
+        );
+        assert_eq!(
+            super::format_branch_compare_title("main", "feat", 4),
+            "main..feat (4 commits)"
+        );
     }
 
     #[test]
@@ -844,7 +994,10 @@ mod tests {
             Some("docs: update README.md".to_string())
         );
         assert_eq!(
-            super::suggest_commit_message(&["tests/foo.rs".to_string(), "tests/bar.rs".to_string()]),
+            super::suggest_commit_message(&[
+                "tests/foo.rs".to_string(),
+                "tests/bar.rs".to_string()
+            ]),
             Some("test: update foo.rs and 1 more".to_string())
         );
         assert_eq!(
@@ -869,17 +1022,33 @@ mod tests {
         let hits = check_commit_typos("feat: udpate teh seperate configuraton");
         assert_eq!(
             hits,
-            vec![("udpate", "update"), ("teh", "the"), ("seperate", "separate"), ("configuraton", "configuration")]
+            vec![
+                ("udpate", "update"),
+                ("teh", "the"),
+                ("seperate", "separate"),
+                ("configuraton", "configuration")
+            ]
         );
         assert!(check_commit_typos("feat: update the separate configuration").is_empty());
         assert!(check_commit_typos("fix: implment intial dependancy").len() == 3);
-        assert_eq!(super::normalize_shortcut_key("strg + shift + r"), "Ctrl+Shift+R");
+        assert_eq!(
+            super::normalize_shortcut_key("strg + shift + r"),
+            "Ctrl+Shift+R"
+        );
         assert!(super::accessibility_action_label("palette").contains("Palette"));
     }
 
     #[test]
     fn branch_sort_pins_main_and_master_first() {
-        let mut names = vec!["zebra", "feat/login", "master", "alpha", "main", "origin/main", "origin/master"];
+        let mut names = vec![
+            "zebra",
+            "feat/login",
+            "master",
+            "alpha",
+            "main",
+            "origin/main",
+            "origin/master",
+        ];
         names.sort_by_key(|n| branch_sort_key(n));
         assert_eq!(names[0], "main");
         assert_eq!(names[1], "origin/main");
@@ -889,11 +1058,23 @@ mod tests {
 
     #[test]
     fn normalizes_enterprise_and_ghe_hosts() {
-        assert_eq!(normalize_host("https://user@mycorp.ghe.com:443/team/repo.git"), "mycorp.ghe.com");
-        assert_eq!(api_base_for_host("mycorp.ghe.com"), "https://api.mycorp.ghe.com");
-        assert_eq!(api_base_for_host("github.company.com"), "https://github.company.com/api/v3");
+        assert_eq!(
+            normalize_host("https://user@mycorp.ghe.com:443/team/repo.git"),
+            "mycorp.ghe.com"
+        );
+        assert_eq!(
+            api_base_for_host("mycorp.ghe.com"),
+            "https://api.mycorp.ghe.com"
+        );
+        assert_eq!(
+            api_base_for_host("github.company.com"),
+            "https://github.company.com/api/v3"
+        );
         let r = parse_github_remote("git@github.com:org/app.git").unwrap();
-        assert_eq!((r.host.as_str(), r.owner.as_str(), r.repo.as_str()), ("github.com", "org", "app"));
+        assert_eq!(
+            (r.host.as_str(), r.owner.as_str(), r.repo.as_str()),
+            ("github.com", "org", "app")
+        );
     }
 
     #[test]
