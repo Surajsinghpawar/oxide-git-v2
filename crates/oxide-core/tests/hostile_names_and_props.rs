@@ -202,6 +202,34 @@ fn hostile_branch_tag_and_remote_names_behavior() {
 }
 
 #[test]
+fn sec_03_editor_blocks_cmd_metachars_on_batch_shims_and_control_chars() {
+    for bad in [
+        r"C:\repo\a&calc.txt",
+        r"C:\repo\a|whoami.txt",
+        r"C:\repo\a^b.txt",
+        r"C:\repo\%TEMP%\x.txt",
+        r#"C:\repo\a"b.txt"#,
+        "C:\\repo\\a\nb.txt",
+    ] {
+        assert!(
+            git_ops::validate_editor_file_arg(Path::new(bad), true).is_err(),
+            "SEC-03: expected batch-shim path {bad:?} to be rejected"
+        );
+    }
+    // Native .exe editors safely accept `&` and `%` without cmd.exe, but still reject control chars.
+    assert!(git_ops::validate_editor_file_arg(Path::new(r"C:\repo\a&b.txt"), false).is_ok());
+    assert!(git_ops::validate_editor_file_arg(Path::new("C:\\repo\\a\r\nb.txt"), false).is_err());
+
+    // Calling open_in_editor with an explicit .cmd shim and hostile filename must fail closed.
+    let marker = std::env::temp_dir().join(format!("oxide-ed-marker-{}.tmp", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let evil_file = PathBuf::from(format!(r"C:\repo\a&echo pwn>{}", marker.display()));
+    assert!(git_ops::open_in_editor(&evil_file, r"C:\fake\code.cmd").is_err());
+    assert!(!marker.exists());
+    let _ = std::fs::remove_file(&marker);
+}
+
+#[test]
 fn sec_01_open_url_blocks_unsafe_schemes_and_shell_chars() {
     for bad in [
         "",

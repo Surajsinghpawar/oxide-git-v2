@@ -1229,51 +1229,107 @@ pub fn editor_at_line_args(editor: &str, file_path: &str, line: u32) -> Vec<Stri
     }
 }
 
+/// Validates an editor path argument before spawning. Rejects control chars unconditionally
+/// and `cmd.exe` metacharacters when invoking a `.cmd`/`.bat` shim on Windows.
+pub fn validate_editor_file_arg(file_path: &Path, is_batch_shim: bool) -> Result<String, String> {
+    let s = file_path.to_string_lossy().into_owned();
+    if s.chars().any(|c| c.is_control() || matches!(c, '\0' | '\r' | '\n')) {
+        return Err("Refusing file path containing control characters.".to_string());
+    }
+    if is_batch_shim
+        && s.chars()
+            .any(|c| matches!(c, '&' | '|' | '^' | '%' | '<' | '>' | '"'))
+    {
+        return Err(
+            "Refusing to pass filename with shell metacharacters (& | ^ % < > \") to a .cmd/.bat editor shim."
+                .to_string(),
+        );
+    }
+    Ok(s)
+}
+
+/// Resolves an editor executable without invoking `cmd.exe /C`, preferring native `.exe`
+/// binaries over `.cmd`/`.bat` shims on Windows.
+pub fn resolve_editor_executable(editor: &str) -> (std::path::PathBuf, bool) {
+    let ed = if editor.trim().is_empty() {
+        "code"
+    } else {
+        editor.trim()
+    };
+    let candidate = std::path::PathBuf::from(ed);
+    if candidate.is_absolute() || candidate.components().count() > 1 {
+        let is_bat = candidate
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+        return (candidate, is_bat);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let has_ext = candidate.extension().is_some();
+        for dir in std::env::split_paths(&path_var) {
+            if has_ext {
+                let p = dir.join(ed);
+                if p.is_file() {
+                    let is_bat = p
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+                    return (p, is_bat);
+                }
+            } else {
+                let exe = dir.join(format!("{ed}.exe"));
+                if exe.is_file() {
+                    return (exe, false);
+                }
+            }
+        }
+        if !has_ext {
+            for dir in std::env::split_paths(&path_var) {
+                for ext in ["cmd", "bat"] {
+                    let shim = dir.join(format!("{ed}.{ext}"));
+                    if shim.is_file() {
+                        return (shim, true);
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    let is_bat = candidate
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    #[cfg(not(target_os = "windows"))]
+    let is_bat = false;
+    (candidate, is_bat)
+}
+
 pub fn open_in_editor_at_line(file_path: &Path, editor: &str, line: u32) -> Result<(), String> {
     let ed = if editor.trim().is_empty() { "code" } else { editor.trim() };
-    let path_s = file_path.to_string_lossy().into_owned();
+    let (exe, is_bat) = resolve_editor_executable(ed);
+    let path_s = validate_editor_file_arg(file_path, is_bat)?;
     let args = editor_at_line_args(ed, &path_s, line);
+    let mut cmd = Command::new(&exe);
+    cmd.args(&args);
     #[cfg(target_os = "windows")]
-    {
-        let mut cmd = Command::new("cmd");
-        cmd.arg("/C").arg(ed);
-        for a in &args {
-            cmd.arg(a);
-        }
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        return Ok(());
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Command::new(ed)
-            .args(&args)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        Ok(())
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map_err(|e| format!("Failed launching {ed}: {e}"))?;
+    Ok(())
 }
 
 pub fn open_in_editor(file_path: &Path, editor: &str) -> Result<(), String> {
     let ed = if editor.trim().is_empty() { "code" } else { editor.trim() };
+    let (exe, is_bat) = resolve_editor_executable(ed);
+    let path_s = validate_editor_file_arg(file_path, is_bat)?;
+    let mut cmd = Command::new(&exe);
+    cmd.arg(&path_s);
     #[cfg(target_os = "windows")]
-    {
-        Command::new("cmd")
-            .args(["/C", ed, &file_path.to_string_lossy()])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        return Ok(());
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Command::new(ed)
-            .arg(file_path)
-            .spawn()
-            .map_err(|e| format!("Failed launching {ed}: {e}"))?;
-        Ok(())
-    }
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd.spawn()
+        .map_err(|e| format!("Failed launching {ed}: {e}"))?;
+    Ok(())
 }
 
 // ============================================================================
