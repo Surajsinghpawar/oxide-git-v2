@@ -562,6 +562,7 @@ enum WorkerEvent {
     DeviceFlowDone(Result<(String, String, String), String>),
     RepoWarningsLoaded(Vec<String>),
     RepoExtrasLoaded(bool, usize),
+    ConflictRadarLoaded(PathBuf, Vec<oxide_core::conflict_radar::PrPatchRange>),
     PreviewDocBadgeLoaded {
         path: String,
         badge: Option<(String, String, String)>,
@@ -1281,6 +1282,10 @@ pub struct OxideGitApp {
     repo_warnings: Vec<String>,
     repo_has_lfs: bool,
     repo_submodule_count: usize,
+    radar_pr_ranges: Vec<oxide_core::conflict_radar::PrPatchRange>,
+    radar_hits_for_diff: Vec<oxide_core::conflict_radar::ConflictRadarHit>,
+    radar_dismissed: HashSet<(String, u64)>,
+    radar_loading: bool,
     explorer_enabled: bool,
     device_pending: Option<(String, String, String)>,
     settings_tab: SettingsTab,
@@ -2263,6 +2268,10 @@ impl OxideGitApp {
             repo_warnings: Vec::new(),
             repo_has_lfs: false,
             repo_submodule_count: 0,
+            radar_pr_ranges: Vec::new(),
+            radar_hits_for_diff: Vec::new(),
+            radar_dismissed: HashSet::new(),
+            radar_loading: false,
             explorer_enabled,
             device_pending: None,
             settings_tab: SettingsTab::General,
@@ -3049,11 +3058,6 @@ impl OxideGitApp {
                             }
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
-                                self.modal = None;
-                                self.active_tab = ActiveTab::Changes;
-                                self.refresh_repo();
-                            }
                             self.show_error(e);
                         }
                     }
@@ -3112,11 +3116,6 @@ impl OxideGitApp {
                             self.set_current_diff(diff);
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
-                                self.modal = None;
-                                self.active_tab = ActiveTab::Changes;
-                                self.refresh_repo();
-                            }
                             self.show_error(e);
                         }
                     }
@@ -3127,6 +3126,17 @@ impl OxideGitApp {
                 WorkerEvent::RepoExtrasLoaded(has_lfs, sub_cnt) => {
                     self.repo_has_lfs = has_lfs;
                     self.repo_submodule_count = sub_cnt;
+                }
+                WorkerEvent::ConflictRadarLoaded(repo, ranges) => {
+                    self.radar_loading = false;
+                    if self
+                        .repo_path
+                        .as_deref()
+                        .is_some_and(|cur| same_repo_path(cur, &repo))
+                    {
+                        self.radar_pr_ranges = ranges;
+                        self.recompute_conflict_radar_hits();
+                    }
                 }
                 WorkerEvent::PreviewDocBadgeLoaded { path, badge } => {
                     if self.selected_file.as_ref().is_some_and(|e| e.path == path) {
@@ -3240,11 +3250,6 @@ impl OxideGitApp {
                             );
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
-                                self.modal = None;
-                                self.active_tab = ActiveTab::Changes;
-                                self.refresh_repo();
-                            }
                             self.show_error(e);
                         }
                     }
@@ -3323,11 +3328,6 @@ impl OxideGitApp {
                         self.set_toast(format!("Pickaxe -S \"{query}\": {n} commit(s)"), false);
                     }
                     Err(e) => {
-                        if e.to_ascii_lowercase().contains("conflict") {
-                            self.modal = None;
-                            self.active_tab = ActiveTab::Changes;
-                            self.refresh_repo();
-                        }
                         self.show_error(e);
                     }
                 },
@@ -3861,7 +3861,7 @@ impl OxideGitApp {
                             self.refresh_repo();
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
+                            if is_merge_conflict_error(&e) {
                                 self.modal = None;
                                 self.active_tab = ActiveTab::Changes;
                                 self.refresh_repo();
@@ -3912,6 +3912,7 @@ impl OxideGitApp {
                                 self.selected_pr = None;
                                 self.pr_files.clear();
                             }
+                            self.spawn_conflict_radar_scan();
                         }
                         Err(e) => {
                             self.gh_rate_limit.on_error(&e, now);
@@ -4338,7 +4339,7 @@ impl OxideGitApp {
                             self.refresh_repo();
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
+                            if is_merge_conflict_error(&e) {
                                 self.modal = None;
                                 self.active_tab = ActiveTab::Changes;
                                 self.refresh_repo();
@@ -4440,7 +4441,7 @@ impl OxideGitApp {
                             }
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
+                            if is_merge_conflict_error(&e) {
                                 self.modal = None;
                                 self.active_tab = ActiveTab::Changes;
                                 self.apply_refresh(
@@ -4499,11 +4500,6 @@ impl OxideGitApp {
                     match res {
                         Ok(list) => self.github_repos = list,
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
-                                self.modal = None;
-                                self.active_tab = ActiveTab::Changes;
-                                self.refresh_repo();
-                            }
                             self.show_error(e);
                         }
                     }
@@ -4543,11 +4539,6 @@ impl OxideGitApp {
                             self.refresh_detected_identity();
                         }
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
-                                self.modal = None;
-                                self.active_tab = ActiveTab::Changes;
-                                self.refresh_repo();
-                            }
                             self.show_error(e);
                         }
                     }
@@ -4867,6 +4858,7 @@ impl OxideGitApp {
         self.collapsed_hunks.clear();
         self.current_diff = Some(diff);
         self.rebuild_diff_rows();
+        self.recompute_conflict_radar_hits();
         self.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
 
@@ -5372,7 +5364,7 @@ impl OxideGitApp {
             explain_git_error(&err).map(|s| s.to_string())
         };
         let lower_err = err.to_ascii_lowercase();
-        if lower_err.contains("conflict") && self.repo_path.is_some() {
+        if is_merge_conflict_error(&lower_err) && self.repo_path.is_some() {
             self.active_tab = ActiveTab::Changes;
             self.refresh_repo();
         }
@@ -5621,6 +5613,10 @@ impl OxideGitApp {
         self.repo_warnings.clear();
         self.repo_has_lfs = false;
         self.repo_submodule_count = 0;
+        self.radar_pr_ranges.clear();
+        self.radar_hits_for_diff.clear();
+        self.radar_dismissed.clear();
+        self.radar_loading = false;
         let rw_repo = root.clone();
         let rw_tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -6748,6 +6744,71 @@ impl OxideGitApp {
         });
     }
 
+    fn recompute_conflict_radar_hits(&mut self) {
+        self.radar_hits_for_diff = match self.current_diff.as_ref() {
+            Some(diff) if !self.radar_pr_ranges.is_empty() => {
+                oxide_core::conflict_radar::detect_overlapping_conflicts(
+                    &diff.path,
+                    &diff.lines,
+                    &self.radar_pr_ranges,
+                )
+            }
+            _ => Vec::new(),
+        };
+    }
+
+    fn spawn_conflict_radar_scan(&mut self) {
+        if self.radar_loading {
+            return;
+        }
+        let (Some(repo), Some(gh)) = (self.repo_path.clone(), self.github_remote.clone()) else {
+            return;
+        };
+        let open_prs: Vec<_> = self
+            .prs
+            .iter()
+            .filter(|p| p.state.eq_ignore_ascii_case("open"))
+            .take(12)
+            .cloned()
+            .collect();
+        if open_prs.is_empty() {
+            self.radar_pr_ranges.clear();
+            self.radar_hits_for_diff.clear();
+            return;
+        }
+        let (_, tok) = self.active_auth();
+        let tx = self.tx.clone();
+        self.radar_loading = true;
+        std::thread::spawn(move || {
+            let mut ranges = Vec::new();
+            for pr in open_prs {
+                if let Ok(files) = github::list_pr_files(&gh, tok.as_deref(), pr.number) {
+                    for f in files {
+                        if let Some(ref patch) = f.patch {
+                            for (os, oe, ns, ne) in
+                                oxide_core::conflict_radar::parse_hunk_ranges(patch)
+                            {
+                                ranges.push(oxide_core::conflict_radar::PrPatchRange {
+                                    pr_number: pr.number,
+                                    pr_title: pr.title.clone(),
+                                    pr_author: pr.user.login.clone(),
+                                    head_ref: pr.head.branch_ref.clone(),
+                                    base_ref: pr.base.branch_ref.clone(),
+                                    path: f.filename.clone(),
+                                    old_start: os,
+                                    old_end: oe,
+                                    new_start: ns,
+                                    new_end: ne,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(WorkerEvent::ConflictRadarLoaded(repo, ranges));
+        });
+    }
+
     fn select_pr(&mut self, number: u64) {
         self.selected_pr = Some(number);
         self.pr_files.clear();
@@ -7678,7 +7739,7 @@ impl OxideGitApp {
         if !prev_staged.is_empty() {
             let _ = git_ops::stage_files_bulk(&repo, &prev_staged);
         }
-        self.refresh_repo();
+        self.apply_refresh(RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR), true);
         self.set_toast(
             format!(
                 "Undid split staging — restored {} previously staged file(s).",
@@ -12312,11 +12373,6 @@ impl OxideGitApp {
                     match git_ops::open_in_editor_at_line(&full, &self.config.editor, line) {
                         Ok(()) => self.set_toast(format!("Opened {}:{line}", sel.path), false),
                         Err(e) => {
-                            if e.to_ascii_lowercase().contains("conflict") {
-                                self.modal = None;
-                                self.active_tab = ActiveTab::Changes;
-                                self.refresh_repo();
-                            }
                             self.show_error(e);
                         }
                     }
@@ -15481,6 +15537,23 @@ fn render_simple_markdown_preview(raw: &str, p: &Palette) -> Vec<gpui::AnyElemen
         .collect()
 }
 
+/// Matches genuine Git merge/rebase/cherry-pick conflict messages without false-triggering
+/// on unrelated error text that merely mentions a filename containing "conflict" (e.g.
+/// `conflict_radar.rs`).
+fn is_merge_conflict_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("merge conflict")
+        || low.contains("unresolved conflict")
+        || low.contains("unmerged files")
+        || low.contains("fix conflicts and then commit")
+        || low.contains("automatic merge failed")
+        || low.contains("conflict (content)")
+        || low.contains("conflict (add/add)")
+        || low.contains("conflict (modify/delete)")
+        || low.contains("conflict (rename/")
+        || low.contains("could not apply ")
+}
+
 #[cfg(test)]
 mod pr_markdown_tests {
     use super::*;
@@ -15635,5 +15708,22 @@ mod pr_markdown_tests {
         let chg_src = include_str!("changes_view_impl.rs");
         assert!(src.contains("let mut cmts_by_line: HashMap<u32, Vec<_>> = HashMap::new();"));
         assert!(chg_src.contains("self.diff_rows.iter().take(2500).cloned().collect()"));
+    }
+
+    #[test]
+    fn merge_conflict_detector_ignores_conflict_filenames() {
+        assert!(!is_merge_conflict_error(
+            "error: cannot spawn : No such file or directory fatal: external diff died, stopping at crates/oxide-core/src/conflict_radar.rs"
+        ));
+        assert!(!is_merge_conflict_error("Failed opening conflict_radar.rs"));
+        assert!(is_merge_conflict_error(
+            "CONFLICT (content): Merge conflict in src/main.rs\nAutomatic merge failed; fix conflicts and then commit the result."
+        ));
+        assert!(is_merge_conflict_error(
+            "error: Committing is not possible because you have unmerged files."
+        ));
+        assert!(is_merge_conflict_error(
+            "fatal: Exiting because of an unresolved conflict."
+        ));
     }
 }
