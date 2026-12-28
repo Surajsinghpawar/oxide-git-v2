@@ -35,8 +35,8 @@ use gpui::{
 };
 use oxide_core::accounts::{self, DetectedIdentity, GitAccount};
 use oxide_core::config::{
-    AfterMergeChoice, AppConfig, ChangesSort, CoAuthor, RepoUiState, ThemeMode, TooltipMode,
-    UiMode, Workspace,
+    AccentColor, AfterMergeChoice, AppConfig, ChangesSort, CoAuthor, RepoUiState, ThemeMode,
+    TooltipMode, UiMode, Workspace,
 };
 use oxide_core::git_ops;
 use oxide_core::github::{
@@ -1333,7 +1333,11 @@ impl OxideGitApp {
         cx: &mut Context<Self>,
     ) -> Self {
         github::set_network_options(&config.http_proxy, &config.ca_bundle_path);
-        let palette = Palette::from_config(config.resolve_dark_mode(), config.high_contrast);
+        let palette = Palette::from_config_accent(
+            config.resolve_dark_mode(),
+            config.high_contrast,
+            config.accent_color,
+        );
         let explorer_enabled = false;
         let timing = TimingLog::new();
         let (tx, rx) = channel();
@@ -11400,11 +11404,25 @@ impl OxideGitApp {
         self.set_theme_mode(next, cx);
     }
 
+    fn set_accent_color(&mut self, accent: AccentColor, cx: &mut Context<Self>) {
+        self.config.accent_color = accent;
+        self.config.save();
+        self.apply_palette(cx);
+    }
+
     fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         self.config.theme_mode = mode;
         self.config.dark_mode = self.config.resolve_dark_mode();
         self.config.save();
-        let p = Palette::from_config(self.config.dark_mode, self.config.high_contrast);
+        self.apply_palette(cx);
+    }
+
+    fn apply_palette(&mut self, cx: &mut Context<Self>) {
+        let p = Palette::from_config_accent(
+            self.config.resolve_dark_mode(),
+            self.config.high_contrast,
+            self.config.accent_color,
+        );
         self.palette = p;
         for inp in [
             &self.file_filter_input,

@@ -92,6 +92,17 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         restart_required: false,
     },
     SettingMeta {
+        id: "accent_color",
+        category: SettingsCategory::General,
+        label: "Accent color",
+        description: "Highlight buttons, tabs, focus rings, and progress bars without altering diff colors.",
+        keywords: &[
+            "accent", "color", "theme", "blue", "violet", "emerald", "teal", "amber", "rose",
+        ],
+        config_key: Some("accent_color"),
+        restart_required: false,
+    },
+    SettingMeta {
         id: "compact_density",
         category: SettingsCategory::General,
         label: "Interface density",
@@ -591,6 +602,7 @@ mod tests {
     fn every_key_app_config_setting_is_registered() {
         let required_keys = [
             "theme_mode",
+            "accent_color",
             "compact_density",
             "ui_zoom",
             "ui_mode",

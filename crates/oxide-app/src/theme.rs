@@ -1,3 +1,5 @@
+use oxide_core::config::AccentColor;
+
 /// Calm, soft, Zed / rustyfiles-inspired design tokens.
 /// Strict 4/8px spacing scale, soft 1px borders, ONE accent color per theme.
 
@@ -194,8 +196,44 @@ impl Palette {
         if dark { Self::dark() } else { Self::light() }
     }
 
+    pub fn with_accent(mut self, accent: AccentColor) -> Self {
+        let (acc, bg, hover, on_acc, sel) = if self.dark {
+            match accent {
+                AccentColor::Blue => (0x5c9cf5, 0x1a2c47, 0x70aaf8, 0xffffff, 0x1d2c42),
+                AccentColor::Violet => (0x9d7cf5, 0x271e42, 0xb197f8, 0xffffff, 0x261f3d),
+                AccentColor::Emerald => (0x3ec087, 0x142c22, 0x55ce98, 0x0d1612, 0x162b22),
+                AccentColor::Teal => (0x35b8c6, 0x132b30, 0x4fc9d6, 0x0c1618, 0x152a2e),
+                AccentColor::Amber => (0xe5a844, 0x2f2514, 0xefb961, 0x1a1308, 0x2d2415),
+                AccentColor::Rose => (0xe86c92, 0x311923, 0xee85a5, 0xffffff, 0x2e1a22),
+            }
+        } else {
+            match accent {
+                AccentColor::Blue => (0x2b6fe8, 0xe6eefd, 0x1d5ed4, 0xffffff, 0xe5effc),
+                AccentColor::Violet => (0x6d28d9, 0xf1ebfe, 0x5b21b6, 0xffffff, 0xeee8fc),
+                AccentColor::Emerald => (0x15803d, 0xe8f6ee, 0x166534, 0xffffff, 0xe5f5eb),
+                AccentColor::Teal => (0x0f766e, 0xe6f5f4, 0x115e59, 0xffffff, 0xe2f3f2),
+                AccentColor::Amber => (0xb45309, 0xfef3e2, 0x92400e, 0xffffff, 0xfdf0db),
+                AccentColor::Rose => (0xbe185d, 0xfcebf2, 0x9d174d, 0xffffff, 0xfae7ef),
+            }
+        };
+        self.accent = acc;
+        self.accent_bg = bg;
+        self.accent_hover = hover;
+        self.text_on_accent = on_acc;
+        self.bg_selected = sel;
+        self
+    }
+
+    pub fn accent_swatch(accent: AccentColor, dark: bool) -> u32 {
+        Self::from_dark(dark).with_accent(accent).accent
+    }
+
     pub fn from_config(dark: bool, high_contrast: bool) -> Self {
-        let mut p = Self::from_dark(dark);
+        Self::from_config_accent(dark, high_contrast, AccentColor::Blue)
+    }
+
+    pub fn from_config_accent(dark: bool, high_contrast: bool, accent: AccentColor) -> Self {
+        let mut p = Self::from_dark(dark).with_accent(accent);
         if high_contrast {
             if dark {
                 p.border = 0x5c6b82;
@@ -217,7 +255,7 @@ impl Palette {
 
 #[cfg(test)]
 mod tests {
-    use super::Palette;
+    use super::{AccentColor, Palette};
 
     #[test]
     fn high_contrast_palette_increases_contrast() {
@@ -230,5 +268,31 @@ mod tests {
         let hc_light = Palette::from_config(false, true);
         assert_ne!(std_light.border, hc_light.border);
         assert_eq!(hc_light.text_pri, 0x0b0e13);
+    }
+
+    #[test]
+    fn accent_presets_override_accent_without_touching_diff_semantics() {
+        let base_dark = Palette::dark();
+        let base_light = Palette::light();
+        let mut seen_dark = std::collections::HashSet::new();
+        let mut seen_light = std::collections::HashSet::new();
+        for accent in AccentColor::ALL {
+            let pd = Palette::from_config_accent(true, false, *accent);
+            let pl = Palette::from_config_accent(false, false, *accent);
+            assert!(
+                seen_dark.insert(pd.accent),
+                "duplicate dark accent for {accent:?}"
+            );
+            assert!(
+                seen_light.insert(pl.accent),
+                "duplicate light accent for {accent:?}"
+            );
+            assert_eq!(pd.add_fg, base_dark.add_fg);
+            assert_eq!(pd.del_fg, base_dark.del_fg);
+            assert_eq!(pd.mod_fg, base_dark.mod_fg);
+            assert_eq!(pl.add_fg, base_light.add_fg);
+            assert_eq!(pl.del_fg, base_light.del_fg);
+            assert_eq!(pl.mod_fg, base_light.mod_fg);
+        }
     }
 }
