@@ -2,6 +2,21 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.3.0` (2026-12-28) — Stable Release
+
+Custom `Ctrl+K` commands, inline LFS/submodule status badges, distribution docs, typed `OxideResult` adoption, and **zero Clippy warnings** in `oxide-core` (PRs #47–#49).
+
+### Added
+- **Custom User Commands in `Ctrl+K` (PR #48):** `CustomCommand { name, program, args }` + safe array-only `service::run_custom_command` returning typed `OxideResult<String>` (blocks shell wrappers & control chars, redacts stdout/stderr via `ai::redact_secrets`).
+- **Inline `Git LFS` & `Submodules (N)` Badges in Changes (PR #48):** Loaded asynchronously on `open_repo` with zero blocking I/O per frame; clicking opens `Modal::SubmodulesLfs`.
+- **Typed `OxideResult<T>` Adoption (PR #48):** Added `AppConfig::save_typed(&self) -> OxideResult<()>`.
+- **Distribution & Code-Signing Guide (PR #48):** Added `docs/distribution.md` covering automated releases, Authenticode signing secrets, Scoop, WinGet, and manual security checks.
+
+### Quality & CI
+- **Zero Clippy Warnings in `oxide-core` (PR #49):** Fixed all **72** warnings in `oxide-core --lib` and enabled strict **`-D warnings`** enforcement in `.github/workflows/ci.yml`.
+- **Scoop & WinGet Manifests (PR #47):** Updated manifests for automated release checksums.
+- **Cleanup:** Replaced stale `"Help: What's New in v1.0"` palette entry with `"Help: What's New"`.
+
 ## `v1.2.0` (2026-12-28) — Stable Release
 
 Distribution automation, verified self-updater, per-repo accent colors, in-app PR CI log viewer, secret zeroization, and further modularization (PR #45).

@@ -35,6 +35,7 @@ impl TimingLog {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record(
         &self,
         op: impl Into<String>,

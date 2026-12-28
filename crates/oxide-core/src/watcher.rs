@@ -26,10 +26,9 @@ pub fn normalize_watch_rel_path(repo_path: &Path, event_path: &Path) -> Option<S
         } else {
             return None;
         }
-    } else if let Some(rest) = ep.strip_prefix(rp_clean).and_then(|r| r.strip_prefix('/')) {
-        rest
     } else {
-        return None;
+        ep.strip_prefix(rp_clean)
+            .and_then(|r| r.strip_prefix('/'))?
     };
     if rel.is_empty() {
         None

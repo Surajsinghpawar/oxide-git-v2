@@ -26,7 +26,10 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --all-targets -- -W clippy::all
+      - name: Clippy strict (oxide-core lib)
+        run: cargo clippy -p oxide-core --lib -- -W clippy::all -D warnings
+      - name: Clippy (all targets)
+        run: cargo clippy --all-targets -- -W clippy::all
 
   test:
     name: Tests

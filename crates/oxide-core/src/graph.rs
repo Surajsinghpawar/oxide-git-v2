@@ -53,10 +53,10 @@ impl GraphBuilder {
             matching_lanes.clear();
 
             for (idx, slot) in self.active.iter().enumerate() {
-                if let Some((hash, _)) = slot {
-                    if hash == &commit.hash {
-                        matching_lanes.push(idx);
-                    }
+                if let Some((hash, _)) = slot
+                    && hash == &commit.hash
+                {
+                    matching_lanes.push(idx);
                 }
             }
 
@@ -170,16 +170,16 @@ impl GraphBuilder {
                 if idx == lane {
                     continue;
                 }
-                if let Some((_, col)) = slot {
-                    if !connected_to.get(idx).copied().unwrap_or(false) {
-                        let idx_u16 = idx.min(u16::MAX as usize) as u16;
-                        edges_buf.push(GraphEdge {
-                            from_lane: idx_u16,
-                            to_lane: idx_u16,
-                            color_idx: (*col & 0xffff) as u16,
-                            is_top_half: false,
-                        });
-                    }
+                if let Some((_, col)) = slot
+                    && !connected_to.get(idx).copied().unwrap_or(false)
+                {
+                    let idx_u16 = idx.min(u16::MAX as usize) as u16;
+                    edges_buf.push(GraphEdge {
+                        from_lane: idx_u16,
+                        to_lane: idx_u16,
+                        color_idx: (*col & 0xffff) as u16,
+                        is_top_half: false,
+                    });
                 }
             }
 

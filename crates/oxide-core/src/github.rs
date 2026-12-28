@@ -28,10 +28,10 @@ pub fn normalize_host(raw: &str) -> String {
         h = after_at;
     }
     let h = h.trim_end_matches('/').to_ascii_lowercase();
-    if let Some((name, port)) = h.rsplit_once(':') {
-        if matches!(port, "443" | "80" | "22") {
-            return name.to_string();
-        }
+    if let Some((name, port)) = h.rsplit_once(':')
+        && matches!(port, "443" | "80" | "22")
+    {
+        return name.to_string();
     }
     h
 }
@@ -81,15 +81,15 @@ pub fn parse_github_remote(url: &str) -> Option<GitHubRemote> {
         if !host.is_empty() && !owner.is_empty() && !repo.is_empty() {
             return Some(GitHubRemote { host, owner, repo });
         }
-    } else if let Some(rest) = u.split_once('@').map(|(_, r)| r) {
-        if let Some((raw_host, path)) = rest.split_once(':') {
-            let host = normalize_host(raw_host);
-            let mut parts = path.split('/');
-            let owner = parts.next()?.to_string();
-            let repo = parts.next()?.to_string();
-            if !host.is_empty() && !owner.is_empty() && !repo.is_empty() {
-                return Some(GitHubRemote { host, owner, repo });
-            }
+    } else if let Some(rest) = u.split_once('@').map(|(_, r)| r)
+        && let Some((raw_host, path)) = rest.split_once(':')
+    {
+        let host = normalize_host(raw_host);
+        let mut parts = path.split('/');
+        let owner = parts.next()?.to_string();
+        let repo = parts.next()?.to_string();
+        if !host.is_empty() && !owner.is_empty() && !repo.is_empty() {
+            return Some(GitHubRemote { host, owner, repo });
         }
     }
     None
@@ -289,14 +289,14 @@ fn curl_json(
             cfg.push_str(&format!("cacert = \"{ca}\"\n"));
         }
     }
-    if let Some(tok) = token {
-        if !tok.is_empty() {
-            let clean_tok = tok
-                .replace(['\r', '\n'], "")
-                .replace('\\', "\\\\")
-                .replace('"', "\\\"");
-            cfg.push_str(&format!("header = \"Authorization: Bearer {clean_tok}\"\n"));
-        }
+    if let Some(tok) = token
+        && !tok.is_empty()
+    {
+        let clean_tok = tok
+            .replace(['\r', '\n'], "")
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        cfg.push_str(&format!("header = \"Authorization: Bearer {clean_tok}\"\n"));
     }
     let _tmp_body_guard = if let Some(body) = json_body {
         let p = std::env::temp_dir().join(format!(
@@ -327,7 +327,8 @@ fn curl_json(
         .stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let run_res = (|| -> Result<String, String> {
+
+    (|| -> Result<String, String> {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed invoking {curl_bin}: {e}"))?;
@@ -348,8 +349,7 @@ fn curl_json(
             let msg = parse_github_error_body(body);
             Err(friendly_http_error(code, &msg))
         }
-    })();
-    run_res
+    })()
 }
 
 /// Fetches workflow run jobs & step statuses as a readable plain-text summary for inspection or AI explanation.
@@ -1018,32 +1018,32 @@ pub fn list_pr_conversation(
         remote.owner,
         remote.repo
     );
-    if let Ok(body) = curl_json("GET", &comments_url, token, None) {
-        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&body) {
-            for v in arr {
-                let author = v
-                    .pointer("/user/login")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let text = v
-                    .get("body")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let created_at = v
-                    .get("created_at")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                items.push(PrTimelineItem {
-                    author,
-                    body: text,
-                    created_at,
-                    kind: "comment",
-                    state: None,
-                });
-            }
+    if let Ok(body) = curl_json("GET", &comments_url, token, None)
+        && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&body)
+    {
+        for v in arr {
+            let author = v
+                .pointer("/user/login")
+                .and_then(|x| x.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let text = v
+                .get("body")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let created_at = v
+                .get("created_at")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            items.push(PrTimelineItem {
+                author,
+                body: text,
+                created_at,
+                kind: "comment",
+                state: None,
+            });
         }
     }
     let reviews_url = format!(
@@ -1052,37 +1052,37 @@ pub fn list_pr_conversation(
         remote.owner,
         remote.repo
     );
-    if let Ok(body) = curl_json("GET", &reviews_url, token, None) {
-        if let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&body) {
-            for v in arr {
-                let author = v
-                    .pointer("/user/login")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("unknown")
-                    .to_string();
-                let text = v
-                    .get("body")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let state = v
-                    .get("state")
-                    .and_then(|x| x.as_str())
-                    .map(|s| s.to_string());
-                let created_at = v
-                    .get("submitted_at")
-                    .and_then(|x| x.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if !text.trim().is_empty() || state.as_deref() != Some("COMMENTED") {
-                    items.push(PrTimelineItem {
-                        author,
-                        body: text,
-                        created_at,
-                        kind: "review",
-                        state,
-                    });
-                }
+    if let Ok(body) = curl_json("GET", &reviews_url, token, None)
+        && let Ok(arr) = serde_json::from_str::<Vec<serde_json::Value>>(&body)
+    {
+        for v in arr {
+            let author = v
+                .pointer("/user/login")
+                .and_then(|x| x.as_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let text = v
+                .get("body")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let state = v
+                .get("state")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            let created_at = v
+                .get("submitted_at")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            if !text.trim().is_empty() || state.as_deref() != Some("COMMENTED") {
+                items.push(PrTimelineItem {
+                    author,
+                    body: text,
+                    created_at,
+                    kind: "review",
+                    state,
+                });
             }
         }
     }
@@ -1498,10 +1498,9 @@ pub fn detect_other_git_host(url: &str) -> Option<(&'static str, String)> {
         .or_else(|| low.strip_prefix("ssh://git@"))
     {
         rest.split('/').next().unwrap_or("").to_string()
-    } else if let Some(rest) = low.strip_prefix("git@") {
-        rest.split(':').next().unwrap_or("").to_string()
     } else {
-        return None;
+        let rest = low.strip_prefix("git@")?;
+        rest.split(':').next().unwrap_or("").to_string()
     };
     if host.contains("gitlab") {
         Some(("gitlab", host))
@@ -1842,6 +1841,7 @@ pub fn post_pr_inline_comment(
     curl_json("POST", &url, Some(token), Some(&payload)).map(|_| ())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn post_pr_multiline_comment(
     remote: &GitHubRemote,
     token: &str,
@@ -1935,20 +1935,20 @@ pub fn parse_pr_patch_to_diff(filename: &str, patch: &str) -> crate::models::Fil
 
     for raw in patch.lines() {
         if raw.starts_with("@@ ") {
-            if let Some(rest) = raw.strip_prefix("@@ -") {
-                if let Some((op, after)) = rest.split_once(" +") {
-                    old_ln = op
-                        .split(',')
-                        .next()
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(1);
-                    new_ln = after
-                        .split_whitespace()
-                        .next()
-                        .and_then(|np| np.split(',').next())
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(1);
-                }
+            if let Some(rest) = raw.strip_prefix("@@ -")
+                && let Some((op, after)) = rest.split_once(" +")
+            {
+                old_ln = op
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1);
+                new_ln = after
+                    .split_whitespace()
+                    .next()
+                    .and_then(|np| np.split(',').next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(1);
             }
             lines.push(DiffLine {
                 kind: DiffLineKind::Hunk,
@@ -2030,10 +2030,10 @@ pub fn check_latest_release(
         owner_repo.trim()
     );
     let body = curl_json("GET", &url, None, None)?;
-    if let Some((tag, html_url)) = parse_latest_release_tag(&body) {
-        if tag.trim_start_matches('v') != current_tag.trim_start_matches('v') {
-            return Ok(Some((tag, html_url)));
-        }
+    if let Some((tag, html_url)) = parse_latest_release_tag(&body)
+        && tag.trim_start_matches('v') != current_tag.trim_start_matches('v')
+    {
+        return Ok(Some((tag, html_url)));
     }
     Ok(None)
 }

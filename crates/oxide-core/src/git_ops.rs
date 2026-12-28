@@ -19,7 +19,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -69,27 +69,28 @@ fn git_cmd(repo: &Path) -> Command {
 }
 
 fn apply_auth_env(cmd: &mut Command, host: Option<&str>, token: Option<&str>) {
-    if let (Some(h), Some(tok)) = (host, token) {
-        if !h.is_empty() && !tok.is_empty() {
-            let encoded = base64_encode(format!("x-access-token:{tok}").as_bytes());
-            let clean = crate::github::normalize_host(h);
-            cmd.env("GIT_CONFIG_COUNT", "3")
-                .env("GIT_CONFIG_KEY_0", "credential.helper")
-                .env("GIT_CONFIG_VALUE_0", "")
-                .env(
-                    "GIT_CONFIG_KEY_1",
-                    format!("credential.https://{clean}.helper"),
-                )
-                .env("GIT_CONFIG_VALUE_1", "")
-                .env(
-                    "GIT_CONFIG_KEY_2",
-                    format!("http.https://{clean}/.extraheader"),
-                )
-                .env(
-                    "GIT_CONFIG_VALUE_2",
-                    format!("AUTHORIZATION: basic {encoded}"),
-                );
-        }
+    if let (Some(h), Some(tok)) = (host, token)
+        && !h.is_empty()
+        && !tok.is_empty()
+    {
+        let encoded = base64_encode(format!("x-access-token:{tok}").as_bytes());
+        let clean = crate::github::normalize_host(h);
+        cmd.env("GIT_CONFIG_COUNT", "3")
+            .env("GIT_CONFIG_KEY_0", "credential.helper")
+            .env("GIT_CONFIG_VALUE_0", "")
+            .env(
+                "GIT_CONFIG_KEY_1",
+                format!("credential.https://{clean}.helper"),
+            )
+            .env("GIT_CONFIG_VALUE_1", "")
+            .env(
+                "GIT_CONFIG_KEY_2",
+                format!("http.https://{clean}/.extraheader"),
+            )
+            .env(
+                "GIT_CONFIG_VALUE_2",
+                format!("AUTHORIZATION: basic {encoded}"),
+            );
     }
 }
 
@@ -174,16 +175,14 @@ pub fn resolve_git_dir(repo: &Path) -> PathBuf {
     if dot_git.is_dir() {
         return dot_git;
     }
-    if dot_git.is_file() {
-        if let Ok(content) = std::fs::read_to_string(&dot_git) {
-            if let Some(rest) = content
-                .lines()
-                .find_map(|l| l.trim().strip_prefix("gitdir:"))
-            {
-                let p = PathBuf::from(rest.trim());
-                return if p.is_absolute() { p } else { repo.join(p) };
-            }
-        }
+    if dot_git.is_file()
+        && let Ok(content) = std::fs::read_to_string(&dot_git)
+        && let Some(rest) = content
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("gitdir:"))
+    {
+        let p = PathBuf::from(rest.trim());
+        return if p.is_absolute() { p } else { repo.join(p) };
     }
     dot_git
 }
@@ -883,24 +882,17 @@ fn diff_blobs_gix(
 pub fn fetch_working_diff(repo: &Path, entry: &FileEntry) -> Result<FileDiff, String> {
     let t0 = Instant::now();
     // Fast path: unstaged modification uses pure-Rust gix Histogram diff (2.9× faster than git CLI!)
-    if !entry.staged && entry.status == FileStatusKind::Modified {
-        if let Ok(r) = gix::open(repo) {
-            if let Ok(head_commit) = r.head_commit() {
-                if let Ok(tree) = head_commit.tree() {
-                    if let Ok(Some(te)) = tree.lookup_entry_by_path(&entry.path) {
-                        if let Ok(old_obj) = te.object() {
-                            if let Ok(new_bytes) = std::fs::read(repo.join(&entry.path)) {
-                                if let Ok(diff) =
-                                    diff_blobs_gix(&entry.path, &old_obj.data, &new_bytes, t0)
-                                {
-                                    return Ok(diff);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    if !entry.staged
+        && entry.status == FileStatusKind::Modified
+        && let Ok(r) = gix::open(repo)
+        && let Ok(head_commit) = r.head_commit()
+        && let Ok(tree) = head_commit.tree()
+        && let Ok(Some(te)) = tree.lookup_entry_by_path(&entry.path)
+        && let Ok(old_obj) = te.object()
+        && let Ok(new_bytes) = std::fs::read(repo.join(&entry.path))
+        && let Ok(diff) = diff_blobs_gix(&entry.path, &old_obj.data, &new_bytes, t0)
+    {
+        return Ok(diff);
     }
 
     // Untracked new file preview (zero spawn!)
@@ -1140,28 +1132,28 @@ fn fetch_ref_badge_map_gix(
             kind: RefBadgeKind::Head,
         });
     }
-    if let Ok(refs) = r.references() {
-        if let Ok(iter) = refs.all() {
-            for reference in iter.flatten() {
-                let full_name = reference.name().as_bstr().to_string();
-                let (kind, prefix) = if let Some(s) = full_name.strip_prefix("refs/tags/") {
-                    (RefBadgeKind::Tag, s)
-                } else if let Some(s) = full_name.strip_prefix("refs/remotes/") {
-                    (RefBadgeKind::RemoteBranch, s)
-                } else if let Some(s) = full_name.strip_prefix("refs/heads/") {
-                    (RefBadgeKind::LocalBranch, s)
-                } else {
-                    continue;
-                };
-                if prefix.is_empty() || prefix.ends_with("/HEAD") {
-                    continue;
-                }
-                let short = prefix.to_string();
-                if let Ok(peeled) = reference.into_fully_peeled_id() {
-                    map.entry(peeled.detach())
-                        .or_default()
-                        .push(RefBadge { name: short, kind });
-                }
+    if let Ok(refs) = r.references()
+        && let Ok(iter) = refs.all()
+    {
+        for reference in iter.flatten() {
+            let full_name = reference.name().as_bstr().to_string();
+            let (kind, prefix) = if let Some(s) = full_name.strip_prefix("refs/tags/") {
+                (RefBadgeKind::Tag, s)
+            } else if let Some(s) = full_name.strip_prefix("refs/remotes/") {
+                (RefBadgeKind::RemoteBranch, s)
+            } else if let Some(s) = full_name.strip_prefix("refs/heads/") {
+                (RefBadgeKind::LocalBranch, s)
+            } else {
+                continue;
+            };
+            if prefix.is_empty() || prefix.ends_with("/HEAD") {
+                continue;
+            }
+            let short = prefix.to_string();
+            if let Ok(peeled) = reference.into_fully_peeled_id() {
+                map.entry(peeled.detach())
+                    .or_default()
+                    .push(RefBadge { name: short, kind });
             }
         }
     }
@@ -1194,16 +1186,15 @@ pub fn stream_log_gix_opts(
     if let Ok(id) = r.head_id() {
         tips.push(id.detach());
     }
-    if all_branches {
-        if let Ok(refs) = r.references() {
-            if let Ok(iter) = refs.all() {
-                for reference in iter.flatten() {
-                    if let Ok(peeled) = reference.into_fully_peeled_id() {
-                        let oid = peeled.detach();
-                        if !tips.contains(&oid) {
-                            tips.push(oid);
-                        }
-                    }
+    if all_branches
+        && let Ok(refs) = r.references()
+        && let Ok(iter) = refs.all()
+    {
+        for reference in iter.flatten() {
+            if let Ok(peeled) = reference.into_fully_peeled_id() {
+                let oid = peeled.detach();
+                if !tips.contains(&oid) {
+                    tips.push(oid);
                 }
             }
         }
@@ -1371,11 +1362,12 @@ pub fn fetch_blame(repo: &Path, path: &str) -> Result<Vec<BlameLine>, String> {
             ts = rest.parse().unwrap_or(0);
         } else {
             let mut p = l.split_whitespace();
-            if let (Some(h), Some(_orig), Some(fin)) = (p.next(), p.next(), p.next()) {
-                if h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()) {
-                    hash = h.to_string();
-                    line_no = fin.parse().unwrap_or(out.len() + 1);
-                }
+            if let (Some(h), Some(_orig), Some(fin)) = (p.next(), p.next(), p.next())
+                && h.len() == 40
+                && h.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                hash = h.to_string();
+                line_no = fin.parse().unwrap_or(out.len() + 1);
             }
         }
     }
@@ -2067,13 +2059,13 @@ pub fn fetch_repo_insights(repo: &Path) -> Result<RepoInsights, String> {
     if let Ok(sl) = run_git(repo, &["shortlog", "-sn", "--no-merges", "HEAD"]) {
         for line in sl.lines().take(12) {
             let trimmed = line.trim();
-            if let Some((num, name)) = trimmed.split_once('\t') {
-                if let Ok(commits) = num.trim().parse::<usize>() {
-                    info.contributors.push(ContributorStat {
-                        name: name.trim().to_string(),
-                        commits,
-                    });
-                }
+            if let Some((num, name)) = trimmed.split_once('\t')
+                && let Ok(commits) = num.trim().parse::<usize>()
+            {
+                info.contributors.push(ContributorStat {
+                    name: name.trim().to_string(),
+                    commits,
+                });
             }
         }
     }
@@ -2698,37 +2690,36 @@ pub fn user_ssh_dir() -> Option<PathBuf> {
 
 pub fn fetch_ssh_signing_status(repo: Option<&Path>) -> SshSigningStatus {
     let mut st = SshSigningStatus::default();
-    if let Some(ssh_dir) = user_ssh_dir() {
-        if let Ok(rd) = std::fs::read_dir(&ssh_dir) {
-            for ent in rd.flatten() {
-                let p = ent.path();
-                if p.extension().and_then(|s| s.to_str()) == Some("pub") {
-                    if let Ok(content) = std::fs::read_to_string(&p) {
-                        let name = p
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let trimmed = content.trim().to_string();
-                        if !trimmed.is_empty() {
-                            st.ssh_keys.push((name, trimmed));
-                        }
-                    }
+    if let Some(ssh_dir) = user_ssh_dir()
+        && let Ok(rd) = std::fs::read_dir(&ssh_dir)
+    {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("pub")
+                && let Ok(content) = std::fs::read_to_string(&p)
+            {
+                let name = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let trimmed = content.trim().to_string();
+                if !trimmed.is_empty() {
+                    st.ssh_keys.push((name, trimmed));
                 }
             }
         }
     }
     st.agent_detected = std::env::var("SSH_AUTH_SOCK").is_ok_and(|v| !v.trim().is_empty());
     #[cfg(target_os = "windows")]
-    if !st.agent_detected {
-        if let Ok(out) = Command::new("ssh-add")
+    if !st.agent_detected
+        && let Ok(out) = Command::new("ssh-add")
             .arg("-l")
             .creation_flags(CREATE_NO_WINDOW)
             .output()
-        {
-            // Exit 0 (keys listed) or 1 (no identities, agent running) means ssh-agent is reachable.
-            if matches!(out.status.code(), Some(0) | Some(1)) {
-                st.agent_detected = true;
-            }
+    {
+        // Exit 0 (keys listed) or 1 (no identities, agent running) means ssh-agent is reachable.
+        if matches!(out.status.code(), Some(0) | Some(1)) {
+            st.agent_detected = true;
         }
     }
     if let Some(r) = repo {
@@ -3468,7 +3459,7 @@ pub fn is_explorer_integration_enabled() -> bool {
         let mut cmd = Command::new("reg");
         cmd.args(["query", r"HKCU\Software\Classes\Directory\shell\OxideGit"]);
         cmd.creation_flags(CREATE_NO_WINDOW);
-        return cmd.output().is_ok_and(|o| o.status.success());
+        cmd.output().is_ok_and(|o| o.status.success())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3514,7 +3505,7 @@ pub fn install_explorer_integration(exe_path: &Path) -> Result<String, String> {
                 return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
             }
         }
-        return Ok("Installed \"Open with OxideGit\" in Windows Explorer".to_string());
+        Ok("Installed \"Open with OxideGit\" in Windows Explorer".to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3536,7 +3527,7 @@ pub fn remove_explorer_integration() -> Result<String, String> {
                 .creation_flags(CREATE_NO_WINDOW);
             let _ = cmd.output();
         }
-        return Ok("Removed \"Open with OxideGit\" from Windows Explorer".to_string());
+        Ok("Removed \"Open with OxideGit\" from Windows Explorer".to_string())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3556,7 +3547,7 @@ pub fn is_start_with_windows_enabled() -> bool {
             "OxideGit",
         ]);
         cmd.creation_flags(CREATE_NO_WINDOW);
-        return cmd.output().is_ok_and(|o| o.status.success());
+        cmd.output().is_ok_and(|o| o.status.success())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3583,11 +3574,11 @@ pub fn set_start_with_windows(enable: bool, exe_path: &Path) -> Result<String, S
         if enable && !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        return Ok(if enable {
+        Ok(if enable {
             "Enabled launch at Windows sign-in".to_string()
         } else {
             "Disabled launch at Windows sign-in".to_string()
-        });
+        })
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -3881,10 +3872,10 @@ fn collect_patch_ids(
     }
     if let Ok(out) = child.wait_with_output() {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
-            if let Some(pid) = line.split_whitespace().next() {
-                if !pid.is_empty() {
-                    ids.insert(pid.to_string());
-                }
+            if let Some(pid) = line.split_whitespace().next()
+                && !pid.is_empty()
+            {
+                ids.insert(pid.to_string());
             }
         }
     }
@@ -4121,7 +4112,7 @@ pub fn load_cherry_pick_compare(
 /// - If `target_branch` is NOT the current branch, uses a temporary `git worktree` so the
 ///   user's current branch and uncommitted changes are NEVER touched!
 /// - If `target_branch` IS the current branch, requires a clean working tree.
-/// Returns `(applied_new_shas, original_target_sha)`.
+///   Returns `(applied_new_shas, original_target_sha)`.
 pub fn has_cherry_pick_in_progress(repo: &Path) -> bool {
     resolve_git_dir(repo).join("CHERRY_PICK_HEAD").exists()
 }
@@ -4742,12 +4733,11 @@ pub fn count_unique_local_commits(repo: &Path, branch: &str) -> usize {
             if r.is_empty() || *r == self_local || r.ends_with("/HEAD") {
                 return false;
             }
-            if let Some(rest) = r.strip_prefix("refs/remotes/") {
-                if let Some((_, rem_branch)) = rest.split_once('/') {
-                    if rem_branch == b {
-                        return false;
-                    }
-                }
+            if let Some(rest) = r.strip_prefix("refs/remotes/")
+                && let Some((_, rem_branch)) = rest.split_once('/')
+                && rem_branch == b
+            {
+                return false;
             }
             true
         })
@@ -5367,7 +5357,7 @@ fn extract_decl_label(text: &str) -> Option<String> {
                     })
                     .collect();
                 if !ident.is_empty() {
-                    let clean = ident.trim_end_matches(|c| c == '<' || c == '>' || c == ':');
+                    let clean = ident.trim_end_matches(['<', '>', ':']);
                     if !clean.is_empty() {
                         return Some(clean.to_string());
                     }
@@ -5997,13 +5987,12 @@ pub fn validate_git_remote_url(url: &str) -> Result<String, String> {
         return Ok(u.to_string());
     }
     // Allow SCP-style git URLs (e.g. git@github.com:owner/repo.git)
-    if let Some((user_host, path)) = u.split_once(':') {
-        if user_host.contains('@')
-            && !user_host.chars().any(char::is_whitespace)
-            && !path.is_empty()
-        {
-            return Ok(u.to_string());
-        }
+    if let Some((user_host, path)) = u.split_once(':')
+        && user_host.contains('@')
+        && !user_host.chars().any(char::is_whitespace)
+        && !path.is_empty()
+    {
+        return Ok(u.to_string());
     }
     // Allow local bare/repo filesystem paths (e.g. C:\repos\origin.git or /tmp/origin.git)
     let p = Path::new(u);
@@ -6015,6 +6004,7 @@ pub fn validate_git_remote_url(url: &str) -> Result<String, String> {
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn clone_repo_opts_full(
     url: &str,
     parent_dir: &Path,
@@ -6178,7 +6168,7 @@ pub fn open_url(url: &str) -> Result<(), String> {
     let safe = validate_external_url(url)?;
     #[cfg(target_os = "windows")]
     {
-        return shell_execute_open(&safe);
+        shell_execute_open(&safe)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -6194,7 +6184,7 @@ pub fn open_local_file(path: &Path) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        return shell_execute_open(&path.to_string_lossy());
+        shell_execute_open(&path.to_string_lossy())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -6250,7 +6240,7 @@ pub fn open_in_terminal(repo: &Path, terminal: &str) -> Result<(), String> {
         }
         cmd.spawn()
             .map_err(|e| format!("Failed launching terminal: {e}"))?;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -6564,12 +6554,12 @@ pub fn fetch_pr_template(repo: &Path) -> Option<String> {
         "docs/pull_request_template.md",
     ] {
         let p = repo.join(rel);
-        if p.is_file() {
-            if let Ok(txt) = std::fs::read_to_string(&p) {
-                let t = txt.trim();
-                if !t.is_empty() {
-                    return Some(txt);
-                }
+        if p.is_file()
+            && let Ok(txt) = std::fs::read_to_string(&p)
+        {
+            let t = txt.trim();
+            if !t.is_empty() {
+                return Some(txt);
             }
         }
     }
@@ -6940,31 +6930,31 @@ pub fn load_time_machine(repo: &Path, limit: usize) -> Vec<TimeMachineItem> {
         for (idx, e) in entries.iter().enumerate() {
             // Detect deleted branch names from checkout transitions:
             // "checkout: moving from feat/old to main"
-            if let Some(rest) = e.subject.strip_prefix("checkout: moving from ") {
-                if let Some((from_br, _to_br)) = rest.split_once(" to ") {
-                    let br = from_br.trim();
-                    let is_sha = br.len() >= 7 && br.chars().all(|c| c.is_ascii_hexdigit());
-                    if !br.is_empty()
-                        && !is_sha
-                        && !existing_locals.contains(br)
-                        && seen_deleted.insert(br.to_string())
-                    {
-                        // The previous reflog entry (idx + 1) points to the tip we moved off from.
-                        let tip = entries
-                            .get(idx + 1)
-                            .map(|p| p.hash.clone())
-                            .unwrap_or_else(|| e.hash.clone());
-                        let short_tip: String = tip.chars().take(7).collect();
-                        items.push(TimeMachineItem {
-                            kind: TimeMachineKind::DeletedBranch,
-                            title: format!("Deleted branch '{br}'"),
-                            detail: format!("Last seen at {short_tip} before switching away"),
-                            date: e.date.clone(),
-                            sha: Some(tip),
-                            branch_name: Some(br.to_string()),
-                            backup_path: None,
-                        });
-                    }
+            if let Some(rest) = e.subject.strip_prefix("checkout: moving from ")
+                && let Some((from_br, _to_br)) = rest.split_once(" to ")
+            {
+                let br = from_br.trim();
+                let is_sha = br.len() >= 7 && br.chars().all(|c| c.is_ascii_hexdigit());
+                if !br.is_empty()
+                    && !is_sha
+                    && !existing_locals.contains(br)
+                    && seen_deleted.insert(br.to_string())
+                {
+                    // The previous reflog entry (idx + 1) points to the tip we moved off from.
+                    let tip = entries
+                        .get(idx + 1)
+                        .map(|p| p.hash.clone())
+                        .unwrap_or_else(|| e.hash.clone());
+                    let short_tip: String = tip.chars().take(7).collect();
+                    items.push(TimeMachineItem {
+                        kind: TimeMachineKind::DeletedBranch,
+                        title: format!("Deleted branch '{br}'"),
+                        detail: format!("Last seen at {short_tip} before switching away"),
+                        date: e.date.clone(),
+                        sha: Some(tip),
+                        branch_name: Some(br.to_string()),
+                        backup_path: None,
+                    });
                 }
             }
             items.push(TimeMachineItem {
@@ -6994,7 +6984,7 @@ pub fn load_time_machine(repo: &Path, limit: usize) -> Vec<TimeMachineItem> {
                 Some((mtime, p, name))
             })
             .collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
+        files.sort_by_key(|a| std::cmp::Reverse(a.0));
         for (_mt, p, name) in files.into_iter().take(12) {
             let display_name = name
                 .split_once('-')

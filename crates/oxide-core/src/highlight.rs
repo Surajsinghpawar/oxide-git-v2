@@ -276,11 +276,12 @@ fn push_span(out: &mut Vec<HighlightSpan>, start: usize, end: usize, kind: Token
     if start >= end {
         return;
     }
-    if let Some(last) = out.last_mut() {
-        if last.kind == kind && last.end == start {
-            last.end = end;
-            return;
-        }
+    if let Some(last) = out.last_mut()
+        && last.kind == kind
+        && last.end == start
+    {
+        last.end = end;
+        return;
     }
     out.push(HighlightSpan { start, end, kind });
 }
@@ -384,10 +385,9 @@ pub fn tokenize_line(line: &str, lang: Lang) -> Vec<HighlightSpan> {
 
 /// Computes character-aligned byte ranges of the differing middle section between two lines
 /// for crisp inline word-level diff highlighting.
-pub fn word_diff_ranges(
-    old_line: &str,
-    new_line: &str,
-) -> (Option<(usize, usize)>, Option<(usize, usize)>) {
+pub type WordDiffRanges = (Option<(usize, usize)>, Option<(usize, usize)>);
+
+pub fn word_diff_ranges(old_line: &str, new_line: &str) -> WordDiffRanges {
     let ob = old_line.as_bytes();
     let nb = new_line.as_bytes();
     let min_len = ob.len().min(nb.len());
