@@ -675,7 +675,7 @@ pub const ACTION_REGISTRY: &[ActionSpec] = &[
         id: "app_about",
         category: ToolCategory::App,
         label: "About OxideGit",
-        shortcut: "v1.0.0",
+        shortcut: concat!("v", env!("CARGO_PKG_VERSION")),
         icon: "icons/branch.svg",
         needs_repo: false,
         needs_remote: false,

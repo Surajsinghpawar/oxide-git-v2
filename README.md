@@ -2,7 +2,7 @@
 
 A fast, native **Windows Git & GitHub desktop client** built with **Rust**, **GPUI 0.3.0**, and a UI-free core crate (**`oxide-core`**).
 
-> **Beta channel:** Download the latest pre-release build from [Releases (`v1.0.0-beta.1`)](https://github.com/Surajsinghpawar/oxide-git-v2/releases/tag/v1.0.0-beta.1) and report any real-world bugs via [Issues](https://github.com/Surajsinghpawar/oxide-git-v2/issues) before `v1.0.0` stable ships.
+> **Stable release:** Download **`v1.1.0`** from [Releases (`v1.1.0`)](https://github.com/Surajsinghpawar/oxide-git-v2/releases/latest) — report any bugs via [Issues](https://github.com/Surajsinghpawar/oxide-git-v2/issues).
 
 ## Screenshots
 
@@ -27,13 +27,13 @@ Measured on Windows x64 release build:
 
 | Benchmark | Result | Budget |
 |---|---|---|
-| Changes 100k full status | `261.4 ms` | ≤ `300 ms` |
-| Changes 100k incremental (1 path) | cold `30.1 ms` / warm `0.43 ms` | ≤ `70 ms` |
+| Changes 100k full status | `251.5 ms` | ≤ `300 ms` |
+| Changes 100k incremental (1 path) | cold `26.9 ms` / warm `0.49 ms` | ≤ `70 ms` |
 | Diff 50k parse (50,003 lines) | `3.9 ms` (200-line highlight `0.05 ms`) | ≤ `60 ms` |
-| History 200k first page (500) | `30.6 ms` | ≤ `150 ms` |
-| History 200k full stream | `1,881.6 ms` (`26.1 MB` RAM) | ≤ `2,000 ms` / `250 MB` |
-| Cherry-pick 50k first page (`gix`) | `12.5 ms` | ≤ `200 ms` |
-| Cherry-pick 50k full + patch-id | `385.9 ms` (`27.2 MB` RAM) | ≤ `320 MB` |
+| History 200k first page (500) | `33.7 ms` | ≤ `150 ms` |
+| History 200k full stream | `1,509.4 ms` (`26.3 MB` RAM) | ≤ `2,000 ms` / `250 MB` |
+| Cherry-pick 50k first page (`gix`) | `21.3 ms` | ≤ `200 ms` |
+| Cherry-pick 50k full + patch-id | `399.0 ms` (`27.3 MB` RAM) | ≤ `320 MB` |
 
 ## Architecture
 
@@ -53,8 +53,8 @@ oxide-git-v2/
 
 ## Quick Start (Portable Windows x64)
 
-1. Download **`OxideGit-v1.0.0-beta.1-win64.zip`** from [Releases](https://github.com/Surajsinghpawar/oxide-git-v2/releases/tag/v1.0.0-beta.1).
-2. *(Optional)* Verify SHA-256 against `OxideGit-v1.0.0-beta.1-win64.zip.sha256`.
+1. Download **`OxideGit-v1.1.0-win64.zip`** from [Releases](https://github.com/Surajsinghpawar/oxide-git-v2/releases/latest).
+2. *(Optional)* Verify SHA-256 against `OxideGit-v1.1.0-win64.zip.sha256`.
 3. Extract anywhere and launch `OxideGit.v1.exe` (or run `oxide.cmd .` from a repository folder).
 
 ## Key Shortcuts
@@ -91,7 +91,7 @@ cargo build --release -p oxide-app
 
 # Package portable Windows zip + SHA-256 (after staging OxideGit.v1.exe)
 Copy-Item target\release\oxide-app.exe .\OxideGit.v1.exe -Force
-.\scripts\package_portable.ps1 -Version v1.0.0-beta.1
+.\scripts\package_portable.ps1 -Version v1.1.0
 ```
 
 ## Documentation

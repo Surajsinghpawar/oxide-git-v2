@@ -3670,7 +3670,8 @@ impl OxideGitApp {
             }
             Modal::ReportProblem => {
                 let raw_diag = format!(
-                    "OxideGit Diagnostic Report (secrets redacted)\nVersion: 1.0.0\nOS: windows\nUI Mode: {:?}\nRAM: {:.1} MB\nOpen tabs: {}\nZoom: {}% | HC: {} | RM: {} | Tooltips: {:?}\nRepo open: {}\nBranch: {}\nChanges: {} staged / {} unstaged\nCommits loaded: {}\nRemotes count: {}\nAuto-fetch: {} ({}s)",
+                    "OxideGit Diagnostic Report (secrets redacted)\nVersion: {}\nOS: windows\nUI Mode: {:?}\nRAM: {:.1} MB\nOpen tabs: {}\nZoom: {}% | HC: {} | RM: {} | Tooltips: {:?}\nRepo open: {}\nBranch: {}\nChanges: {} staged / {} unstaged\nCommits loaded: {}\nRemotes count: {}\nAuto-fetch: {} ({}s)",
+                    env!("CARGO_PKG_VERSION"),
                     self.config.ui_mode,
                     self.ram_mb,
                     self.config.open_repo_tabs.len(),
@@ -9494,12 +9495,12 @@ impl OxideGitApp {
                                 .child(secondary_btn("ab_chk_upd", "Check updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.run_write_action(WriteAction::OptimizeSpeed, "Checking OxideGit releases…", move || {
                                         let cur_ver = concat!("v", env!("CARGO_PKG_VERSION"));
-                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", cur_ver, true)? {
+                                        match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", cur_ver, false)? {
                                             Some((tag, url, is_pre)) => {
                                                 let ch = if is_pre { "beta" } else { "stable" };
                                                 Ok(format!("New {ch} release available: {tag} — {url}"))
                                             }
-                                            None => Ok("OxideGit v1.0.0-beta.3 is up to date!".to_string()),
+                                            None => Ok(format!("OxideGit {cur_ver} is up to date!")),
                                         }
                                     }, false);
                                     cx.notify();
@@ -9523,7 +9524,7 @@ impl OxideGitApp {
                         kind: DialogKind::Picker,
                         icon_path: "icons/check-circle.svg",
                         icon_color: p.accent,
-                        title: "What's new in OxideGit v1.0".into(),
+                        title: format!("What's new in OxideGit v{}", env!("CARGO_PKG_VERSION")).into(),
                         description: None,
                         primary_tone: DialogTone::Primary,
                         motion_t: 1.0,
@@ -9535,7 +9536,7 @@ impl OxideGitApp {
                         primary_enabled: false,
                         extra_footer_left: Some(
                             div().flex().items_center().gap(px(8.0))
-                                .child(pill_badge("v1.0.0", p.accent, p.accent_bg))
+                                .child(pill_badge(concat!("v", env!("CARGO_PKG_VERSION")), p.accent, p.accent_bg))
                                 .child(div().text_size(px(10.5)).text_color(rgb(p.text_muted)).child("Tip: press Ctrl+K anytime for commands, @ branches, # commits, / files."))
                                 .into_any_element(),
                         ),
@@ -9543,12 +9544,12 @@ impl OxideGitApp {
                     vec![
                         div().flex().flex_col().gap(px(6.0)).p(px(12.0)).rounded(px(R_MD)).bg(rgb(p.bg_panel)).border_1().border_color(rgb(p.border_subtle))
                             .text_size(px(FONT_XS)).text_color(rgb(p.text_sec))
-                            .child("• Multi-repo tab strip & remembered window position/size across launches.")
-                            .child("• Smart tooltips across toolbar, branch picker, History menu & multi-select bar.")
-                            .child("• Offline banner with queued push, retry fetch & automatic reconnect flush.")
-                            .child("• Signed commit badges (Verified / Bad Sig / Signed) & History date/Mine filters.")
-                            .child("• Unified right-click context menus for Files, Branches, Commits, Repos & PRs.")
-                            .child("• Side-by-side 50k cherry-pick, interactive rebase, bisect, insights & partial clones.")
+                            .child("• Customizable theme accent colors: Blue, Violet, Emerald, Teal, Amber, and Rose.")
+                            .child("• Smooth, non-blocking Settings -> AI assistant with independent scroll panes.")
+                            .child("• Sleek two-pulse indeterminate progress rail beneath the toolbar.")
+                            .child("• Phase 14 security, data-safety, AI, and supply-chain hardening across core & app.")
+                            .child("• Major speedups: 100k status ~251 ms, 200k History first page ~34 ms (26 MB RAM).")
+                            .child("• Clickable PR base branch picker, AI setup guard, and open PR tab count badge.")
                             .into_any_element(),
                     ],
                     &p,
