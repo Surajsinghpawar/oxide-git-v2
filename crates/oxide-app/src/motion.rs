@@ -280,6 +280,29 @@ impl MotionState {
         ease_in_out(cycle)
     }
 
+    /// Returns two staggered `(start_frac, width_frac)` spans in `[-0.35..1.35]` for a smooth
+    /// Material/Linear-style indeterminate progress bar that glides off-edge instead of teleporting.
+    pub fn busy_bar_pulses(&self, now: Instant, reduced: bool) -> ((f32, f32), (f32, f32)) {
+        if reduced {
+            return ((0.0, 1.0), (0.0, 0.0));
+        }
+        let Some(t0) = self.busy_started_at else {
+            return ((0.0, 0.0), (0.0, 0.0));
+        };
+        let secs = now.saturating_duration_since(t0).as_secs_f32();
+        // Primary pulse: 1.45s smooth glide across full width with slight stretch in the middle.
+        let p1 = (secs / 1.45) % 1.0;
+        let e1 = ease_in_out(p1);
+        let w1 = 0.20 + 0.14 * (std::f32::consts::PI * p1).sin().max(0.0);
+        let s1 = -w1 + (1.0 + w1) * e1;
+        // Secondary trailing pulse: offset by half a cycle for continuous motion.
+        let p2 = (secs / 1.45 + 0.52) % 1.0;
+        let e2 = ease_in_out(p2);
+        let w2 = 0.10 + 0.08 * (std::f32::consts::PI * p2).sin().max(0.0);
+        let s2 = -w2 + (1.0 + w2) * e2;
+        ((s1, w1), (s2, w2))
+    }
+
     /// Opacity `[0..1]` for the brief post-commit success checkmark badge.
     pub fn commit_check_opacity(&self, now: Instant, reduced: bool) -> Option<f32> {
         let t0 = self.commit_success_at?;
