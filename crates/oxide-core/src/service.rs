@@ -788,6 +788,67 @@ pub fn detect_build_artifacts(paths: &[&str]) -> (usize, Vec<String>) {
     (matched_files, rules)
 }
 
+/// Runs a user-defined `CustomCommand` directly (NO shell invocation) inside `repo`,
+/// returning redacted stdout/stderr using typed `OxideResult<String>`.
+pub fn run_custom_command(
+    cmd: &crate::config::CustomCommand,
+    repo: &std::path::Path,
+) -> crate::error::OxideResult<String> {
+    let prog = cmd.program.trim();
+    if prog.is_empty() {
+        return Err(crate::error::OxideError::InvalidInput(
+            "Custom command program cannot be empty.".into(),
+        ));
+    }
+    if prog.chars().any(|c| c.is_control())
+        || cmd.args.iter().any(|a| a.chars().any(|c| c.is_control()))
+    {
+        return Err(crate::error::OxideError::InvalidInput(
+            "Custom command cannot contain control characters or newlines.".into(),
+        ));
+    }
+    let base = std::path::Path::new(prog)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(prog)
+        .to_ascii_lowercase();
+    if matches!(
+        base.as_str(),
+        "cmd" | "cmd.exe" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe" | "sh" | "bash"
+    ) {
+        return Err(crate::error::OxideError::InvalidInput(
+            "Shell wrappers (cmd, powershell, pwsh, sh, bash) are blocked for safety; invoke the executable directly.".into(),
+        ));
+    }
+    let mut c = std::process::Command::new(prog);
+    c.current_dir(repo).args(&cmd.args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = c
+        .output()
+        .map_err(|e| crate::error::OxideError::Io(format!("Failed running '{prog}': {e}")))?;
+    let stdout = crate::ai::redact_secrets(&String::from_utf8_lossy(&out.stdout)).0;
+    let stderr = crate::ai::redact_secrets(&String::from_utf8_lossy(&out.stderr)).0;
+    let summary = if !stdout.trim().is_empty() {
+        stdout.trim().lines().last().unwrap_or("").to_string()
+    } else if !stderr.trim().is_empty() {
+        stderr.trim().lines().last().unwrap_or("").to_string()
+    } else {
+        format!("Exited with status {}", out.status.code().unwrap_or(-1))
+    };
+    if out.status.success() {
+        Ok(summary)
+    } else {
+        Err(crate::error::OxideError::Other(format!(
+            "'{}' failed: {summary}",
+            cmd.name
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -1113,5 +1174,31 @@ mod tests {
         assert_eq!(st.staged.len(), 1);
         assert_eq!(st.unstaged.len(), 2);
         assert_eq!(st.unstaged[1].status, FileStatusKind::Untracked);
+    }
+
+    #[test]
+    fn custom_command_blocks_shell_wrappers_and_control_chars() {
+        let tmp = std::env::temp_dir();
+        let bad_shell = crate::config::CustomCommand {
+            name: "shell".into(),
+            program: "powershell.exe".into(),
+            args: vec!["-Command".into(), "echo hi".into()],
+        };
+        assert!(super::run_custom_command(&bad_shell, &tmp).is_err());
+
+        let bad_ctrl = crate::config::CustomCommand {
+            name: "ctrl".into(),
+            program: "git".into(),
+            args: vec!["status\n--short".into()],
+        };
+        assert!(super::run_custom_command(&bad_ctrl, &tmp).is_err());
+
+        let ok_cmd = crate::config::CustomCommand {
+            name: "git version".into(),
+            program: "git".into(),
+            args: vec!["--version".into()],
+        };
+        let out = super::run_custom_command(&ok_cmd, &tmp).expect("git --version");
+        assert!(out.to_lowercase().contains("git version"));
     }
 }

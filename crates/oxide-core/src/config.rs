@@ -182,6 +182,14 @@ impl AfterMergeChoice {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomCommand {
+    pub name: String,
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -195,6 +203,7 @@ pub struct AppConfig {
     pub repo_aliases: HashMap<String, String>,
     pub repo_accents: HashMap<String, AccentColor>,
     pub repo_accounts: HashMap<String, String>,
+    pub custom_commands: Vec<CustomCommand>,
     pub accounts: Vec<GitAccount>,
     pub active_account_id: Option<String>,
     pub protected_branches: Vec<String>,
@@ -258,6 +267,7 @@ impl Default for AppConfig {
             repo_aliases: HashMap::new(),
             repo_accents: HashMap::new(),
             repo_accounts: HashMap::new(),
+            custom_commands: Vec::new(),
             accounts: Vec::new(),
             active_account_id: None,
             protected_branches: vec!["main".to_string(), "master".to_string()],
@@ -343,6 +353,25 @@ impl AppConfig {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
+    }
+
+    /// Typed `OxideResult` variant of [`AppConfig::save`] (ARCH-04 migration).
+    pub fn save_typed(&self) -> crate::error::OxideResult<()> {
+        let p = Self::config_path();
+        if let Some(dir) = p.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let body = serde_json::to_string_pretty(self).map_err(|e| {
+            crate::error::OxideError::Config(format!("Failed serializing config: {e}"))
+        })?;
+        let tmp = p.with_extension("json.tmp");
+        std::fs::write(&tmp, &body)?;
+        if p.exists() {
+            let bak = p.with_extension("json.bak");
+            let _ = std::fs::copy(&p, &bak);
+        }
+        std::fs::rename(&tmp, &p)?;
+        Ok(())
     }
 
     pub fn save(&self) {
