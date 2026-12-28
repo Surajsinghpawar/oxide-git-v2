@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod ai;
 pub mod config;
+pub mod conflict_radar;
 pub mod error;
 pub mod git_ops;
 pub mod github;

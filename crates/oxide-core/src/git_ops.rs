@@ -48,12 +48,11 @@ fn git_cmd(repo: &Path) -> Command {
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "diff.external=",
-            "-c",
             "core.pager=cat",
             "-c",
             "core.quotepath=false",
         ])
+        .env_remove("GIT_EXTERNAL_DIFF")
         .env("LC_ALL", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
@@ -94,9 +93,33 @@ fn apply_auth_env(cmd: &mut Command, host: Option<&str>, token: Option<&str>) {
     }
 }
 
+/// Injects `--no-ext-diff` on diff-producing git subcommands so untrusted `diff.external`
+/// config or `GIT_EXTERNAL_DIFF` cannot execute — without passing `-c diff.external=`, which
+/// breaks Git for Windows with `error: cannot spawn : No such file or directory`.
+fn args_with_no_ext_diff<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::with_capacity(args.len() + 1);
+    let insert_at = match (args.first().copied(), args.get(1).copied()) {
+        (Some("diff" | "diff-tree" | "diff-files" | "diff-index" | "show"), _) => Some(1),
+        (Some("stash"), Some("show")) => Some(2),
+        (Some("log"), _) if args.iter().any(|a| *a == "-p" || *a == "--patch") => Some(1),
+        _ => None,
+    };
+    if let Some(pos) = insert_at
+        && !args.contains(&"--no-ext-diff")
+    {
+        out.extend_from_slice(&args[..pos]);
+        out.push("--no-ext-diff");
+        out.extend_from_slice(&args[pos..]);
+    } else {
+        out.extend_from_slice(args);
+    }
+    out
+}
+
 pub fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let safe_args = args_with_no_ext_diff(args);
     let out = git_cmd(repo)
-        .args(args)
+        .args(&safe_args)
         .output()
         .map_err(|e| format!("Failed executing git: {e}"))?;
     if out.status.success() {
@@ -114,8 +137,9 @@ pub fn run_git(repo: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 pub fn run_git_bytes(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let safe_args = args_with_no_ext_diff(args);
     let out = git_cmd(repo)
-        .args(args)
+        .args(&safe_args)
         .output()
         .map_err(|e| e.to_string())?;
     if out.status.success() {
@@ -3844,6 +3868,7 @@ fn collect_patch_ids(
     log_cmd
         .args([
             "log",
+            "--no-ext-diff",
             &range_arg,
             "-p",
             "--no-merges",
@@ -3893,6 +3918,7 @@ fn commit_patch_id_map(
     log_cmd
         .args([
             "log",
+            "--no-ext-diff",
             &range_arg,
             "-p",
             "--no-merges",
