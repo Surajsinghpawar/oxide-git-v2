@@ -2,6 +2,23 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.2.0` (2026-12-28) — Stable Release
+
+Distribution automation, verified self-updater, per-repo accent colors, in-app PR CI log viewer, secret zeroization, and further modularization (PR #45).
+
+### Added
+- **Automated Tag-Driven Release CI (`.github/workflows/release.yml`):** Pushing any `v*` tag builds Windows x64 `--release`, packages portable zip + `.sha256`, verifies checksum, optionally builds/signs Inno Setup installer, and publishes the GitHub Release.
+- **Scoop & WinGet Manifests:** Added `packaging/oxidegit.json` and `packaging/winget/SurajSinghPawar.OxideGit.yaml`.
+- **Verified 1-Click Self-Updater (`oxide-core::updater`):** Pure-Rust FIPS 180-4 SHA-256 verification (zero extra deps), HTTPS-only `curl.exe` downloads, env-var-only atomic swap script, typed `OxideResult<T>` errors, wired into **About → Check & update**.
+- **Per-Repo Accent Colors:** Added `AppConfig.repo_accents` with automatic switching on repo change and **Repository accent color** controls in **Settings → General** (including **Use global**).
+- **In-App PR CI Log Viewer & AI Diagnosis:** **PR → Checks** now provides **`Logs`** (in-app redacted log viewer) and **`Explain CI`** (on failed checks) alongside **`Open`**.
+- **Keyboard Hunk Navigation:** Added `[` / `]` bindings in Changes view to jump previous/next diff change when no text input is focused.
+
+### Hardening & Hygiene
+- **In-memory secret zeroization (`SEC-17`):** Added pure-Rust volatile `zeroize_bytes` / `zeroize_string` in `accounts.rs` and wiped temporary credential byte copies after `CredWriteW`.
+- **Further `app.rs` modularization (`ARCH-01`):** Extracted `changes_view_impl.rs` & `branches_stashes_impl.rs` (`app.rs` down **−59%** from `38,227 → ~15,600 lines`).
+- **Tests & Clippy:** Un-ignored `CORR-01` proof test (**169 passed, 0 failed, 0 ignored**) and resolved doc-comment, octal escape, collapsible `if`, and acronym Clippy warnings.
+
 ## `v1.1.0` (2026-12-28) — Stable Release
 
 Major hardening, performance, customization, and UX polish release following `v1.0.0` (PRs #34–#43).
