@@ -328,17 +328,17 @@ pub fn repo_has_remote(path: &std::path::Path) -> bool {
     if let Ok(text) = std::fs::read_to_string(cfg) {
         return text.contains("[remote \"");
     }
-    if let Ok(ptr) = std::fs::read_to_string(path.join(".git")) {
-        if let Some(dir) = ptr.lines().next().and_then(|l| l.strip_prefix("gitdir:")) {
-            let gd = std::path::Path::new(dir.trim());
-            let resolved = if gd.is_absolute() {
-                gd.to_path_buf()
-            } else {
-                path.join(gd)
-            };
-            if let Ok(text) = std::fs::read_to_string(resolved.join("config")) {
-                return text.contains("[remote \"");
-            }
+    if let Ok(ptr) = std::fs::read_to_string(path.join(".git"))
+        && let Some(dir) = ptr.lines().next().and_then(|l| l.strip_prefix("gitdir:"))
+    {
+        let gd = std::path::Path::new(dir.trim());
+        let resolved = if gd.is_absolute() {
+            gd.to_path_buf()
+        } else {
+            path.join(gd)
+        };
+        if let Ok(text) = std::fs::read_to_string(resolved.join("config")) {
+            return text.contains("[remote \"");
         }
     }
     false

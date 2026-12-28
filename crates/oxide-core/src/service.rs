@@ -250,12 +250,12 @@ pub fn restore_discard_backup(
     let dst = repo.join(rel_path);
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
-        if let (Ok(canon_repo), Ok(canon_parent)) = (repo.canonicalize(), parent.canonicalize()) {
-            if !canon_parent.starts_with(&canon_repo) {
-                return Err(format!(
-                    "Refusing restore path outside repository: {rel_path}"
-                ));
-            }
+        if let (Ok(canon_repo), Ok(canon_parent)) = (repo.canonicalize(), parent.canonicalize())
+            && !canon_parent.starts_with(&canon_repo)
+        {
+            return Err(format!(
+                "Refusing restore path outside repository: {rel_path}"
+            ));
         }
     }
     std::fs::copy(backup_path, &dst).map_err(|e| format!("Failed to restore backup: {e}"))?;
@@ -316,10 +316,11 @@ pub fn detect_large_staged_files(
 ) -> Vec<(String, f64)> {
     let mut out = Vec::new();
     for p in paths {
-        if let Ok(meta) = std::fs::metadata(repo.join(p)) {
-            if meta.is_file() && meta.len() >= threshold_bytes {
-                out.push((p.clone(), meta.len() as f64 / (1024.0 * 1024.0)));
-            }
+        if let Ok(meta) = std::fs::metadata(repo.join(p))
+            && meta.is_file()
+            && meta.len() >= threshold_bytes
+        {
+            out.push((p.clone(), meta.len() as f64 / (1024.0 * 1024.0)));
         }
     }
     out
@@ -347,10 +348,11 @@ pub fn parse_pr_linked_issues(body: &str) -> Vec<u64> {
         while let Some(pos) = rest.find(kw) {
             let after = &rest[pos + kw.len()..];
             let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if let Ok(num) = digits.parse::<u64>() {
-                if num > 0 && !out.contains(&num) {
-                    out.push(num);
-                }
+            if let Ok(num) = digits.parse::<u64>()
+                && num > 0
+                && !out.contains(&num)
+            {
+                out.push(num);
             }
             rest = after;
         }
@@ -673,10 +675,8 @@ pub fn sanitize_branch_name(raw: &str) -> String {
     for c in raw.trim().chars() {
         if c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.') {
             out.push(c);
-        } else if c.is_whitespace() {
-            if !out.ends_with('-') {
-                out.push('-');
-            }
+        } else if c.is_whitespace() && !out.ends_with('-') {
+            out.push('-');
         }
     }
     out.trim_matches(['-', '/', '.']).replace("..", ".")

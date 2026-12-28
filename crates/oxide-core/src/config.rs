@@ -342,10 +342,10 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let path = Self::config_path();
-        if let Ok(s) = std::fs::read_to_string(&path) {
-            if let Ok(cfg) = serde_json::from_str::<Self>(&s) {
-                return cfg;
-            }
+        if let Ok(s) = std::fs::read_to_string(&path)
+            && let Ok(cfg) = serde_json::from_str::<Self>(&s)
+        {
+            return cfg;
         }
         // DATA-04: fall back to .bak if config.json was interrupted mid-write on crash.
         let bak = path.with_extension("json.bak");
@@ -461,10 +461,10 @@ impl AppConfig {
 
     pub fn repo_display_name(&self, path: &Path) -> String {
         let key = path.to_string_lossy().replace('\\', "/");
-        if let Some(alias) = self.repo_aliases.get(&key) {
-            if !alias.trim().is_empty() {
-                return alias.clone();
-            }
+        if let Some(alias) = self.repo_aliases.get(&key)
+            && !alias.trim().is_empty()
+        {
+            return alias.clone();
         }
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -480,10 +480,10 @@ impl AppConfig {
 
     pub fn account_for_host(&self, host: &str) -> Option<&GitAccount> {
         let target = crate::github::normalize_host(host);
-        if let Some(active) = self.active_account() {
-            if active.normalized_host() == target {
-                return Some(active);
-            }
+        if let Some(active) = self.active_account()
+            && active.normalized_host() == target
+        {
+            return Some(active);
         }
         self.accounts.iter().find(|a| a.normalized_host() == target)
     }
@@ -501,10 +501,10 @@ impl AppConfig {
     }
 
     pub fn account_for_repo(&self, repo_path: Option<&Path>, host: &str) -> Option<&GitAccount> {
-        if let Some(repo) = repo_path {
-            if let Some(acc) = self.bound_account_for_repo(repo) {
-                return Some(acc);
-            }
+        if let Some(repo) = repo_path
+            && let Some(acc) = self.bound_account_for_repo(repo)
+        {
+            return Some(acc);
         }
         self.account_for_host(host)
     }

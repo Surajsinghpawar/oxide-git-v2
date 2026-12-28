@@ -247,14 +247,14 @@ impl OrgAiPolicy {
         if self.disable_ai {
             return Err("AI assistant is disabled by your organization policy.".to_string());
         }
-        if let Some(forced) = self.forced_provider {
-            if cfg.provider != forced {
-                return Err(format!(
-                    "Organization policy requires AI provider '{}' (currently '{}').",
-                    forced.label(),
-                    cfg.provider.label()
-                ));
-            }
+        if let Some(forced) = self.forced_provider
+            && cfg.provider != forced
+        {
+            return Err(format!(
+                "Organization policy requires AI provider '{}' (currently '{}').",
+                forced.label(),
+                cfg.provider.label()
+            ));
         }
         if let Some(ref ep) = self.forced_endpoint {
             let want = ep.trim().trim_end_matches('/');
@@ -448,14 +448,13 @@ impl AiConfig {
         if !self.is_enabled() {
             return Err("AI assistant is off — enable a provider in Settings → AI.".to_string());
         }
-        if !self.provider.is_local() {
-            if let Some(rk) = repo_key {
-                if self.is_repo_cloud_blocked(rk) {
-                    return Err(
+        if !self.provider.is_local()
+            && let Some(rk) = repo_key
+            && self.is_repo_cloud_blocked(rk)
+        {
+            return Err(
                         "Cloud AI is blocked for this repository (privacy setting in Settings → AI). Switch to Ollama/LM Studio or allow cloud AI for this repo.".to_string(),
                     );
-                }
-            }
         }
         if self.provider != AiProviderKind::CliBridge && self.effective_endpoint().is_empty() {
             return Err(
@@ -723,13 +722,13 @@ pub fn redact_secrets(input: &str) -> (String, usize) {
             pem_lines_skipped += 1;
             continue;
         }
-        if is_sensitive_assignment_line(line) {
-            if let Some(pos) = line.find(['=', ':']) {
-                out.push_str(&line[..=pos]);
-                out.push_str(" [REDACTED]");
-                count += 1;
-                continue;
-            }
+        if is_sensitive_assignment_line(line)
+            && let Some(pos) = line.find(['=', ':'])
+        {
+            out.push_str(&line[..=pos]);
+            out.push_str(" [REDACTED]");
+            count += 1;
+            continue;
         }
         let step1 = redact_token_prefixes(line, &mut count);
         out.push_str(&redact_bearer_and_basic_urls(&step1, &mut count));
@@ -1275,7 +1274,7 @@ pub fn parse_nl_history_filter(raw: &str) -> String {
 
 /// Estimates approximate token count (~4 chars/token) for prompt budgeting.
 pub fn estimate_tokens(text: &str) -> usize {
-    (text.len() + 3) / 4
+    text.len().div_ceil(4)
 }
 
 /// Estimates rough input cost in USD for common cloud models; returns `None` for local/CLI.
@@ -1401,10 +1400,12 @@ pub fn parse_split_commit_groups(raw: &str) -> Vec<CommitGroup> {
         } else if let Some(fp) = t.strip_prefix("FILE:") {
             let f = fp.trim().trim_matches('`').to_string();
             // AI-08: never accept unsafe or excluded secret paths (e.g. .env, keys) in split commit proposals.
-            if !f.is_empty() && is_safe_repo_relative_path(&f) && !is_excluded_diff_path(&f) {
-                if let Some(last) = groups.last_mut() {
-                    last.files.push(f);
-                }
+            if !f.is_empty()
+                && is_safe_repo_relative_path(&f)
+                && !is_excluded_diff_path(&f)
+                && let Some(last) = groups.last_mut()
+            {
+                last.files.push(f);
             }
         }
     }
@@ -1726,6 +1727,7 @@ fn candidate_models(cfg: &AiConfig, use_smart_model: bool) -> Vec<String> {
 /// Invokes an AI chat request with live cancellation and optional SSE streaming callbacks
 /// (OpenAI-compatible providers stream token-by-token; Claude & CLI Bridge deliver full text).
 /// Automatically falls back to healthy sibling models when the primary model times out or returns 503/429.
+#[allow(clippy::too_many_arguments)]
 pub fn invoke_ai_chat_streaming(
     cfg: &AiConfig,
     auth_token: Option<&str>,
