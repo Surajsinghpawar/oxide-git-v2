@@ -693,7 +693,16 @@ fn sec_06_git_cmd_neutralizes_untrusted_fsmonitor_and_ext_diff() {
         .unwrap()
         .trim()
         .to_string();
-    let _ = git_ops::fetch_commit_file_diff(repo.path(), &head, "README.md");
+    let commit_diff = git_ops::fetch_commit_file_diff(repo.path(), &head, "README.md");
+    assert!(
+        commit_diff.is_ok(),
+        "SEC-06: commit diff must succeed with poisoned diff.external: {commit_diff:?}"
+    );
+    let wt_diff = run_git(repo.path(), &["diff", "--no-color", "--", "README.md"]);
+    assert!(
+        wt_diff.is_ok(),
+        "SEC-06: working-tree diff must succeed with poisoned diff.external: {wt_diff:?}"
+    );
 
     assert!(
         !marker.exists(),
