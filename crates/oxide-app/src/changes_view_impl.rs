@@ -318,7 +318,7 @@ impl OxideGitApp {
                                 uniform_list(
                                     "changes_list",
                                     item_count,
-                                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                                         let p = this.palette;
                                         range
                                             .map(|ix| match this.display_file_items[ix].clone() {
@@ -3329,6 +3329,13 @@ impl OxideGitApp {
                 ),
                 Some(_) => {
                     let use_wrap = self.diff_word_wrap && self.diff_rows.len() <= 2_500;
+                    let active_radar: Vec<_> = self
+                        .radar_hits_for_diff
+                        .iter()
+                        .filter(|h| !self.radar_dismissed.contains(&(h.path.clone(), h.pr_number)))
+                        .cloned()
+                        .collect();
+                    let active_radar_for_rows = active_radar.clone();
                     let scroll_markers = render_diff_scroll_markers(
                         &self.diff_rows,
                         &p,
@@ -3382,7 +3389,7 @@ impl OxideGitApp {
                         uniform_list(
                             "diff_lines_list",
                             self.diff_rows.len(),
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                                 let p = this.palette;
                                 let lang = this.diff_lang;
                                 let dfs = this.config.diff_font_size;
@@ -3478,6 +3485,35 @@ impl OxideGitApp {
                                             }
                                             _ => None,
                                         };
+                                        let radar_hit_line = match &row {
+                                            DiffDisplayRow::Unified { line, .. } => {
+                                                let lno = if line.old_line > 0 {
+                                                    line.old_line
+                                                } else {
+                                                    line.new_line
+                                                };
+                                                oxide_core::conflict_radar::line_in_overlap(
+                                                    lno,
+                                                    &active_radar_for_rows,
+                                                )
+                                            }
+                                            DiffDisplayRow::Split { left, right } => {
+                                                let l_hit = left.as_ref().is_some_and(|(l, _)| {
+                                                    oxide_core::conflict_radar::line_in_overlap(
+                                                        l.old_line,
+                                                        &active_radar_for_rows,
+                                                    )
+                                                });
+                                                let r_hit = right.as_ref().is_some_and(|(r, _)| {
+                                                    oxide_core::conflict_radar::line_in_overlap(
+                                                        r.old_line,
+                                                        &active_radar_for_rows,
+                                                    )
+                                                });
+                                                l_hit || r_hit
+                                            }
+                                            DiffDisplayRow::HunkHeader { .. } => false,
+                                        };
                                         let rendered_row = render_diff_row_element_hscroll(
                                             "chg_dr",
                                             ix,
@@ -3499,7 +3535,9 @@ impl OxideGitApp {
                                             }),
                                             hunk_actions,
                                         );
-                                        if let Some((li, is_staged)) = single_line_btn {
+                                        let wrapped_row = if let Some((li, is_staged)) =
+                                            single_line_btn
+                                        {
                                             div()
                                                 .w_full()
                                                 .flex()
@@ -3549,6 +3587,22 @@ impl OxideGitApp {
                                                 .into_any_element()
                                         } else {
                                             rendered_row
+                                        };
+                                        if radar_hit_line {
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .items_stretch()
+                                                .child(
+                                                    div()
+                                                        .w(px(3.0))
+                                                        .flex_shrink_0()
+                                                        .bg(rgb(p.mod_fg)),
+                                                )
+                                                .child(div().flex_1().min_w_0().child(wrapped_row))
+                                                .into_any_element()
+                                        } else {
+                                            wrapped_row
                                         }
                                     })
                                     .collect()
@@ -3585,6 +3639,108 @@ impl OxideGitApp {
                                 cx.notify();
                             }
                         }))
+                        .when(!active_radar.is_empty(), |d| {
+                            // Option B (Stitch design): compact dismissible amber banner directly below diff header.
+                            let top = active_radar[0].clone();
+                            let extra_cnt = active_radar.len().saturating_sub(1);
+                            let pr_num = top.pr_number;
+                            let base_r = top.base_ref.clone();
+                            let head_r = top.head_ref.clone();
+                            let dis_path = top.path.clone();
+                            let range_lbl = oxide_core::conflict_radar::format_line_range(
+                                top.pr_start,
+                                top.pr_end,
+                            );
+                            let summary = format!(
+                                "Overlaps PR #{pr_num} ({}) · {range_lbl}",
+                                top.pr_author
+                            );
+                            d.child(
+                                div()
+                                    .id("radar_banner")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .flex_shrink_0()
+                                    .bg(rgb(p.mod_bg))
+                                    .border_b_1()
+                                    .border_color(rgba((p.mod_fg << 8) | 0x55))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(7.0))
+                                            .min_w_0()
+                                            .child(icon("icons/alert.svg", 13.0, p.mod_fg))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(FONT_XS))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(p.mod_fg))
+                                                    .child(summary),
+                                            )
+                                            .when(extra_cnt > 0, |r| {
+                                                r.child(pill_badge(
+                                                    format!("+{extra_cnt} more"),
+                                                    p.mod_fg,
+                                                    p.bg_elevated,
+                                                ))
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .flex_shrink_0()
+                                            .child(
+                                                secondary_btn(
+                                                    "radar_view_pr",
+                                                    format!("View PR #{pr_num}"),
+                                                    &p,
+                                                )
+                                                .h(px(22.0))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.active_tab = ActiveTab::Prs;
+                                                    this.select_pr(pr_num);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(
+                                                secondary_btn("radar_cmp", "Compare", &p)
+                                                    .h(px(22.0))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.open_branch_diff_modal(
+                                                            base_r.clone(),
+                                                            head_r.clone(),
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("radar_dismiss")
+                                                    .px(px(6.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(R_SM))
+                                                    .hover(|s| s.bg(rgb(p.bg_hover)))
+                                                    .text_size(px(10.5))
+                                                    .text_color(rgb(p.text_sec))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.radar_dismissed
+                                                            .insert((dis_path.clone(), pr_num));
+                                                        cx.notify();
+                                                    }))
+                                                    .child("Dismiss"),
+                                            ),
+                                    ),
+                            )
+                        })
                         .when(is_split, |d| {
                             d.child(render_split_column_header(
                                 "OLD (Before)",
