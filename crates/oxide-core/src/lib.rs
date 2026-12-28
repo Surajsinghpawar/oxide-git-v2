@@ -10,6 +10,7 @@ pub mod mem;
 pub mod models;
 pub mod service;
 pub mod timing;
+pub mod updater;
 pub mod watcher;
 
 pub use accounts::{DetectedIdentity, GitAccount};

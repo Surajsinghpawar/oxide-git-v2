@@ -1,4 +1,4 @@
-/// Redesigned large Settings dialog built on the shared Dialog system (Phase 12 #15).
+// Redesigned large Settings dialog built on the shared Dialog system (Phase 12 #15).
 
 impl OxideGitApp {
     pub(crate) fn render_settings_dialog(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -347,6 +347,77 @@ impl OxideGitApp {
                         acc_reset,
                         p,
                     ));
+
+                    if let Some(ref cur_repo_path) = self.repo_path {
+                        let repo_key = cur_repo_path.to_string_lossy().replace('\\', "/");
+                        let repo_ov = self.config.repo_accents.get(&repo_key).copied();
+                        let repo_name = self.config.repo_display_name(cur_repo_path);
+                        let ra_ctrl = div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .justify_end()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .id("s_racc_global")
+                                    .px(px(8.0))
+                                    .h(px(26.0))
+                                    .rounded(px(R_SM))
+                                    .border_1()
+                                    .border_color(rgb(if repo_ov.is_none() { p.accent } else { p.border }))
+                                    .bg(rgb(if repo_ov.is_none() { p.accent_bg } else { p.bg_elevated }))
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .text_size(px(FONT_XS))
+                                    .text_color(rgb(if repo_ov.is_none() { p.text_pri } else { p.text_sec }))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_repo_accent_color(None, cx);
+                                        this.settings_saved_at = Some(Instant::now());
+                                        cx.notify();
+                                    }))
+                                    .child("Use global"),
+                            )
+                            .children(AccentColor::ALL.iter().enumerate().map(|(ix, &ac)| {
+                                let active = repo_ov == Some(ac);
+                                let swatch = Palette::accent_swatch(ac, is_dark);
+                                div()
+                                    .id(("s_racc", ix))
+                                    .w(px(24.0))
+                                    .h(px(24.0))
+                                    .rounded(px(99.0))
+                                    .border_1()
+                                    .border_color(rgb(if active { p.text_pri } else { p.border }))
+                                    .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_repo_accent_color(Some(ac), cx);
+                                        this.settings_saved_at = Some(Instant::now());
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(12.0))
+                                            .h(px(12.0))
+                                            .rounded(px(99.0))
+                                            .bg(rgb(swatch)),
+                                    )
+                            }))
+                            .into_any_element();
+                        content = content.child(settings_row(
+                            "Repository accent color",
+                            &format!("Override the accent color only for '{repo_name}'."),
+                            false,
+                            None,
+                            ra_ctrl,
+                            None,
+                            p,
+                        ));
+                    }
 
                     let compact = self.config.compact_density;
                     let den_ctrl = segmented_group(p)

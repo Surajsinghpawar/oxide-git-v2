@@ -1,4 +1,4 @@
-/// Context menus, popovers, and timing drawer (extracted from app.rs for ARCH-01).
+// Context menus, popovers, and timing drawer (extracted from app.rs for ARCH-01).
 
 impl OxideGitApp {
     // ========================================================================

@@ -1,4 +1,4 @@
-/// History view, commit details pane, and commit diff pane (extracted from app.rs for ARCH-01).
+// History view, commit details pane, and commit diff pane (extracted from app.rs for ARCH-01).
 
 impl OxideGitApp {
     fn render_history_view(&self, cx: &mut Context<Self>) -> impl IntoElement {

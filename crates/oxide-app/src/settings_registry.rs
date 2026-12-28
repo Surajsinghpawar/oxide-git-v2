@@ -103,6 +103,22 @@ pub const SETTINGS_REGISTRY: &[SettingMeta] = &[
         restart_required: false,
     },
     SettingMeta {
+        id: "repo_accents",
+        category: SettingsCategory::General,
+        label: "Repository accent color",
+        description: "Optionally override the accent color for the currently open repository.",
+        keywords: &[
+            "repo",
+            "repository",
+            "accent",
+            "color",
+            "override",
+            "per-repo",
+        ],
+        config_key: Some("repo_accents"),
+        restart_required: false,
+    },
+    SettingMeta {
         id: "compact_density",
         category: SettingsCategory::General,
         label: "Interface density",
@@ -603,6 +619,7 @@ mod tests {
         let required_keys = [
             "theme_mode",
             "accent_color",
+            "repo_accents",
             "compact_density",
             "ui_zoom",
             "ui_mode",

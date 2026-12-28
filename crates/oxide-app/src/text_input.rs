@@ -353,17 +353,17 @@ impl TextInput {
                 }
             }
             "v" if ctrl => {
-                if let Some(item) = cx.read_from_clipboard() {
-                    if let Some(text) = item.text() {
-                        let clean = if self.multiline {
-                            text.replace('\r', "")
-                        } else {
-                            text.replace(['\r', '\n'], " ")
-                        };
-                        if !clean.is_empty() {
-                            self.replace_selection_or_insert(&clean);
-                            changed = true;
-                        }
+                if let Some(item) = cx.read_from_clipboard()
+                    && let Some(text) = item.text()
+                {
+                    let clean = if self.multiline {
+                        text.replace('\r', "")
+                    } else {
+                        text.replace(['\r', '\n'], " ")
+                    };
+                    if !clean.is_empty() {
+                        self.replace_selection_or_insert(&clean);
+                        changed = true;
                     }
                 }
             }

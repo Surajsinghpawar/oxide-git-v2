@@ -1,4 +1,4 @@
-/// Modal dialog kind classification and render_modal (extracted from app.rs for ARCH-01).
+// Modal dialog kind classification and render_modal (extracted from app.rs for ARCH-01).
 
 impl OxideGitApp {
     /// Exhaustive DialogKind classification for every `Modal` variant (Phase 12 #14).
@@ -9492,12 +9492,21 @@ impl OxideGitApp {
                                     this.set_toast("Opened OxideGit logs folder", false);
                                     cx.notify();
                                 })))
-                                .child(secondary_btn("ab_chk_upd", "Check updates", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
+                                .child(secondary_btn("ab_chk_upd", "Check & update", &p).h(px(20.0)).on_click(cx.listener(|this, _, _, cx| {
                                     this.run_write_action(WriteAction::OptimizeSpeed, "Checking OxideGit releases…", move || {
                                         let cur_ver = concat!("v", env!("CARGO_PKG_VERSION"));
                                         match github::check_oxide_update("Surajsinghpawar/oxide-git-v2", cur_ver, false)? {
                                             Some((tag, url, is_pre)) => {
                                                 let ch = if is_pre { "beta" } else { "stable" };
+                                                // If a verified win64 zip + .sha256 exists, offer 1-click staging when invoked via updater.
+                                                if let Ok(raw) = github::fetch_releases_json("Surajsinghpawar/oxide-git-v2")
+                                                    && let Ok(Some(asset)) = oxide_core::updater::select_update_asset(&raw, cur_ver, false)
+                                                    && let Ok(cur_exe) = std::env::current_exe()
+                                                {
+                                                    let _ = oxide_core::updater::download_verify_and_stage_update(&asset, &cur_exe)
+                                                        .map_err(|e| format!("Verified update staging failed: {e}"))?;
+                                                    return Ok(format!("Verified {tag} ({ch}) staged — close OxideGit to finish updating."));
+                                                }
                                                 Ok(format!("New {ch} release available: {tag} — {url}"))
                                             }
                                             None => Ok(format!("OxideGit {cur_ver} is up to date!")),

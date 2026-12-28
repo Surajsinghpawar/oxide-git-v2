@@ -402,14 +402,19 @@ pub fn fetch_workflow_run_jobs_summary(
     Ok((lines.join("\n"), has_failure))
 }
 
+/// Fetches raw GitHub Releases JSON (used by `oxide_core::updater`).
+pub fn fetch_releases_json(repo_slug: &str) -> Result<String, String> {
+    let url = format!("https://api.github.com/repos/{repo_slug}/releases?per_page=10");
+    curl_json("GET", &url, None, None)
+}
+
 /// Checks GitHub Releases for a newer release than `current_tag` (including beta pre-releases when requested).
 pub fn check_oxide_update(
     repo_slug: &str,
     current_tag: &str,
     include_prerelease: bool,
 ) -> Result<Option<(String, String, bool)>, String> {
-    let url = format!("https://api.github.com/repos/{repo_slug}/releases?per_page=10");
-    let raw = curl_json("GET", &url, None, None)?;
+    let raw = fetch_releases_json(repo_slug)?;
     let arr: Vec<serde_json::Value> =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid releases response: {e}"))?;
     let cur = parse_semver_key(current_tag);

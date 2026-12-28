@@ -1,7 +1,7 @@
 use oxide_core::config::AccentColor;
 
-/// Calm, soft, Zed / rustyfiles-inspired design tokens.
-/// Strict 4/8px spacing scale, soft 1px borders, ONE accent color per theme.
+// Calm, soft, Zed / rustyfiles-inspired design tokens.
+// Strict 4/8px spacing scale, soft 1px borders, ONE accent color per theme.
 
 pub const SPACE_1: f32 = 4.0;
 pub const SPACE_2: f32 = 8.0;

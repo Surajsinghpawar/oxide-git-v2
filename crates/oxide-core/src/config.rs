@@ -193,6 +193,7 @@ pub struct AppConfig {
     pub theme_mode: ThemeMode,
     pub accent_color: AccentColor,
     pub repo_aliases: HashMap<String, String>,
+    pub repo_accents: HashMap<String, AccentColor>,
     pub repo_accounts: HashMap<String, String>,
     pub accounts: Vec<GitAccount>,
     pub active_account_id: Option<String>,
@@ -255,6 +256,7 @@ impl Default for AppConfig {
             theme_mode: ThemeMode::Dark,
             accent_color: AccentColor::Blue,
             repo_aliases: HashMap::new(),
+            repo_accents: HashMap::new(),
             repo_accounts: HashMap::new(),
             accounts: Vec::new(),
             active_account_id: None,
@@ -393,9 +395,34 @@ impl AppConfig {
         self.save();
     }
 
+    /// Resolves the effective accent color for `repo`, falling back to global `accent_color`.
+    pub fn effective_accent_for_repo(&self, repo: Option<&Path>) -> AccentColor {
+        if let Some(p) = repo {
+            let key = p.to_string_lossy().replace('\\', "/");
+            if let Some(&ov) = self.repo_accents.get(&key) {
+                return ov;
+            }
+        }
+        self.accent_color
+    }
+
+    pub fn set_repo_accent(&mut self, repo: &Path, accent: Option<AccentColor>) {
+        let key = repo.to_string_lossy().replace('\\', "/");
+        match accent {
+            Some(ac) => {
+                self.repo_accents.insert(key, ac);
+            }
+            None => {
+                self.repo_accents.remove(&key);
+            }
+        }
+        self.save();
+    }
+
     pub fn remove_repo(&mut self, path: &str) {
         self.recent_repos.retain(|p| p != path);
         self.repo_aliases.remove(path);
+        self.repo_accents.remove(path);
         self.repo_accounts.remove(path);
         if self.last_repo.as_deref() == Some(path) {
             self.last_repo = self.recent_repos.first().cloned();
