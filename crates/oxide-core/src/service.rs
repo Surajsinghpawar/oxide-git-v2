@@ -1105,7 +1105,7 @@ mod tests {
 
     #[test]
     fn parses_porcelain_v2_z_staged_and_untracked() {
-        let sample = b"# branch.oid abcdef\0# branch.head main\0# branch.upstream origin/main\0# branch.ab +2 -1\01 M. N... 100644 100644 100644 a b src/a.rs\01 .M N... 100644 100644 100644 a b src/b.rs\0? src/new.rs\0";
+        let sample = b"# branch.oid abcdef\x00# branch.head main\x00# branch.upstream origin/main\x00# branch.ab +2 -1\x001 M. N... 100644 100644 100644 a b src/a.rs\x001 .M N... 100644 100644 100644 a b src/b.rs\x00? src/new.rs\x00";
         let st = parse_status_porcelain_v2_z(sample);
         assert_eq!(st.branch, "main");
         assert_eq!(st.ahead, 2);

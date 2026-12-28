@@ -335,6 +335,21 @@ fn cred_target(account_id: &str) -> String {
     format!("OxideGit/account/{account_id}")
 }
 
+/// Best-effort volatile zeroization for temporary secret byte buffers (SEC-17).
+pub fn zeroize_bytes(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        unsafe { std::ptr::write_volatile(b, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Best-effort volatile zeroization for temporary secret strings (SEC-17).
+pub fn zeroize_string(s: &mut String) {
+    // SAFETY: zero bytes are valid UTF-8.
+    unsafe { zeroize_bytes(s.as_bytes_mut()) };
+    s.clear();
+}
+
 #[cfg(target_os = "windows")]
 mod win_cred {
     use std::ffi::c_void;
@@ -344,14 +359,14 @@ mod win_cred {
     const CRED_PERSIST_LOCAL_MACHINE: u32 = 2;
 
     #[repr(C)]
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, clippy::upper_case_acronyms)]
     struct FILETIME {
         dwLowDateTime: u32,
         dwHighDateTime: u32,
     }
 
     #[repr(C)]
-    #[allow(non_snake_case)]
+    #[allow(non_snake_case, clippy::upper_case_acronyms)]
     struct CREDENTIALW {
         Flags: u32,
         Type: u32,
@@ -387,7 +402,7 @@ mod win_cred {
     pub fn write(target: &str, secret: &str) -> Result<(), String> {
         let mut target_w = to_wide(target);
         let mut user_w = to_wide("oxide-git");
-        let bytes = secret.as_bytes();
+        let mut bytes_copy = secret.as_bytes().to_vec();
         let cred = CREDENTIALW {
             Flags: 0,
             Type: CRED_TYPE_GENERIC,
@@ -397,15 +412,17 @@ mod win_cred {
                 dwLowDateTime: 0,
                 dwHighDateTime: 0,
             },
-            CredentialBlobSize: bytes.len() as u32,
-            CredentialBlob: bytes.as_ptr() as *mut u8,
+            CredentialBlobSize: bytes_copy.len() as u32,
+            CredentialBlob: bytes_copy.as_mut_ptr(),
             Persist: CRED_PERSIST_LOCAL_MACHINE,
             AttributeCount: 0,
             Attributes: ptr::null_mut(),
             TargetAlias: ptr::null_mut(),
             UserName: user_w.as_mut_ptr(),
         };
-        if unsafe { CredWriteW(&cred, 0) } != 0 {
+        let ok = unsafe { CredWriteW(&cred, 0) } != 0;
+        super::zeroize_bytes(&mut bytes_copy);
+        if ok {
             Ok(())
         } else {
             let err = std::io::Error::last_os_error();

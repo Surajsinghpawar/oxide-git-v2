@@ -386,7 +386,6 @@ fn redact_secrets_catches_json_quoted_keys_and_multi_bearer() {
 }
 
 #[test]
-#[ignore = "Known finding CORR-01: highlight::tokenize_line panics on escaped multi-byte UTF-8 char"]
 fn tokenize_line_handles_escaped_multibyte_utf8() {
     let sample = r#"let s = "\é"; let x = 1;"#;
     let spans = tokenize_line(sample, Lang::Rust);

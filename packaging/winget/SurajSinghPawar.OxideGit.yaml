@@ -1,0 +1,27 @@
+# WinGet manifest template for OxideGit (portable Windows x64)
+PackageIdentifier: SurajSinghPawar.OxideGit
+PackageVersion: 1.1.0
+PackageLocale: en-US
+Publisher: Suraj Singh Pawar
+PublisherUrl: https://github.com/Surajsinghpawar
+PackageName: OxideGit
+PackageUrl: https://github.com/Surajsinghpawar/oxide-git-v2
+License: MIT
+ShortDescription: Fast, native Windows Git & GitHub desktop client built with Rust and GPUI.
+Tags:
+  - git
+  - github
+  - vcs
+  - rust
+  - gpui
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: OxideGit.v1.exe
+        PortableCommandAlias: oxidegit
+    InstallerUrl: https://github.com/Surajsinghpawar/oxide-git-v2/releases/download/v1.1.0/OxideGit-v1.1.0-win64.zip
+    InstallerSha256: 751BDC7DC22B54609608A81B01941C34159BF6F99C70C63CB436AF16EDE5B4CF
+ManifestType: singleton
+ManifestVersion: 1.6.0

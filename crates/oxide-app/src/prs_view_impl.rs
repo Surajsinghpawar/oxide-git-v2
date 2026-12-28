@@ -1,4 +1,4 @@
-/// Pull requests view (extracted from app.rs for ARCH-01).
+// Pull requests view (extracted from app.rs for ARCH-01).
 
 impl OxideGitApp {
     // ========================================================================
@@ -1474,18 +1474,46 @@ impl OxideGitApp {
                                                         _ => (p.mod_fg, p.mod_bg, "Running"),
                                                     };
                                                     let url_log = cr.html_url.clone();
+                                                    let run_id_opt = url_log
+                                                        .split("/actions/runs/")
+                                                        .nth(1)
+                                                        .and_then(|s| s.split('/').next())
+                                                        .and_then(|s| s.parse::<u64>().ok());
+                                                    let is_failed = matches!(
+                                                        cr.conclusion.as_str(),
+                                                        "failure" | "timed_out" | "cancelled"
+                                                    );
+                                                    let chk_name = cr.name.clone();
+                                                    let chk_name_ai = cr.name.clone();
                                                     div().id(("pr_ckr", ix)).h(px(36.0)).px(px(16.0)).border_b_1().border_color(rgb(p.border_subtle))
                                                         .flex().items_center().justify_between().gap(px(10.0))
                                                         .child(div().flex().items_center().gap(px(8.0)).min_w_0()
                                                             .child(pill_badge(lbl, fg, bg))
                                                             .child(div().truncate().text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).child(cr.name)))
-                                                        .when(!url_log.is_empty(), |d| {
-                                                            d.child(secondary_btn(("pr_ck_log", ix), "View log", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, _| {
-                                                                if let Err(e) = git_ops::open_url(&url_log) {
-                                                                    this.show_error(e);
-                                                                }
-                                                            })))
-                                                        })
+                                                        .child(
+                                                            div().flex().items_center().gap(px(6.0)).flex_shrink_0()
+                                                                .when_some(run_id_opt, |d, rid| {
+                                                                    let nm = chk_name.clone();
+                                                                    let nm_ai = chk_name_ai.clone();
+                                                                    d.child(secondary_btn(("pr_ck_inapp", ix), "Logs", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                                        this.do_open_actions_logs(rid, nm.clone(), false, cx);
+                                                                        cx.notify();
+                                                                    })))
+                                                                    .when(is_failed, |d2| {
+                                                                        d2.child(secondary_btn(("pr_ck_ai", ix), "Explain CI", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, cx| {
+                                                                            this.do_open_actions_logs(rid, nm_ai.clone(), true, cx);
+                                                                            cx.notify();
+                                                                        })))
+                                                                    })
+                                                                })
+                                                                .when(!url_log.is_empty(), |d| {
+                                                                    d.child(secondary_btn(("pr_ck_log", ix), "Open", &p).h(px(22.0)).on_click(cx.listener(move |this, _, _, _| {
+                                                                        if let Err(e) = git_ops::open_url(&url_log) {
+                                                                            this.show_error(e);
+                                                                        }
+                                                                    })))
+                                                                }),
+                                                        )
                                                 }))
                                                 .into_any_element()
                                         })

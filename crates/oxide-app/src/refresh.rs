@@ -639,10 +639,8 @@ pub fn write_cross_tab_ping(repo: &Path, sender_id: u64, scope: RefreshScope) {
             sender_id
         ));
         let payload = format!("{sender_id}:{}", scope.bits());
-        if std::fs::write(&tmp, payload).is_ok() {
-            if std::fs::rename(&tmp, &path).is_err() {
-                let _ = std::fs::remove_file(&tmp);
-            }
+        if std::fs::write(&tmp, payload).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
     }
 }

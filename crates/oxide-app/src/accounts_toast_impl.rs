@@ -1,4 +1,4 @@
-/// Accounts card, clone dialog, and toast stack rendering (extracted from app.rs for ARCH-01).
+// Accounts card, clone dialog, and toast stack rendering (extracted from app.rs for ARCH-01).
 
 impl OxideGitApp {
     fn render_accounts_card(&self, max_h: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
