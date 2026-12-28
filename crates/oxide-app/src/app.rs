@@ -561,6 +561,7 @@ enum WorkerEvent {
     DeviceFlowStarted(Result<(String, String, String, String, String, u64), String>),
     DeviceFlowDone(Result<(String, String, String), String>),
     RepoWarningsLoaded(Vec<String>),
+    RepoExtrasLoaded(bool, usize),
     PreviewDocBadgeLoaded {
         path: String,
         badge: Option<(String, String, String)>,
@@ -904,6 +905,7 @@ enum PaletteAction {
     ViewOnGitHub,
     Checkout(String),
     SwitchRecent(String),
+    RunCustomCommand(usize),
     Registered(&'static str),
 }
 
@@ -1277,6 +1279,8 @@ pub struct OxideGitApp {
     diff_encoding: Option<&'static str>,
     preview_doc_badge: Option<(String, String, String)>,
     repo_warnings: Vec<String>,
+    repo_has_lfs: bool,
+    repo_submodule_count: usize,
     explorer_enabled: bool,
     device_pending: Option<(String, String, String)>,
     settings_tab: SettingsTab,
@@ -2257,6 +2261,8 @@ impl OxideGitApp {
             diff_encoding: None,
             preview_doc_badge: None,
             repo_warnings: Vec::new(),
+            repo_has_lfs: false,
+            repo_submodule_count: 0,
             explorer_enabled,
             device_pending: None,
             settings_tab: SettingsTab::General,
@@ -3117,6 +3123,10 @@ impl OxideGitApp {
                 }
                 WorkerEvent::RepoWarningsLoaded(ws) => {
                     self.repo_warnings = ws;
+                }
+                WorkerEvent::RepoExtrasLoaded(has_lfs, sub_cnt) => {
+                    self.repo_has_lfs = has_lfs;
+                    self.repo_submodule_count = sub_cnt;
                 }
                 WorkerEvent::PreviewDocBadgeLoaded { path, badge } => {
                     if self.selected_file.as_ref().is_some_and(|e| e.path == path) {
@@ -5609,11 +5619,16 @@ impl OxideGitApp {
         self.diff_encoding = None;
         self.preview_doc_badge = None;
         self.repo_warnings.clear();
+        self.repo_has_lfs = false;
+        self.repo_submodule_count = 0;
         let rw_repo = root.clone();
         let rw_tx = self.tx.clone();
         std::thread::spawn(move || {
             let ws = git_ops::detect_repo_warnings(&rw_repo);
             let _ = rw_tx.send(WorkerEvent::RepoWarningsLoaded(ws));
+            let has_lfs = git_ops::detect_lfs(&rw_repo);
+            let sub_cnt = git_ops::fetch_submodules(&rw_repo).len();
+            let _ = rw_tx.send(WorkerEvent::RepoExtrasLoaded(has_lfs, sub_cnt));
         });
         self.selected_commit_hash = None;
         self.selected_commit_detail = None;
@@ -11958,7 +11973,7 @@ impl OxideGitApp {
                 PaletteAction::OpenAbout,
             ),
             (
-                "Help: What's New in v1.0",
+                "Help: What's New",
                 "Release highlights",
                 PaletteAction::OpenWhatsNew,
             ),
@@ -12138,6 +12153,16 @@ impl OxideGitApp {
                         spec.shortcut
                     });
                 items.push((full_lbl, tag, PaletteAction::Registered(spec.id)));
+            }
+        }
+        // User-defined custom commands (array-only, no shell execution)
+        for (ix, cmd) in self.config.custom_commands.iter().enumerate() {
+            let lbl = format!("Custom: {}", cmd.name);
+            if q.is_empty()
+                || lbl.to_ascii_lowercase().contains(&q)
+                || cmd.program.to_ascii_lowercase().contains(&q)
+            {
+                items.push((lbl, "Custom", PaletteAction::RunCustomCommand(ix)));
             }
         }
         // Build normalized action names from ACTION_REGISTRY so legacy builtins never duplicate them.
@@ -12560,6 +12585,24 @@ impl OxideGitApp {
             }
             PaletteAction::Checkout(b) => self.request_checkout_branch(b, false),
             PaletteAction::SwitchRecent(r) => self.open_repo(PathBuf::from(r), cx),
+            PaletteAction::RunCustomCommand(ix) => {
+                if let (Some(repo), Some(cmd)) = (
+                    self.repo_path.clone(),
+                    self.config.custom_commands.get(ix).cloned(),
+                ) {
+                    let name = cmd.name.clone();
+                    self.run_write_action(
+                        WriteAction::OptimizeSpeed,
+                        "Running custom command…",
+                        move || {
+                            oxide_core::service::run_custom_command(&cmd, &repo)
+                                .map(|out| format!("{name}: {out}"))
+                                .map_err(|e| e.to_string())
+                        },
+                        false,
+                    );
+                }
+            }
         }
         cx.notify();
     }

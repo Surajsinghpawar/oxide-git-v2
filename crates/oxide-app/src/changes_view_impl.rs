@@ -31,6 +31,49 @@ impl OxideGitApp {
                     .min_h_0()
                     .overflow_hidden()
                     .child(self.render_sidebar_tabs(cx))
+                    .when(self.repo_has_lfs || self.repo_submodule_count > 0, |d| {
+                        let has_lfs = self.repo_has_lfs;
+                        let sub_n = self.repo_submodule_count;
+                        d.child(
+                            div()
+                                .px(px(SPACE_2))
+                                .py(px(4.0))
+                                .bg(rgb(p.bg_canvas))
+                                .border_b_1()
+                                .border_color(rgb(p.border_subtle))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .when(has_lfs, |r| {
+                                    r.child(
+                                        div()
+                                            .id("chg_lfs_pill")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_submodules_lfs_modal();
+                                                cx.notify();
+                                            }))
+                                            .child(pill_badge("Git LFS", p.accent, p.accent_bg)),
+                                    )
+                                })
+                                .when(sub_n > 0, |r| {
+                                    r.child(
+                                        div()
+                                            .id("chg_sub_pill")
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_submodules_lfs_modal();
+                                                cx.notify();
+                                            }))
+                                            .child(pill_badge(
+                                                format!("Submodules ({sub_n})"),
+                                                p.mod_fg,
+                                                p.mod_bg,
+                                            )),
+                                    )
+                                }),
+                        )
+                    })
                     .when(chg_art_cnt > 0 && !self.artifacts_banner_dismissed, |d| {
                         d.child(self.render_artifacts_banner("chg_art", chg_art_cnt, chg_art_rules, cx))
                     })
