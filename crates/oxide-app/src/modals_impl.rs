@@ -6663,12 +6663,12 @@ impl OxideGitApp {
                     })
                     .when_some(self.cp_diff_preview.clone(), |d, (sh, body)| {
                         d.child(
-                            div().max_h(px(120.0)).overflow_hidden().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
+                            div().id("cp_diff_preview_scroll").max_h(px(140.0)).overflow_y_scroll().p(px(8.0)).rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
                                 .flex().flex_col().gap(px(3.0))
                                 .child(div().flex().items_center().justify_between().text_size(px(10.0))
                                     .child(pill_badge(format!("Diff preview: {sh}"), p.accent, p.accent_bg))
-                                    .child(div().id("cp_pv_x").text_color(rgb(p.text_muted)).cursor_default().on_click(cx.listener(|this, _, _, cx| { this.cp_diff_preview = None; cx.notify(); })).child("×")))
-                                .child(div().font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.text_sec)).child(body.lines().take(6).collect::<Vec<_>>().join("\n"))),
+                                    .child(div().id("cp_pv_x").px(px(4.0)).rounded(px(R_SM)).hover(|s| s.bg(rgb(p.bg_hover))).text_color(rgb(p.text_muted)).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.cp_diff_preview = None; cx.notify(); })).child("×")))
+                                .child(div().font_family("Cascadia Mono").text_size(px(10.0)).text_color(rgb(p.text_sec)).child(body.lines().take(24).collect::<Vec<_>>().join("\n"))),
                         )
                     })
                     .child({
@@ -9747,7 +9747,7 @@ impl OxideGitApp {
                     })
                     .child(div().text_size(px(FONT_XS)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(p.text_sec)).child(format!("Recoverable Discard Snapshots ({})", backups.len())))
                     .child(
-                        div().max_h(px(150.0)).overflow_hidden().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
+                        div().id("ut_backups_scroll").max_h(px(180.0)).overflow_y_scroll().rounded(px(R_MD)).bg(rgb(p.bg_canvas)).border_1().border_color(rgb(p.border_subtle))
                             .flex().flex_col()
                             .child(if backups.is_empty() {
                                 div().p(px(12.0)).text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child("No discarded file snapshots yet. Discarding uncommitted files automatically saves a backup here.").into_any_element()

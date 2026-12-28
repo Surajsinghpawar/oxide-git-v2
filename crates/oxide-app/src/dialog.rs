@@ -14,7 +14,8 @@
 
 use crate::icons::icon;
 use crate::theme::{
-    FONT_LG, FONT_SM, FONT_XS, Palette, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_4, SPACE_5, r,
+    FONT_LG, FONT_SM, FONT_XS, Palette, R_LG, R_MD, R_SM, SPACE_2, SPACE_3, SPACE_4, SPACE_5,
+    TRANSPARENT, r,
 };
 use crate::ui_kit::{danger_btn, primary_btn, secondary_btn};
 use gpui::{
@@ -307,8 +308,11 @@ pub fn render_dialog_shell_w(
                 .w(r(26.0))
                 .h(r(26.0))
                 .rounded(r(R_SM))
+                .border_1()
+                .border_color(rgba(TRANSPARENT))
                 .flex_shrink_0()
                 .hover(|s| s.bg(rgb(p.bg_hover)))
+                .focus_visible(|s| s.border_color(rgb(p.accent)))
                 .active(|s| s.opacity(0.8))
                 .flex()
                 .items_center()
@@ -318,10 +322,14 @@ pub fn render_dialog_shell_w(
                 .child(icon("icons/x.svg", 13.0, p.text_muted)),
         );
 
+    // Explicit body max_h ensures GPUI/taffy constrains height inside a max_h card
+    // and activates vertical scrolling on tall dialogs (e.g. Settings -> AI assistant).
+    let body_max_h = (max_h - 136.0).max(160.0);
     let mut body_col = div()
         .id("dlg_scroll_body")
         .flex_1()
         .min_h_0()
+        .max_h(px(body_max_h))
         .overflow_y_scroll()
         .px(r(SPACE_5))
         .py(r(SPACE_4))
@@ -701,5 +709,26 @@ mod tests {
         assert_eq!(size_for_width(560.0), DialogSize::Medium);
         assert_eq!(size_for_width(680.0), DialogSize::Large);
         assert_eq!(size_for_width(840.0), DialogSize::Large);
+    }
+
+    #[test]
+    fn dialog_body_and_settings_panes_have_bounded_scroll() {
+        let dlg_src = include_str!("dialog.rs");
+        assert!(
+            dlg_src.contains(".id(\"dlg_scroll_body\")")
+                && dlg_src.contains(".max_h(px(body_max_h))"),
+            "dlg_scroll_body must set explicit max_h so GPUI activates scrolling inside max_h cards"
+        );
+        let settings_src = include_str!("settings_dialog_impl.rs");
+        assert!(
+            settings_src.contains(".id(\"settings_content_scroll\")")
+                && settings_src.contains(".id(\"settings_sidebar_scroll\")")
+                && settings_src.contains(".overflow_y_scroll()"),
+            "Settings dialog must provide independent bounded scroll panes for sidebar and content"
+        );
+        assert!(
+            !settings_src.contains("cursor_default()"),
+            "Clickable controls in Settings dialog should use cursor_pointer()"
+        );
     }
 }

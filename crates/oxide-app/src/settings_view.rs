@@ -28,7 +28,7 @@ pub fn settings_toggle(
         .items_center()
         .when(on, |d| d.justify_end())
         .when(!on, |d| d.justify_start())
-        .cursor_default()
+        .cursor_pointer()
         .child(div().w(r(14.0)).h(r(14.0)).rounded(r(999.0)).bg(rgb(if on {
             p.text_on_accent
         } else {
@@ -137,11 +137,12 @@ pub fn settings_action_card(
         .border_1()
         .border_color(rgb(p.border_subtle))
         .hover(|s| s.bg(rgb(p.bg_hover)).border_color(rgb(p.border)))
+        .focus_visible(|s| s.border_color(rgb(p.accent)))
         .flex()
         .items_center()
         .justify_between()
         .gap(r(10.0))
-        .cursor_default()
+        .cursor_pointer()
         .child(
             div()
                 .flex()
@@ -229,6 +230,6 @@ pub fn segmented_opt(
             FontWeight::NORMAL
         })
         .text_color(rgb(if active { p.accent } else { p.text_sec }))
-        .cursor_default()
+        .cursor_pointer()
         .child(label.into())
 }

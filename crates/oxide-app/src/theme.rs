@@ -228,6 +228,7 @@ impl Palette {
         Self::from_dark(dark).with_accent(accent).accent
     }
 
+    #[cfg(test)]
     pub fn from_config(dark: bool, high_contrast: bool) -> Self {
         Self::from_config_accent(dark, high_contrast, AccentColor::Blue)
     }
