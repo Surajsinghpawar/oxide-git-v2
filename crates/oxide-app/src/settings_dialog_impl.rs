@@ -38,15 +38,19 @@ impl OxideGitApp {
                 .hover(|s| s.bg(rgb(p.bg_hover)))
                 .text_size(px(10.0))
                 .text_color(rgb(p.accent))
-                .cursor_default()
+                .cursor_pointer()
                 .on_click(move |_, window, cx| cb(window, cx))
                 .child("Reset to default")
                 .into_any_element()
         };
 
-        // Left category sidebar
+        // Left category sidebar (fixed height with independent scroll so categories stay visible)
         let sidebar = div()
+            .id("settings_sidebar_scroll")
             .w(px(208.0))
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .flex_shrink_0()
             .pr(px(SPACE_3))
             .border_r_1()
@@ -60,6 +64,7 @@ impl OxideGitApp {
                     .flex()
                     .flex_col()
                     .gap(px(2.0))
+                    .pb(px(8.0))
                     .children(SettingsCategory::ALL.iter().enumerate().map(|(ix, &cat)| {
                         let active = !is_searching && active_cat == cat;
                         let matches = if is_searching {
@@ -84,7 +89,7 @@ impl OxideGitApp {
                             .items_center()
                             .justify_between()
                             .gap(px(6.0))
-                            .cursor_default()
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
@@ -132,8 +137,19 @@ impl OxideGitApp {
                     })),
             );
 
-        // Right content pane
-        let mut content = div().flex_1().min_w_0().flex().flex_col().gap(px(6.0));
+        // Right content pane (independently scrollable so long categories like AI assistant never clip)
+        let mut content = div()
+            .id("settings_content_scroll")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
+            .pr(px(8.0))
+            .pb(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0));
 
         if show_saved {
             content = content.child(
@@ -186,7 +202,7 @@ impl OxideGitApp {
                             .items_center()
                             .justify_between()
                             .gap(px(10.0))
-                            .cursor_default()
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
@@ -483,7 +499,7 @@ impl OxideGitApp {
                                         .child(
                                             div()
                                                 .id(("pbt_x", ix))
-                                                .cursor_default()
+                                                .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.config.protected_branches.retain(|x| x != &b_rm);
                                                     this.config.save();
@@ -916,7 +932,7 @@ impl OxideGitApp {
                                 .text_size(px(10.5))
                                 .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
                                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_default()
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.config.ai.provider = kind;
                                     this.config.ai.base_url.clear();
@@ -1088,7 +1104,7 @@ impl OxideGitApp {
                                         .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                         .text_size(px(10.5))
                                         .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                        .cursor_default()
+                                        .cursor_pointer()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.config.ai.cli_tool = v_own.clone();
                                             this.config.save();
@@ -1392,7 +1408,7 @@ impl OxideGitApp {
                                 .border_1().border_color(rgb(if active { p.accent } else { p.border_subtle }))
                                 .text_size(px(10.5))
                                 .text_color(rgb(if active { p.accent } else { p.text_sec }))
-                                .cursor_default()
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.config.ai.monthly_budget_usd = amt;
                                     this.config.save();
@@ -1538,9 +1554,12 @@ impl OxideGitApp {
                                 .id("s_ai_models_scroll")
                                 .max_h(px(176.0))
                                 .overflow_y_scroll()
-                                .flex()
-                                .flex_wrap()
-                                .gap(px(5.0))
+                                .pr(px(4.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(5.0))
                                 .child(
                                     div()
                                         .id("s_ai_mdl_auto")
@@ -1633,6 +1652,7 @@ impl OxideGitApp {
                                             }))
                                             .child("Smart"))
                                 })),
+                                ),
                         );
                     }
                     if !local_probes.is_empty() {
@@ -1958,11 +1978,14 @@ impl OxideGitApp {
             }
         }
 
+        let split_h = (max_h - 148.0).clamp(300.0, 580.0);
         let body_split = div()
             .flex()
             .items_stretch()
             .gap(px(SPACE_3))
-            .min_h(px(390.0))
+            .h(px(split_h))
+            .min_h_0()
+            .overflow_hidden()
             .child(sidebar)
             .child(content)
             .into_any_element();
