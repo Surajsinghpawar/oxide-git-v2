@@ -2,6 +2,30 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.1.0` (2026-12-28) — Stable Release
+
+Major hardening, performance, customization, and UX polish release following `v1.0.0` (PRs #34–#43).
+
+### New Features & Customization
+- **Customizable Theme Accent Colors (PR #41):** Added 6 curated accent presets (**Blue** [default], **Violet**, **Emerald**, **Teal**, **Amber**, **Rose**) in **Settings → General**, with hand-tuned dark/light contrast tokens while keeping semantic Git diff colors untouched.
+- **Sleek Below-Toolbar Progress Bar (PR #40):** Replaced the fixed teleporting bar with a smooth 3 px two-pulse indeterminate rail anchored directly beneath the toolbar for Git, AI, and History operations (with Reduce Motion support).
+- **PR & AI Setup Polish (PRs #35–#37):** Clickable searchable PR base branch dropdown (defaulting to repo default branch), `Modal::AiSetupRequired` guard across all 15 AI entry points, **`Open in code editor`** in repo switcher, PR tab open-count badge, immediate AI loading modal with timer/Cancel, and raised AI Fetch Models cap (`40 → 200`) with **Auto (best available)** buttons.
+- **Faster Startup (PR #37):** Removed duplicate `AppConfig::load()`, deferred Windows registry & repo discovery off the startup frame, and added a loading screen.
+
+### Security, Data Safety & Supply-Chain Hardening (Phase 14 — PRs #38–#39)
+- **Command & Injection Hardening (`SEC-01..16`):** Safe URL/file opening via Win32 `ShellExecuteW`, direct `powershell.exe` spawn with `-LiteralPath`, removed `cmd.exe /C` editor shim injection, `validate_git_remote_url` + `protocol.ext.allow=never`, parameterized GraphQL mutations + `*.ghe.com` support, `core.fsmonitor=false`/`diff.external=`/`core.pager=cat`, Windows reserved-name/traversal guards, leading-dash flag protection, token-authenticated local IPC, env-var toast script, newline-safe `credential fill`, hardened `curl_json`/URL encoding/HTML escaping/rebase scripts, and `NUL` hooks path.
+- **Data Safety (`DATA-01..06`):** Guarded `remove_files_from_commit` against active ops & dirty worktrees, atomic `stash_rename` reflog rewrite, bulk destructive confirmation modal (`Modal::ConfirmBulkAction`), atomic `AppConfig::save()` with `.bak` fallback, temp worktree cleanup, and safe `discard_files_bulk`.
+- **AI Hardening (`AI-01..09`):** Expanded secret redaction, case-insensitive XML delimiter neutralization, SSRF/plaintext endpoint validation, cloud consent gate, exclusive temp files, CLI bridge stdin helper thread + 60 s timeout, 512 KB response cap, excluded-secret filtering in split commits, and smart-model preview display.
+- **Supply Chain & Tooling (`AUDIT-01..03`, `deny.toml`, `fuzz/`):** Upgraded `zbus 6.8.0 → 6.9.0` (`RUSTSEC-2026-0724`), documented GPUI/rav1e unmaintained ignores, added `hostile_names_and_props.rs`, `fuzz/`, WSL fuzz script, Windows Sandbox hostile-launch script/docs, and strict 6-job CI (`fmt`, `clippy`, `test`, `audit`, `deny`, `bench`).
+
+### Performance, Scrolling, Accessibility & Architecture (PRs #39–#43)
+- **Smooth AI Settings (PR #43):** Eliminated per-frame blocking `CredReadW` and `policy.json` disk reads via cached state (`refresh_ai_settings_cache`), and capped default visible model chips at 60 with a **`Show all N models`** toggle.
+- **Settings & Dialog Scroll/A11y Fixes (PR #42):** Fixed **Settings → AI assistant** bottom clipping with independent bounded scroll panes (`settings_sidebar_scroll` + `settings_content_scroll`), explicit `max_h` on `dlg_scroll_body` across all dialogs, scrollable **Recoverable Discard Snapshots** & Cherry-pick diff preview, `cursor_pointer()` sweep, and `focus_visible` rings.
+- **Core Performance (`BENCH-01`, `PERF-01..12`, `RACE-01..04`):** Pure-Rust `resolve_git_dir`, off-UI-thread `BranchDiff` & preview doc reads, debounced resize config save, PR inline comment line index, `O(L)` graph dedup, 4 KB syntax highlight cap, `u64` + `nsecs` incremental stat check, CRLF-preserving conflict resolution & exact context ancestor alignment, throttled unfocused idle polling (`24 ms → 120 ms`), RAM redraw gating, deferred multi-select commit scan, and stride-sampled diff minimap.
+- **Modularization (`ARCH-01`, `ARCH-04`):** Split `app.rs` by 45% (`38,227 → ~20,945 lines`) into 5 focused modules (`history_pane_impl.rs`, `menus_popovers_impl.rs`, `prs_view_impl.rs`, `modals_impl.rs`, `accounts_toast_impl.rs`), pinned pre-1.0 `gpui`/`gix`, and introduced typed `OxideError` / `OxideResult<T>` in `oxide-core`.
+- **Update Channel:** `Check updates` now checks the **stable** channel (`v1.1.0`) and dynamically reports the running version (`env!("CARGO_PKG_VERSION")`).
+- **Installer Signing Ready (`SEC-18`):** Added conditional `#ifdef SIGN_TOOL` Authenticode signing support to `scripts/OxideGit.iss`.
+
 ## `v1.0.0` (2026-12-26) — Stable Release
 
 First stable release of **OxideGit** (native Windows desktop Git & GitHub client built with GPUI 0.3.0 + pure-Rust `oxide-core`).

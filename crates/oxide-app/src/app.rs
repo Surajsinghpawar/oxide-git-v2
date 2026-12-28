@@ -11927,7 +11927,11 @@ impl OxideGitApp {
                 "Copy",
                 PaletteAction::CopySelectedPaths,
             ),
-            ("Help: About OxideGit", "v1.0.0", PaletteAction::OpenAbout),
+            (
+                "Help: About OxideGit",
+                concat!("v", env!("CARGO_PKG_VERSION")),
+                PaletteAction::OpenAbout,
+            ),
             (
                 "Help: What's New in v1.0",
                 "Release highlights",
