@@ -95,6 +95,7 @@ impl OxideGitApp {
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
                                 this.settings_confirm_reset_all = false;
                                 if cat == SettingsCategory::Ai {
+                                    this.refresh_ai_settings_cache();
                                     this.trigger_ai_auto_fetch(true, cx);
                                 }
                                 cx.notify();
@@ -207,6 +208,7 @@ impl OxideGitApp {
                                 this.settings_category = cat;
                                 this.settings_search_input.update(cx, |i, cx| i.clear(cx));
                                 if cat == SettingsCategory::Ai {
+                                    this.refresh_ai_settings_cache();
                                     this.trigger_ai_auto_fetch(true, cx);
                                 }
                                 cx.notify();
@@ -877,10 +879,15 @@ impl OxideGitApp {
                 SettingsCategory::Ai => {
                     use oxide_core::ai::{self, AiProviderKind};
                     let prov = self.config.ai.provider;
-                    let has_key = ai::has_provider_key(prov);
-                    let has_gh = self.active_auth().1.is_some();
+                    // Read from cached fields refreshed on open/switch/save — zero CredReadW or disk I/O per frame.
+                    let has_key = self
+                        .ai_cached_has_key
+                        .filter(|(k, _)| *k == prov)
+                        .map(|(_, v)| v)
+                        .unwrap_or(false);
+                    let has_gh = self.ai_cached_has_gh;
                     let (tos_msg, tos_flagged) = ai::provider_tos_summary(prov);
-                    let org_policy = ai::OrgAiPolicy::load_default();
+                    let org_policy = self.ai_cached_org_policy.as_ref();
 
                     if let Some(pol) = org_policy {
                         let pol_txt = if pol.disable_ai {
@@ -944,8 +951,10 @@ impl OxideGitApp {
                                     this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
                                     this.settings_ai_status_msg = None;
                                     this.ai_available_models.clear();
+                                    this.ai_show_all_models = false;
                                     this.ai_fetch_gen = this.ai_fetch_gen.wrapping_add(1);
                                     this.config.save();
+                                    this.refresh_ai_settings_cache();
                                     this.settings_saved_at = Some(Instant::now());
                                     this.trigger_ai_auto_fetch(false, cx);
                                     cx.notify();
@@ -1150,6 +1159,7 @@ impl OxideGitApp {
                                                 match ai::save_provider_key(prov, &v) {
                                                     Ok(()) => {
                                                         this.settings_ai_key_input.update(cx, |i, cx| i.set_value("", cx));
+                                                        this.refresh_ai_settings_cache();
                                                         let msg = if v.trim().is_empty() {
                                                             "Removed saved API key.".to_string()
                                                         } else {
@@ -1170,6 +1180,7 @@ impl OxideGitApp {
                                             .when(has_key, |d| {
                                                 d.child(secondary_btn("s_ai_clr_key", "Clear", p).h(px(28.0)).on_click(cx.listener(move |this, _, _, cx| {
                                                     let _ = ai::delete_provider_key(prov);
+                                                    this.refresh_ai_settings_cache();
                                                     this.settings_ai_status_msg = Some((true, "Removed saved API key.".to_string()));
                                                     cx.notify();
                                                 })))
@@ -1611,7 +1622,10 @@ impl OxideGitApp {
                                             .child("No model list loaded yet — click Fetch models above to browse all available models."),
                                     )
                                 })
-                                .children(self.ai_available_models.iter().cloned().enumerate().map(|(ix, m)| {
+                                .children({
+                                    let total_models = self.ai_available_models.len();
+                                    let limit = if self.ai_show_all_models { total_models } else { total_models.min(60) };
+                                    self.ai_available_models[..limit].iter().cloned().enumerate().map(|(ix, m)| {
                                     let m_fast = m.clone();
                                     let m_smart = m.clone();
                                     let is_fast = !auto_fast && m == active_fast;
@@ -1651,7 +1665,34 @@ impl OxideGitApp {
                                                 cx.notify();
                                             }))
                                             .child("Smart"))
-                                })),
+                                })})
+                                .when(self.ai_available_models.len() > 60, |d| {
+                                    let total = self.ai_available_models.len();
+                                    let expanded = self.ai_show_all_models;
+                                    d.child(
+                                        div()
+                                            .id("s_ai_mdl_toggle_all")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(R_SM))
+                                            .bg(rgb(p.accent_bg))
+                                            .border_1()
+                                            .border_color(rgb(p.accent))
+                                            .text_size(px(10.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(p.accent))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ai_show_all_models = !this.ai_show_all_models;
+                                                cx.notify();
+                                            }))
+                                            .child(if expanded {
+                                                "Show fewer".to_string()
+                                            } else {
+                                                format!("Show all {total} models")
+                                            }),
+                                    )
+                                }),
                                 ),
                         );
                     }

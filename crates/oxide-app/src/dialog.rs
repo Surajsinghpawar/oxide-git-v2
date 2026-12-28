@@ -730,5 +730,11 @@ mod tests {
             !settings_src.contains("cursor_default()"),
             "Clickable controls in Settings dialog should use cursor_pointer()"
         );
+        assert!(
+            !settings_src.contains("has_provider_key(")
+                && !settings_src.contains("OrgAiPolicy::load_default()")
+                && !settings_src.contains("self.active_auth()"),
+            "Settings render must use cached AI key/auth/policy fields instead of blocking OS/disk calls per frame"
+        );
     }
 }

@@ -1252,7 +1252,12 @@ pub struct OxideGitApp {
     ai_local_probes: Vec<oxide_core::LocalAiProbe>,
     ai_detected_clis: Vec<String>,
     ai_available_models: Vec<String>,
+    ai_show_all_models: bool,
     ai_fetch_gen: u64,
+    ai_cached_has_key: Option<(oxide_core::ai::AiProviderKind, bool)>,
+    ai_cached_has_gh: bool,
+    ai_cached_org_policy: Option<oxide_core::ai::OrgAiPolicy>,
+    ai_cached_policy_loaded: bool,
     conflict_ai_explanation: Option<String>,
     conflict_pending_ai_draft: Option<(usize, String)>,
     last_split_prev_staged: Option<Vec<String>>,
@@ -2227,7 +2232,12 @@ impl OxideGitApp {
             ai_local_probes: Vec::new(),
             ai_detected_clis: Vec::new(),
             ai_available_models: Vec::new(),
+            ai_show_all_models: false,
             ai_fetch_gen: 0,
+            ai_cached_has_key: None,
+            ai_cached_has_gh: false,
+            ai_cached_org_policy: None,
+            ai_cached_policy_loaded: false,
             conflict_ai_explanation: None,
             conflict_pending_ai_draft: None,
             last_split_prev_staged: None,
@@ -7482,11 +7492,25 @@ impl OxideGitApp {
             .update(cx, |i, cx| i.set_value("", cx));
         self.settings_confirm_reset_all = false;
         self.settings_net_test_msg = None;
+        self.ai_show_all_models = false;
+        self.refresh_ai_settings_cache();
         self.modal = Some(Modal::Settings);
         if self.settings_category == SettingsCategory::Ai {
             self.trigger_ai_auto_fetch(true, cx);
         }
         cx.notify();
+    }
+
+    /// Refreshes cached Credential Manager & org-policy state used by Settings -> AI assistant
+    /// so rendering never executes blocking `CredReadW` or disk reads per frame.
+    fn refresh_ai_settings_cache(&mut self) {
+        let prov = self.config.ai.provider;
+        self.ai_cached_has_key = Some((prov, oxide_core::ai::has_provider_key(prov)));
+        self.ai_cached_has_gh = self.active_auth().1.is_some();
+        if !self.ai_cached_policy_loaded {
+            self.ai_cached_org_policy = oxide_core::ai::OrgAiPolicy::load_default();
+            self.ai_cached_policy_loaded = true;
+        }
     }
 
     fn trigger_ai_auto_fetch(&mut self, scan_env: bool, cx: &mut Context<Self>) {
