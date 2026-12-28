@@ -2,6 +2,22 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.4.0` (2026-12-28) — Stable Release
+
+Predictive Conflict Radar (Option B), critical Windows external-diff & infinite-refresh fix, and veteran Git roadmap review.
+
+### Added
+- **Predictive Conflict Radar (Option B — Diff Header Banner + Gutter Highlight):** New pure-Rust `oxide_core::conflict_radar` module scans open PR patches in the background (top 12 open PRs, stale-repo guarded), shows a dismissible amber banner directly below the diff header (`Overlaps PR #N (author) · lines X–Y`, `+N more` pill, **`View PR #N`**, **`Compare`**, **`Dismiss`**), and highlights overlapping diff lines with a `3px` amber left gutter bar.
+- **Veteran CLI Roadmap (`feature_parity_checklist.md`):** Documented the ranked **Later (v1.1+)** backlog and explicit out-of-scope items from the 20+ year Git developer review.
+
+### Fixed
+- **Windows External Diff Crash (`git_ops.rs`):** Replaced broken `-c diff.external=` (which caused Git for Windows to spawn `""` and fail diffs with `error: cannot spawn : No such file or directory`) with `.env_remove("GIT_EXTERNAL_DIFF")` and `args_with_no_ext_diff()` injecting `--no-ext-diff` across `diff`, `diff-tree`, `diff-files`, `diff-index`, `show`, `stash show`, and `log -p` (including patch-id helpers). Strengthened `sec_06_git_cmd_neutralizes_untrusted_fsmonitor_and_ext_diff` to verify diffs succeed while poisoned config stays blocked.
+- **Infinite Refresh Loop on `"conflict"` Filenames (`app.rs`):** Added `is_merge_conflict_error()` matching real Git conflict messages instead of raw `.contains("conflict")` (which false-triggered on filenames like `conflict_radar.rs` after AI Split into Commits → **Stage & prefill**), and removed auto-`refresh_repo()` from read/non-merge error paths (`Snapshot`, `DiffLoaded`, Device Flow, Pickaxe `-S`, `GitHubRepos`, account load, `open_in_editor_at_line`).
+- **Calmer Split-Commit Staging (`modals_impl.rs`, `app.rs`):** Switched `Stage & prefill` and `undo_last_split_commit()` from full `refresh_repo()` to silent `apply_refresh(RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR), true)`.
+
+### CI
+- **Security Audit Permissions (`.github/workflows/ci.yml`):** Added `permissions: checks: write` + `contents: read` to the `audit` job so `rustsec/audit-check@v2` can post check annotations on `main` pushes without `Resource not accessible by integration`.
+
 ## `v1.3.0` (2026-12-28) — Stable Release
 
 Custom `Ctrl+K` commands, inline LFS/submodule status badges, distribution docs, typed `OxideResult` adoption, and **zero Clippy warnings** in `oxide-core` (PRs #47–#49).

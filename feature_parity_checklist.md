@@ -128,3 +128,40 @@
 - [x] **AUDIT-02** (documented in `deny.toml`, review date `2027-06-30`) `Cargo.lock` (`ttf-parser 0.25.1`, `RUSTSEC-2026-0192`, unmaintained) — Pulled in by `gpui 0.3.0`, `fontdb 0.23.0`, `gpui_renderer_wgpu 0.3.0` (used on Windows for font parsing). No fixed upgrade exists; track upstream GPUI migration.
 - [x] **AUDIT-03** (documented in `deny.toml`, review date `2027-06-30`) `Cargo.lock` (`paste 1.0.15`, `RUSTSEC-2024-0436`, unmaintained) — Pulled in by `rav1e 0.8.1` (not in Windows normal runtime graph). No fixed upgrade exists.
 - [x] **BENCH-01** (`bench_v1 --check`: **ALL BUDGETS PASS**, exit 0) — Eliminated redundant `git rev-parse --git-dir` (~92 ms) in `detect_active_op()` via pure-Rust `resolve_git_dir()`, added 4 MiB `object_cache_size_if_unset` in `stream_log_gix_opts`, and replaced `Vec<u8>` heap alloc in `oid_to_hex_string()` with a stack `[u8; 64]` buffer. `Changes 100k`: `320.3 → 223.0 ms`; `History 200k`: first page `859.6 → 39.7 ms`, full stream `2929.6 → 1626.0 ms` (RAM `26.3 MB`). *(Reclassified `CORR-01`: verified by real test + source inspection of `highlight.rs:148-165` that `tokenize_line` does NOT panic on escaped multi-byte UTF-8.)*
+
+---
+
+## Later (v1.1+)
+
+> Veteran CLI-developer evaluation (20+ yrs Git). Strictly **out of v1.0 scope** — ranked by `frequency × pain`, status: **proposed (awaiting approval before implementation)**.
+
+### Top 10 recommended for the next release
+- [ ] **1. Live Git Command Log / Transcript drawer** *(daily · costly · effort: small–medium)* — Capture every `git` invocation (args, cwd, exit code, duration, redacted stderr) with a `Copy as CLI command` button so users can verify, audit, and reproduce exact behavior.
+- [ ] **2. Complete Fixup + Autosquash workflow** *(daily · costly · effort: small)* — Pair existing `git commit --fixup=<sha>` with a 1-click `Autosquash onto base` (`git rebase -i --autosquash --autostash <base>`) and fix `reword` message editing (currently `GIT_EDITOR=true` silently drops edits in `run_interactive_rebase`).
+- [ ] **3. Real `git rebase --onto` + `--update-refs` (stacked branches)** *(weekly · costly · effort: medium)* — Add a 3-field `rebase --onto <newbase> <upstream> <branch>` dialog (currently `git_ops::rebase_onto` only runs `git rebase <target>`) and an `--update-refs` toggle for stacked branch chains.
+- [ ] **4. Conflict `zdiff3` + `rerere` integration** *(daily/weekly · costly · effort: small)* — One-click toggles for `merge.conflictStyle = zdiff3` and `rerere.enabled = true`, plus a clear badge showing `"Auto-resolved by rerere"` during rebase/merge and `rerere forget` per file.
+- [ ] **5. `git range-diff` for rebased PRs & backports** *(weekly · costly · effort: medium)* — Visual comparison of two commit ranges (`git range-diff base..v1 base..v2`) or before/after rebase via reflog, showing dropped, altered, and unchanged commits.
+- [ ] **6. Blame power options (`-w`, `-M`, `-C`, ignore-revs toggle)** *(daily · annoying · effort: small)* — Toolbar toggles in the Blame modal for ignore whitespace (`-w`), detect moved lines (`-M`), detect copied lines (`-C`), and on/off toggle for `.git-blame-ignore-revs` (auto-detection already exists).
+- [ ] **7. Editable Git Config (local/global/system with origin)** *(weekly · annoying · effort: small–medium)* — Upgrade `Modal::GitConfig` from read-only local listing + aliases to scoped editing (`--local` / `--global` / `--show-origin`) with common presets (`pull.rebase`, `rebase.autoStash`, `fetch.prune`, `push.autoSetupRemote`, `core.autocrlf`).
+- [ ] **8. Hooks inspector & per-repo status** *(weekly · costly · effort: small–medium)* — List active hooks (respecting `core.hooksPath` for Husky/lefthook/pre-commit), preview/open in editor, flag executable-bit issues, and clearly show when `--no-verify` was used (plus optional confirmation banner before bypassing).
+- [ ] **9. Signed tags (`git tag -s` / `-v`) & GPG parity** *(monthly/weekly · costly · effort: small)* — Add a `Sign tag` checkbox (`tag -s`) in `Modal::Tags`, `git tag -v` verification badge, and a GPG vs SSH selector in `Modal::SshSigning` so release workflows match CLI guarantees.
+- [ ] **10. Custom Git binary path & repo-level diagnostics** *(monthly · costly/dangerous · effort: small)* — Setting to override `git` executable path (portable Git / scoop / versioned Git) with version check, capability warnings (`--pathspec-from-file`, `zdiff3`, `--update-refs`), and `which git` display in System/Settings.
+
+### Additional Later (v1.1+) backlog
+- [ ] **Multiple remotes manager** *(monthly · annoying · effort: small)* — Add, rename, edit fetch/push URLs, `fetch <remote>` individually, set upstream tracking, and 1-click fork `upstream → origin` sync (note: `fetch --all --prune --tags` already exists).
+- [ ] **Sparse-checkout manager (monorepos)** *(weekly for monorepo users · costly · effort: medium)* — UI for `git sparse-checkout list/add/set/disable` in cone mode (currently only used internally in temp cherry-pick worktrees).
+- [ ] **Partial clone filter choices & promisor awareness** *(monthly · annoying · effort: small)* — Expose `--filter=blob:none` vs `--filter=tree:0` + `--single-branch` in Clone dialog and warn before commands that trigger mass lazy blob fetches.
+- [ ] **Submodules depth (`sync`, `update --remote`, pin diff)** *(monthly · costly · effort: medium)* — Add `submodule sync`, `update --init --recursive --remote`, dirty-submodule indicator, and clickable SHA-pin diff from parent repo.
+- [ ] **Repository maintenance & repack (`git maintenance`)** *(monthly · annoying · effort: small)* — Schedule/run `git maintenance run --task=commit-graph/loose-objects/incremental-repack` and `git fsck --no-progress` beyond current `gc` / `prune`.
+- [ ] **Multi-commit patch series (`format-patch` / `git am`)** *(rarely/monthly · annoying · effort: medium)* — Export a commit range as numbered `.patch` files (`format-patch base..HEAD`) and apply mbox series via `git am --3way` with continue/abort (single-commit export and `git apply` already exist).
+- [ ] **Lost-work recovery upgrade (`fsck --unreachable` + reflog search)** *(rarely · dangerous · effort: medium)* — Optional dangling-commit scan (`git fsck --lost-found` / `--unreachable --no-reflogs`) inside Time Machine for recovering orphaned commits after aggressive resets or deleted branches whose reflogs expired.
+- [ ] **Run interactive rebase through `git_cmd()` + safe `exec` / `reword`** *(weekly · costly · effort: small)* — Route `run_interactive_rebase` through `git_cmd()` (consistent `LC_ALL=C`, `core.fsmonitor=false`, `CREATE_NO_WINDOW`) and support supplying the new commit message directly for `reword`/`squash`.
+
+### Explicitly out of scope (avoid in GUI)
+- `git send-email` / SMTP mailing-list negotiation (use CLI/b4/patchwork).
+- `git filter-repo` / history purging of secrets or large binaries (high blast radius, specialized CLI tool).
+- `git subtree` (fragile split/rejoin history edge cases; prefer submodules or monorepo tooling).
+- `git-svn` / `p4` / foreign-VCS bridges.
+- Arbitrary `git reflog expire --expire=now --all && git gc --prune=now` as a 1-click button (destroys safety net).
+- Full interactive `git add -p` `s`/`e` manual hunk-header editing inside a GUI modal (single-line & hunk stage already cover 95% safely).
+- Embedded shell/PTY pretending to replace PowerShell/bash.
