@@ -7947,7 +7947,10 @@ impl OxideGitApp {
                                                     this.save_current_draft(cx);
                                                     this.modal = None;
                                                     this.active_tab = ActiveTab::Changes;
-                                                    this.refresh_repo();
+                                                    this.apply_refresh(
+                                                        RefreshScope::CHANGES.union(RefreshScope::STATUS_BAR),
+                                                        true,
+                                                    );
                                                     this.set_toast(format!("Staged {} file(s) and prefilled commit message (Undo available in AI menu)", f_stage.len()), false);
                                                 }
                                                 cx.notify();
