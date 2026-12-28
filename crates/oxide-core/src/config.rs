@@ -14,6 +14,39 @@ pub enum ThemeMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AccentColor {
+    #[default]
+    Blue,
+    Violet,
+    Emerald,
+    Teal,
+    Amber,
+    Rose,
+}
+
+impl AccentColor {
+    pub const ALL: &'static [AccentColor] = &[
+        Self::Blue,
+        Self::Violet,
+        Self::Emerald,
+        Self::Teal,
+        Self::Amber,
+        Self::Rose,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Blue => "Blue",
+            Self::Violet => "Violet",
+            Self::Emerald => "Emerald",
+            Self::Teal => "Teal",
+            Self::Amber => "Amber",
+            Self::Rose => "Rose",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum UiMode {
     Simple,
     #[default]
@@ -158,6 +191,7 @@ pub struct AppConfig {
     pub last_repo: Option<String>,
     pub dark_mode: bool,
     pub theme_mode: ThemeMode,
+    pub accent_color: AccentColor,
     pub repo_aliases: HashMap<String, String>,
     pub repo_accounts: HashMap<String, String>,
     pub accounts: Vec<GitAccount>,
@@ -219,6 +253,7 @@ impl Default for AppConfig {
             last_repo: None,
             dark_mode: true,
             theme_mode: ThemeMode::Dark,
+            accent_color: AccentColor::Blue,
             repo_aliases: HashMap::new(),
             repo_accounts: HashMap::new(),
             accounts: Vec::new(),

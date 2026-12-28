@@ -260,6 +260,76 @@ impl OxideGitApp {
                         p,
                     ));
 
+                    let cur_accent = self.config.accent_color;
+                    let is_dark = p.dark;
+                    let acc_ctrl = div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(6.0))
+                        .children(AccentColor::ALL.iter().enumerate().map(|(ix, &ac)| {
+                            let active = cur_accent == ac;
+                            let swatch = Palette::accent_swatch(ac, is_dark);
+                            div()
+                                .id(("s_acc", ix))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .px(px(8.0))
+                                .h(px(26.0))
+                                .rounded(px(R_SM))
+                                .border_1()
+                                .border_color(rgb(if active { swatch } else { p.border }))
+                                .bg(rgb(if active { p.accent_bg } else { p.bg_elevated }))
+                                .hover(|s| s.bg(rgb(p.bg_hover)))
+                                .cursor_pointer()
+                                .text_size(px(FONT_XS))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if active { p.text_pri } else { p.text_sec }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_accent_color(ac, cx);
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(10.0))
+                                        .h(px(10.0))
+                                        .rounded(px(99.0))
+                                        .bg(rgb(swatch)),
+                                )
+                                .child(ac.label())
+                        }))
+                        .into_any_element();
+                    let acc_reset = (cur_accent != AccentColor::Blue).then(|| {
+                        let ent = cx.entity().clone();
+                        reset_link(
+                            "r_acc",
+                            p,
+                            Box::new(move |_, cx| {
+                                ent.update(cx, |this, cx| {
+                                    this.set_accent_color(AccentColor::Blue, cx);
+                                    this.settings_saved_at = Some(Instant::now());
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                    });
+                    content = content.child(settings_row(
+                        "Accent color",
+                        "Highlight buttons, tabs, focus rings, and progress bars without altering diff colors.",
+                        false,
+                        None,
+                        acc_ctrl,
+                        acc_reset,
+                        p,
+                    ));
+
                     let compact = self.config.compact_density;
                     let den_ctrl = segmented_group(p)
                         .child(segmented_opt("s_den_0", "Comfortable", !compact, p).on_click(cx.listener(|this, _, _, cx| {
@@ -1705,8 +1775,8 @@ impl OxideGitApp {
                         None,
                         settings_toggle("s_hc", self.config.high_contrast, p).on_click(cx.listener(|this, _, _, cx| {
                             this.config.high_contrast = !this.config.high_contrast;
-                            this.palette = Palette::from_config(this.config.resolve_dark_mode(), this.config.high_contrast);
                             this.config.save();
+                            this.apply_palette(cx);
                             this.settings_saved_at = Some(Instant::now());
                             cx.notify();
                         })).into_any_element(),

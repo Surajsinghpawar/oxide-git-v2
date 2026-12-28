@@ -14,7 +14,7 @@ pub mod watcher;
 
 pub use accounts::{DetectedIdentity, GitAccount};
 pub use ai::{AiConfig, AiProviderKind, AiReply, LocalAiProbe};
-pub use config::{AppConfig, CoAuthor, UiMode, Workspace};
+pub use config::{AccentColor, AppConfig, CoAuthor, UiMode, Workspace};
 pub use error::{OxideError, OxideResult};
 pub use github::GitHubRemote;
 pub use graph::{GraphEdge, GraphRow, compute_graph};
