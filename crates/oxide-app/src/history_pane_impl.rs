@@ -1817,6 +1817,7 @@ impl OxideGitApp {
                             .flex()
                             .items_center()
                             .gap(px(SPACE_2))
+                            .flex_1()
                             .min_w_0()
                             .overflow_hidden()
                             .child(icon("icons/file-diff.svg", 13.0, p.text_muted))
@@ -1829,12 +1830,16 @@ impl OxideGitApp {
                                     .whitespace_nowrap()
                                     .child(
                                         div()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_size(px(FONT_XS))
                                             .text_color(rgb(p.text_muted))
                                             .child(dir_str),
                                     )
                                     .child(
                                         div()
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
                                             .text_size(px(FONT_SM))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(p.text_pri))
@@ -1844,6 +1849,8 @@ impl OxideGitApp {
                             .when_some(self.selected_commit_diff.as_ref(), |d, diff| {
                                 d.child(
                                     div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_size(px(FONT_XS))
                                         .font_family("Cascadia Mono")
                                         .text_color(rgb(p.add_fg))
@@ -1851,6 +1858,8 @@ impl OxideGitApp {
                                 )
                                 .child(
                                     div()
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .text_size(px(FONT_XS))
                                         .font_family("Cascadia Mono")
                                         .text_color(rgb(p.del_fg))

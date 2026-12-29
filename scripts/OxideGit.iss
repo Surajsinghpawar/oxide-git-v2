@@ -2,7 +2,7 @@
 ; Build with: iscc scripts\OxideGit.iss
 
 #define MyAppName "OxideGit"
-#define MyAppVersion "1.4.0"
+#define MyAppVersion "1.4.1"
 #define MyAppExeName "OxideGit.v1.exe"
 
 [Setup]

@@ -1923,86 +1923,10 @@ pub fn list_user_notifications(
     parse_notifications_json(&body)
 }
 
-/// Parses a GitHub PR file `patch` string into `oxide_core::models::FileDiff` so the
-/// exact same virtualized syntax-highlighted diff renderer can display PR file diffs.
+/// Parses a GitHub PR file `patch` string into `oxide_core::models::FileDiff` using the exact
+/// same parser as Changes, History, and Stashes so every diff viewer behaves identically.
 pub fn parse_pr_patch_to_diff(filename: &str, patch: &str) -> crate::models::FileDiff {
-    use crate::models::{DiffLine, DiffLineKind, FileDiff};
-    let mut lines = Vec::new();
-    let mut old_ln = 0u32;
-    let mut new_ln = 0u32;
-    let mut adds = 0usize;
-    let mut dels = 0usize;
-
-    for raw in patch.lines() {
-        if raw.starts_with("@@ ") {
-            if let Some(rest) = raw.strip_prefix("@@ -")
-                && let Some((op, after)) = rest.split_once(" +")
-            {
-                old_ln = op
-                    .split(',')
-                    .next()
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(1);
-                new_ln = after
-                    .split_whitespace()
-                    .next()
-                    .and_then(|np| np.split(',').next())
-                    .and_then(|s| s.parse().ok())
-                    .unwrap_or(1);
-            }
-            lines.push(DiffLine {
-                kind: DiffLineKind::Hunk,
-                old_line: old_ln,
-                new_line: new_ln,
-                text: raw.to_string(),
-            });
-        } else if let Some(txt) = raw.strip_prefix('+') {
-            adds += 1;
-            lines.push(DiffLine {
-                kind: DiffLineKind::Add,
-                old_line: 0,
-                new_line: new_ln,
-                text: txt.to_string(),
-            });
-            new_ln += 1;
-        } else if let Some(txt) = raw.strip_prefix('-') {
-            dels += 1;
-            lines.push(DiffLine {
-                kind: DiffLineKind::Delete,
-                old_line: old_ln,
-                new_line: 0,
-                text: txt.to_string(),
-            });
-            old_ln += 1;
-        } else if let Some(txt) = raw.strip_prefix('\\') {
-            lines.push(DiffLine {
-                kind: DiffLineKind::Note,
-                old_line: 0,
-                new_line: 0,
-                text: txt.trim().to_string(),
-            });
-        } else {
-            let txt = raw.strip_prefix(' ').unwrap_or(raw);
-            lines.push(DiffLine {
-                kind: DiffLineKind::Context,
-                old_line: old_ln,
-                new_line: new_ln,
-                text: txt.to_string(),
-            });
-            old_ln += 1;
-            new_ln += 1;
-        }
-    }
-
-    FileDiff {
-        path: filename.to_string(),
-        lines,
-        additions: adds,
-        deletions: dels,
-        is_binary: false,
-        backend: "github-patch",
-        elapsed_ms: 0.0,
-    }
+    crate::git_ops::parse_unified_diff(filename, patch, "github-patch", 0.0)
 }
 
 pub fn parse_latest_release_tag(json: &str) -> Option<(String, String)> {

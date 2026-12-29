@@ -883,6 +883,11 @@ impl OxideGitApp {
                                             let show_ws = self.show_whitespace;
                                             let lang = self.pr_diff_lang;
                                             let fname_hdr = fname.clone();
+                                            let (pr_dir_str, pr_name_str) = match fname_hdr.rsplit_once('/') {
+                                                Some((d, n)) => (format!("{d}/"), n.to_string()),
+                                                None => (String::new(), fname_hdr.clone()),
+                                            };
+                                            let pr_stats = pr_files.get(fix).map(|f| (f.additions, f.deletions));
                                             let rows_snap = self.pr_diff_rows.clone();
                                             if rows_snap.is_empty() {
                                                 render_diff_empty_state("icons/file-diff.svg", "No inline patch available", &fname, p.text_muted, &p)
@@ -890,8 +895,20 @@ impl OxideGitApp {
                                                 div().flex_1().min_w_0().min_h_0().flex().flex_col()
                                                     .child(
                                                         div().h(px(32.0)).px(px(12.0)).bg(rgb(p.bg_panel)).border_b_1().border_color(rgb(p.border_subtle))
-                                                            .flex().items_center().justify_between().gap(px(8.0))
-                                                            .child(div().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.text_pri)).truncate().child(fname_hdr))
+                                                            .flex().items_center().justify_between().gap(px(8.0)).overflow_hidden()
+                                                            .child(
+                                                                div().flex().items_center().gap(px(SPACE_2)).flex_1().min_w_0().overflow_hidden()
+                                                                    .child(icon("icons/file-diff.svg", 13.0, p.text_muted))
+                                                                    .child(
+                                                                        div().flex().items_center().min_w_0().overflow_hidden().whitespace_nowrap()
+                                                                            .child(div().min_w_0().truncate().text_size(px(FONT_XS)).text_color(rgb(p.text_muted)).child(pr_dir_str))
+                                                                            .child(div().flex_shrink_0().whitespace_nowrap().text_size(px(FONT_SM)).font_weight(FontWeight::MEDIUM).text_color(rgb(p.text_pri)).child(pr_name_str)),
+                                                                    )
+                                                                    .when_some(pr_stats, |d, (adds, dels)| {
+                                                                        d.child(div().flex_shrink_0().whitespace_nowrap().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.add_fg)).child(format!("+{adds}")))
+                                                                            .child(div().flex_shrink_0().whitespace_nowrap().font_family("Cascadia Mono").text_size(px(FONT_XS)).text_color(rgb(p.del_fg)).child(format!("-{dels}")))
+                                                                    }),
+                                                            )
                                                             .child(
                                                                 div().flex().items_center().gap(px(8.0)).flex_shrink_0()
                                                                     .child(div().text_size(px(10.0)).text_color(rgb(p.text_muted)).child(match file_cmts.len() {
@@ -1197,6 +1214,21 @@ impl OxideGitApp {
                                                             .min_h_0()
                                                             .min_w_0()
                                                             .flex()
+                                                            .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                                                                if this.diff_word_wrap {
+                                                                    return;
+                                                                }
+                                                                let delta = ev.delta.pixel_delta(px(20.0));
+                                                                let dx: f32 = if ev.modifiers.shift && f32::from(delta.x).abs() < 0.5 {
+                                                                    -f32::from(delta.y)
+                                                                } else {
+                                                                    -f32::from(delta.x)
+                                                                };
+                                                                if dx.abs() > 0.5 {
+                                                                    this.diff_hscroll = (this.diff_hscroll + dx).clamp(0.0, 2400.0);
+                                                                    cx.notify();
+                                                                }
+                                                            }))
                                                             .child(body_el)
                                                             .child(scroll_markers)
                                                     })

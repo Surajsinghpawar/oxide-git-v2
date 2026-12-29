@@ -2,7 +2,7 @@
 
 A fast, native **Windows Git & GitHub desktop client** built with **Rust**, **GPUI 0.3.0**, and a UI-free core crate (**`oxide-core`**).
 
-> **Stable release:** Download **`v1.4.0`** from [Releases (`v1.4.0`)](https://github.com/Surajsinghpawar/oxide-git-v2/releases/latest) — report any bugs via [Issues](https://github.com/Surajsinghpawar/oxide-git-v2/issues).
+> **Stable release:** Download **`v1.4.1`** from [Releases (`v1.4.1`)](https://github.com/Surajsinghpawar/oxide-git-v2/releases/latest) — report any bugs via [Issues](https://github.com/Surajsinghpawar/oxide-git-v2/issues).
 
 ## Screenshots
 
@@ -53,8 +53,8 @@ oxide-git-v2/
 
 ## Quick Start (Portable Windows x64)
 
-1. Download **`OxideGit-v1.4.0-win64.zip`** from [Releases](https://github.com/Surajsinghpawar/oxide-git-v2/releases/latest).
-2. *(Optional)* Verify SHA-256 against `OxideGit-v1.4.0-win64.zip.sha256`.
+1. Download **`OxideGit-v1.4.1-win64.zip`** from [Releases](https://github.com/Surajsinghpawar/oxide-git-v2/releases/latest).
+2. *(Optional)* Verify SHA-256 against `OxideGit-v1.4.1-win64.zip.sha256`.
 3. Extract anywhere and launch `OxideGit.v1.exe` (or run `oxide.cmd .` from a repository folder).
 
 ## Key Shortcuts
@@ -91,7 +91,7 @@ cargo build --release -p oxide-app
 
 # Package portable Windows zip + SHA-256 (after staging OxideGit.v1.exe)
 Copy-Item target\release\oxide-app.exe .\OxideGit.v1.exe -Force
-.\scripts\package_portable.ps1 -Version v1.4.0
+.\scripts\package_portable.ps1 -Version v1.4.1
 ```
 
 ## Documentation

@@ -811,3 +811,121 @@ fn cherry_pick_renames_binary_and_empty_commits() {
     println!("cherry_pick_renames_binary_and_empty_commits: {elapsed_ms:.1} ms");
     let _ = std::fs::remove_dir_all(&repo);
 }
+
+#[test]
+fn working_diff_matches_git_on_crlf_autocrlf_and_partial_stage() {
+    let repo = temp_dir("diff_crlf_mm");
+    git(&repo, &["init", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Test"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "core.autocrlf", "true"]);
+
+    // Commit a 100-line file (stored with LF in Git's object DB).
+    let mut base = String::new();
+    for i in 1..=100 {
+        base.push_str(&format!("line {i}\n"));
+    }
+    std::fs::write(repo.join("Camera.kt"), &base).unwrap();
+    git(&repo, &["add", "Camera.kt"]);
+    git(&repo, &["commit", "-m", "init"]);
+
+    // Case 1: Add 2 lines at the end with CRLF endings on disk.
+    let mut wt_crlf = base.replace('\n', "\r\n");
+    wt_crlf.push_str("added one\r\nadded two\r\n");
+    std::fs::write(repo.join("Camera.kt"), &wt_crlf).unwrap();
+
+    let unstaged_entry = oxide_core::models::FileEntry {
+        path: "Camera.kt".to_string(),
+        status: oxide_core::models::FileStatusKind::Modified,
+        staged: false,
+    };
+    let diff = git_ops::fetch_working_diff(&repo, &unstaged_entry).expect("working diff");
+    assert_eq!(
+        (diff.additions, diff.deletions),
+        (2, 0),
+        "CRLF working tree vs LF blob must report +2 -0, not whole-file rewrite (got +{} -{})",
+        diff.additions,
+        diff.deletions
+    );
+
+    // Case 2: Partially staged (MM) file — stage change A, then add unstaged change B.
+    let mut staged_ver = base.clone();
+    staged_ver.push_str("staged line A\n");
+    std::fs::write(repo.join("Camera.kt"), &staged_ver).unwrap();
+    git(&repo, &["add", "Camera.kt"]);
+
+    let mut both_ver = staged_ver.clone();
+    both_ver.push_str("unstaged line B\n");
+    std::fs::write(repo.join("Camera.kt"), &both_ver).unwrap();
+
+    let mm_diff = git_ops::fetch_working_diff(&repo, &unstaged_entry).expect("mm unstaged diff");
+    assert_eq!(
+        (mm_diff.additions, mm_diff.deletions),
+        (1, 0),
+        "unstaged diff on MM file must compare against INDEX (only line B), got +{} -{}",
+        mm_diff.additions,
+        mm_diff.deletions
+    );
+    let has_a = mm_diff
+        .lines
+        .iter()
+        .any(|l| l.text.contains("staged line A") && l.kind == DiffLineKind::Add);
+    let has_b = mm_diff
+        .lines
+        .iter()
+        .any(|l| l.text.contains("unstaged line B") && l.kind == DiffLineKind::Add);
+    assert!(
+        !has_a && has_b,
+        "expected only unstaged line B added, got lines={:?}",
+        mm_diff.lines
+    );
+
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn parse_unified_diff_and_pr_patch_handle_renames_modes_and_binary() {
+    let raw = "\
+diff --git a/old.kt b/new.kt
+similarity index 95%
+rename from old.kt
+rename to new.kt
+old mode 100644
+new mode 100755
+index 1111111..2222222 100755
+--- a/old.kt
++++ b/new.kt
+@@ -1,2 +1,2 @@
+-let a = 1
++let a = 2
+\\ No newline at end of file
+";
+    let d = git_ops::parse_unified_diff("new.kt", raw, "git-cli", 0.0);
+    assert_eq!((d.additions, d.deletions), (1, 1));
+    assert!(
+        d.lines.iter().all(|l| l.kind != DiffLineKind::Context),
+        "metadata lines must not leak as Context lines: {:?}",
+        d.lines
+    );
+    assert!(
+        d.lines
+            .iter()
+            .any(|l| l.kind == DiffLineKind::Note && l.text == "No newline at end of file")
+    );
+
+    let bin_raw = "\
+diff --git a/img.png b/img.png
+index 1111111..2222222 100644
+Binary files a/img.png and b/img.png differ
+";
+    let bd = git_ops::parse_unified_diff("img.png", bin_raw, "git-cli", 0.0);
+    assert!(bd.is_binary);
+    assert!(bd.lines.iter().all(|l| l.kind != DiffLineKind::Context));
+
+    let pr_patch = "@@ -1,2 +1,2 @@\n-old\n+new\n\\ No newline at end of file\n";
+    let pd = oxide_core::github::parse_pr_patch_to_diff("x.rs", pr_patch);
+    let ud = git_ops::parse_unified_diff("x.rs", pr_patch, "github-patch", 0.0);
+    assert_eq!(pd.additions, ud.additions);
+    assert_eq!(pd.deletions, ud.deletions);
+    assert_eq!(pd.lines.len(), ud.lines.len());
+}
