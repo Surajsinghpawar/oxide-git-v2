@@ -1,6 +1,6 @@
 # WinGet manifest template for OxideGit (portable Windows x64)
 PackageIdentifier: SurajSinghPawar.OxideGit
-PackageVersion: 1.4.0
+PackageVersion: 1.4.1
 PackageLocale: en-US
 Publisher: Suraj Singh Pawar
 PublisherUrl: https://github.com/Surajsinghpawar
@@ -21,7 +21,7 @@ Installers:
     NestedInstallerFiles:
       - RelativeFilePath: OxideGit.v1.exe
         PortableCommandAlias: oxidegit
-    InstallerUrl: https://github.com/Surajsinghpawar/oxide-git-v2/releases/download/v1.4.0/OxideGit-v1.4.0-win64.zip
-    InstallerSha256: 193FC73404E586242E1CFFE3A55A068C151C73924CCDE8EF705BBDD9BC62ABDA
+    InstallerUrl: https://github.com/Surajsinghpawar/oxide-git-v2/releases/download/v1.4.1/OxideGit-v1.4.1-win64.zip
+    InstallerSha256: F90D4BFEFD691ECF580F021F6716FC961F597A0AC25ECD0C1D9FEE06304CB83B
 ManifestType: singleton
 ManifestVersion: 1.6.0
