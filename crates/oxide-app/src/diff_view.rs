@@ -1036,12 +1036,25 @@ pub fn render_wrapped_diff_row(
         }
     };
     match row {
-        DiffDisplayRow::Unified { line, .. } => {
-            let (bg, fg, pfx_col) = match line.kind {
-                DiffLineKind::Add => (p.add_bg, p.text_pri, p.add_fg),
-                DiffLineKind::Delete => (p.del_bg, p.text_pri, p.del_fg),
-                DiffLineKind::Note => (p.bg_canvas, p.text_muted, p.text_muted),
-                _ => (p.bg_canvas, p.text_sec, p.text_muted),
+        DiffDisplayRow::Unified { line, word_range } => {
+            let style = ACTIVE_DIFF_HIGHLIGHT_STYLE.with(|c| c.get());
+            let is_chg = matches!(line.kind, DiffLineKind::Add | DiffLineKind::Delete);
+            let is_note = line.kind == DiffLineKind::Note;
+            let (full_bg, word_bg, fg, pfx_col) = match line.kind {
+                DiffLineKind::Add => (p.add_bg, p.add_word_bg, p.text_pri, p.add_fg),
+                DiffLineKind::Delete => (p.del_bg, p.del_word_bg, p.text_pri, p.del_fg),
+                DiffLineKind::Note => (p.bg_canvas, p.bg_canvas, p.text_muted, p.text_muted),
+                _ => (p.bg_canvas, p.bg_canvas, p.text_sec, p.text_muted),
+            };
+            let line_fs = if is_note { 10.0 } else { font_size };
+            let row_bg = if !is_chg {
+                rgba((full_bg << 8) | 0xff)
+            } else {
+                match style {
+                    DiffHighlightStyle::WordOnly => rgba((p.bg_canvas << 8) | 0xff),
+                    DiffHighlightStyle::SubtleLine => rgba((full_bg << 8) | 0x60),
+                    DiffHighlightStyle::FullLine => rgba((full_bg << 8) | 0xff),
+                }
             };
             let _ = lang;
             let _ = on_toggle_hunk;
@@ -1056,17 +1069,86 @@ pub fn render_wrapped_diff_row(
             } else {
                 (text_vis.as_str(), 0)
             };
+            let text_el = if is_chg && style == DiffHighlightStyle::WordOnly {
+                if let Some((ws, we)) =
+                    word_range.filter(|_| !show_ws && !is_note && truncated == 0)
+                {
+                    let ws = ws.min(visible.len());
+                    let we = we.min(visible.len()).max(ws);
+                    let mut s_idx = ws;
+                    while s_idx > 0 && !visible.is_char_boundary(s_idx) {
+                        s_idx -= 1;
+                    }
+                    let mut e_idx = we;
+                    while e_idx < visible.len() && !visible.is_char_boundary(e_idx) {
+                        e_idx += 1;
+                    }
+                    let hl = if s_idx < e_idx {
+                        vec![(
+                            s_idx..e_idx,
+                            HighlightStyle {
+                                background_color: Some(rgb(word_bg).into()),
+                                ..Default::default()
+                            },
+                        )]
+                    } else {
+                        Vec::new()
+                    };
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(fg))
+                        .child(StyledText::new(visible.to_string()).with_highlights(hl))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(rgb(fg))
+                        .bg(rgb(word_bg))
+                        .rounded(px(2.0))
+                        .child(if truncated > 0 {
+                            format!("{visible} … ({truncated} more bytes)")
+                        } else {
+                            visible.to_string()
+                        })
+                        .into_any_element()
+                }
+            } else {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(rgb(fg))
+                    .child(if truncated > 0 {
+                        format!("{visible} … ({truncated} more bytes)")
+                    } else {
+                        visible.to_string()
+                    })
+                    .into_any_element()
+            };
             div()
                 .id((id_prefix, ix))
                 .w_full()
-                .px(px(SPACE_2))
+                .pr(px(SPACE_2))
                 .py(px(2.0))
-                .bg(rgb(bg))
+                .bg(row_bg)
                 .font_family("Cascadia Mono")
                 .flex()
                 .items_start()
                 .gap(px(8.0))
-                .text_size(px(font_size))
+                .text_size(px(line_fs))
+                .child(
+                    div()
+                        .w(px(3.0))
+                        .h_full()
+                        .min_h(px(diff_row_height(font_size)))
+                        .flex_shrink_0()
+                        .bg(if is_chg {
+                            rgba((pfx_col << 8) | 0xff)
+                        } else {
+                            rgba(TRANSPARENT)
+                        }),
+                )
                 .child(
                     div()
                         .w(px(38.0))
@@ -1075,7 +1157,7 @@ pub fn render_wrapped_diff_row(
                         .justify_end()
                         .text_size(px(FONT_XS))
                         .text_color(rgb(p.text_muted))
-                        .child(if line.old_line > 0 {
+                        .child(if !is_note && line.old_line > 0 {
                             format!("{}", line.old_line)
                         } else {
                             String::new()
@@ -1089,7 +1171,7 @@ pub fn render_wrapped_diff_row(
                         .justify_end()
                         .text_size(px(FONT_XS))
                         .text_color(rgb(p.text_muted))
-                        .child(if line.new_line > 0 {
+                        .child(if !is_note && line.new_line > 0 {
                             format!("{}", line.new_line)
                         } else {
                             String::new()
@@ -1102,17 +1184,7 @@ pub fn render_wrapped_diff_row(
                         .text_color(rgb(pfx_col))
                         .child(line.kind.prefix()),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_color(rgb(fg))
-                        .child(if truncated > 0 {
-                            format!("{visible} … ({truncated} more bytes)")
-                        } else {
-                            visible.to_string()
-                        }),
-                )
+                .child(text_el)
                 .into_any_element()
         }
         DiffDisplayRow::Split { left, right } => {

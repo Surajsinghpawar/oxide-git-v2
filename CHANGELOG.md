@@ -2,6 +2,16 @@
 
 All notable changes to OxideGit are documented here.
 
+## `v1.4.1` (2026-12-29) — Stable Patch Release
+
+Diff engine & viewer consistency across **Changes**, **History**, **Stashes**, and **PRs**.
+
+### Fixed
+- **CRLF vs LF Whole-File Diff Bug (`git_ops.rs`):** `fetch_working_diff` now falls back to `git diff` whenever index and working-tree line endings differ (`has_crlf(old) != has_crlf(new)`), honoring `core.autocrlf`, `core.eol`, and `.gitattributes` instead of showing every unchanged line as deleted/re-added.
+- **Partially Staged (`MM`) Diff Parity (`git_ops.rs`):** `fetch_working_diff` now compares the working tree against the **index blob** (`r.index_or_empty()`) instead of `HEAD`, matching `git diff` without mixing staged edits into unstaged diffs.
+- **Unified Git Diff Flags & Parser (`git_ops.rs`, `github.rs`):** Aligned `-M` and `--no-textconv` across Changes, History, and Stashes; matched untracked stash (`^3`) fallback to binary detection and a `50,000`-line cap; classified `rename`/`copy`/`similarity`/`mode` lines as `Header` and `Binary files`/`GIT binary patch` as `Note`; delegated `parse_pr_patch_to_diff` directly to `parse_unified_diff`.
+- **Diff Viewer Parity & Header Overlaps (`diff_view.rs`, `changes_view_impl.rs`, `history_pane_impl.rs`, `branches_stashes_impl.rs`, `prs_view_impl.rs`):** Wrapped Unified rows now respect `WordOnly` / `SubtleLine` / `FullLine`, word-diff highlights, left accent bars, and `Note` formatting; fixed `+N -M` overlapping **`Explain`** in Changes; standardized truncating `dir_str` + non-shrinking `name` / `+N -M` across all 4 viewers; added missing `rebuild_pr_diff_rows()` in Stashes Unified/Split toggle; added PR diff header `+N -M` stats and horizontal scroll parity.
+
 ## `v1.4.0` (2026-12-28) — Stable Release
 
 Predictive Conflict Radar (Option B), critical Windows external-diff & infinite-refresh fix, and veteran Git roadmap review.

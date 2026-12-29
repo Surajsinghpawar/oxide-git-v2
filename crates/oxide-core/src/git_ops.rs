@@ -705,6 +705,13 @@ pub fn parse_unified_diff(
     for l in raw.lines() {
         if l.starts_with("Binary files ") || l == "GIT binary patch" {
             is_binary = true;
+            lines.push(DiffLine {
+                kind: DiffLineKind::Note,
+                old_line: 0,
+                new_line: 0,
+                text: l.trim().to_string(),
+            });
+            continue;
         }
         if let Some(rest) = l.strip_prefix("@@ ") {
             if let Some((hdr, _)) = rest.split_once(" @@") {
@@ -736,6 +743,14 @@ pub fn parse_unified_diff(
             || l.starts_with("+++ ")
             || l.starts_with("new file mode")
             || l.starts_with("deleted file mode")
+            || l.starts_with("old mode ")
+            || l.starts_with("new mode ")
+            || l.starts_with("similarity index ")
+            || l.starts_with("dissimilarity index ")
+            || l.starts_with("rename from ")
+            || l.starts_with("rename to ")
+            || l.starts_with("copy from ")
+            || l.starts_with("copy to ")
         {
             lines.push(DiffLine {
                 kind: DiffLineKind::Header,
@@ -766,7 +781,7 @@ pub fn parse_unified_diff(
                 kind: DiffLineKind::Note,
                 old_line: 0,
                 new_line: 0,
-                text: t.to_string(),
+                text: t.trim().to_string(),
             });
         } else {
             let t = l.strip_prefix(' ').unwrap_or(l);
@@ -903,17 +918,29 @@ fn diff_blobs_gix(
     })
 }
 
+#[inline]
+fn has_crlf(bytes: &[u8]) -> bool {
+    bytes.windows(2).any(|w| w == b"\r\n")
+}
+
 pub fn fetch_working_diff(repo: &Path, entry: &FileEntry) -> Result<FileDiff, String> {
     let t0 = Instant::now();
-    // Fast path: unstaged modification uses pure-Rust gix Histogram diff (2.9× faster than git CLI!)
+    // Fast path: unstaged modification uses pure-Rust gix Histogram diff against the INDEX blob
+    // (matching `git diff`, even for partially staged `MM` files). When line endings differ
+    // between index and worktree (e.g. Windows `core.autocrlf=true` or `.gitattributes`), fall
+    // back to `git diff` so clean/smudge filters are applied identically to History & Staging.
     if !entry.staged
         && entry.status == FileStatusKind::Modified
         && let Ok(r) = gix::open(repo)
-        && let Ok(head_commit) = r.head_commit()
-        && let Ok(tree) = head_commit.tree()
-        && let Ok(Some(te)) = tree.lookup_entry_by_path(&entry.path)
-        && let Ok(old_obj) = te.object()
+        && let Ok(index) = r.index_or_empty()
+        && let Some(idx_entry) = index.entry_by_path(gix::bstr::BStr::new(entry.path.as_bytes()))
+        && matches!(
+            idx_entry.mode,
+            gix::index::entry::Mode::FILE | gix::index::entry::Mode::FILE_EXECUTABLE
+        )
+        && let Ok(old_obj) = r.find_blob(idx_entry.id)
         && let Ok(new_bytes) = std::fs::read(repo.join(&entry.path))
+        && has_crlf(&old_obj.data) == has_crlf(&new_bytes)
         && let Ok(diff) = diff_blobs_gix(&entry.path, &old_obj.data, &new_bytes, t0)
     {
         return Ok(diff);
@@ -960,14 +987,36 @@ pub fn fetch_working_diff(repo: &Path, entry: &FileEntry) -> Result<FileDiff, St
         });
     }
 
-    // Staged / deleted / renamed fallback via git CLI
+    // Staged / deleted / renamed / EOL-filtered fallback via git CLI
     let raw = if entry.staged {
         run_git(
             repo,
-            &["diff", "--cached", "--no-color", "-U3", "--", &entry.path],
+            &[
+                "diff",
+                "--cached",
+                "-M",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                &entry.path,
+            ],
         )?
     } else {
-        run_git(repo, &["diff", "--no-color", "-U3", "--", &entry.path])?
+        run_git(
+            repo,
+            &[
+                "diff",
+                "-M",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-U3",
+                "--",
+                &entry.path,
+            ],
+        )?
     };
     Ok(parse_unified_diff(
         &entry.path,
@@ -2927,7 +2976,15 @@ pub fn fetch_working_diff_ctx(
     if ignore_ws {
         args.push("-w");
     }
-    args.extend(["-M", "--no-color", &ctx_flag, "--", &entry.path]);
+    args.extend([
+        "-M",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        &ctx_flag,
+        "--",
+        &entry.path,
+    ]);
     let raw = run_git(repo, &args)?;
     Ok(parse_unified_diff(
         &entry.path,
@@ -4934,8 +4991,10 @@ pub fn fetch_stash_file_diff(repo: &Path, reference: &str, path: &str) -> Result
         repo,
         &[
             "diff",
+            "-M",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
             "-U3",
             &parent,
             reference,
@@ -4955,7 +5014,17 @@ pub fn fetch_stash_file_diff(repo: &Path, reference: &str, path: &str) -> Result
 
     // Fallback: file may live in the stash's untracked tree (^3)
     let spec = format!("{reference}^3:{path}");
-    if let Ok(content) = run_git(repo, &["show", &spec]) {
+    if let Ok(bytes) = run_git_bytes(repo, &["show", &spec]) {
+        if bytes.iter().take(8000).any(|&b| b == 0) {
+            return Ok(FileDiff {
+                path: path.to_string(),
+                is_binary: true,
+                backend: "git-cli",
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                ..Default::default()
+            });
+        }
+        let content = String::from_utf8_lossy(&bytes);
         let mut lines = Vec::new();
         let mut additions = 0usize;
         lines.push(DiffLine {
@@ -4967,7 +5036,7 @@ pub fn fetch_stash_file_diff(repo: &Path, reference: &str, path: &str) -> Result
                 content.lines().count()
             ),
         });
-        for (idx, l) in content.lines().take(5_000).enumerate() {
+        for (idx, l) in content.lines().take(50_000).enumerate() {
             additions += 1;
             lines.push(DiffLine {
                 kind: DiffLineKind::Add,

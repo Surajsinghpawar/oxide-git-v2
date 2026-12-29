@@ -4573,7 +4573,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-app"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "oxide-core"
-version = "1.4.0"
+version = "1.4.1"
 dependencies = [
  "gix",
  "notify",
