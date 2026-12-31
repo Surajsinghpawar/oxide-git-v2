@@ -1,12 +1,12 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Fast, native Windows Git & GitHub desktop client built with Rust, GPUI 0.3.0, and oxide-core.",
   "homepage": "https://github.com/Surajsinghpawar/oxide-git-v2",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/Surajsinghpawar/oxide-git-v2/releases/download/v1.4.0/OxideGit-v1.4.0-win64.zip",
-      "hash": "193fc73404e586242e1cffe3a55a068c151c73924ccde8ef705bbdd9bc62abda"
+      "url": "https://github.com/Surajsinghpawar/oxide-git-v2/releases/download/v1.4.1/OxideGit-v1.4.1-win64.zip",
+      "hash": "f90d4bfefd691ecf580f021f6716fc961f597a0ac25ecd0c1d9fee06304cb83b"
     }
   },
   "bin": [
